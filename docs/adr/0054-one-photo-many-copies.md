@@ -219,6 +219,48 @@ How a mirrored file is paired with its asset:
 - Failure modes: a file edited and not yet read again by the server is not the photo the
   account holds.
 
+When a pair is made (decided 2026-11-29):
+
+### In the write that brings the pair's second row, the walk reconciling the rest (chosen)
+
+- Good: a listed asset and a scanned file are never shown as two photos while their pair is
+  provable: the write that lists the asset, or inserts the file, records the pair, and the
+  copy triggers make the two one photo in that transaction. It reads no byte and asks the
+  server nothing: a name seek and a checksum per prefix for an asset, the walk's own seek for
+  a file.
+- Bad: two writers make pairs, the arrival and the walk; both go through `pairSQL`'s own
+  conditions, and the walk still owns unpairing, renames and the files a newly learned prefix
+  explains.
+- Failure modes: an asset whose prefix is not learned yet still shows beside its file until
+  the probe learns it.
+
+### Pairing only at the end-of-pass walk (until 2026-11-29)
+
+- Good: one writer of pairs.
+- Bad: the walk is a heavy load (ADR 0055) and waits its turn, while the listing it pairs
+  shows at once.
+- Failure modes: on the reference library on 2026-11-29, 80 new assets showed beside their
+  files for 2.5 minutes. The process that listed them quit 6 s later, before its walk, and the
+  next one's walk (974 ms) waited 129 s behind a memory hold, a People pass, the duplicates
+  build and the derived folder.
+
+### Hiding an account's new assets until their copies are known
+
+- Good: no asset shows beside its file.
+- Bad: for an uploaded asset the copy is known only once the file's bytes are read, which for
+  a cloud-only file waits for its download; and the only quick sign of a copy, a name and size,
+  is a guess.
+- Failure modes: a photo that exists only on the server — a phone upload not yet in a synced
+  folder — is hidden for as long as that takes.
+
+### Running the walk before the listing is published, or ahead of other loads
+
+- Good: the walk's pairs land sooner.
+- Bad: a walk reads every mirrored file (974 ms for 11,675 files), too much for each listing
+  batch's write, and ahead of the others it still waits for the machine's memory hold.
+- Failure modes: a quit between the listing and the walk still leaves the pair to the next
+  launch.
+
 Which copy shows:
 
 ### A library's before an account's, then the first by root and path (chosen)
@@ -378,6 +420,19 @@ because the other way, hashing each original, would download every one of them; 
   file stays its own photo, and so does a second asset of the same file under another prefix.
 - The walk runs first, then the probe for the files no prefix explains, then the walk again
   for each prefix learned.
+- **A pair is made in the write that brings its second row** (2026-11-29). The listing write
+  that lists an external asset with a path checksum pairs it with the first free file of a
+  library the account mirrors whose name sorts as the asset's (in either Unicode normal form)
+  and whose path under one of the library's prefixes has that checksum
+  (`MirrorGateway.pairListedAsset`). The scan or reconcile write that inserts a library file
+  pairs it with the free asset its path names under an account's prefixes
+  (`MirrorGateway.pairArrivedFile`, the walk's own seek). The name only chooses which files to
+  test; the checksum is the proof. Each announces `.copies` like the walk, and is counted in
+  the write's own log line (`mirrorPaired=` on `op=catalog.source.changes` and
+  `op=catalog.scan.batch`; `op=immich.mirror phase=pairedOnArrival writer=reconcile` for a file
+  one filesystem event brought). The walk stays the pairs' reconciler: it unpairs what no longer
+  stands, pairs what a newly learned prefix explains, and finds standing what an arrival
+  paired.
 - The walk is owed only when what it reads moved since the last walk that did not fail (ADR
   0032 rule 8): the pass's own listing applied a change, or a library's paths, sizes or dates
   changed (`CatalogStore.libraryNamespaceRevision`, moved by every namespace revision of a
@@ -523,6 +578,11 @@ is never reported as none.
   the pairs that are owed, so a walk over pairs that all stand opens no write transaction
   (`BackgroundOwnersIdleTests`). `CatalogStoreQueryPlanTests.mirrorReadsSeekTheirIndexes`
   holds its reads to index seeks.
+- Only a row a write inserts, moves or relists with new facts can bring a pair's second row.
+  The write reads the mirrors once, for the first such row; for each such asset of a mirroring
+  account it seeks the pair table and the library's name index, and for each such file the
+  walk's checksum seek per prefix. An unchanged row reads nothing more, so a resync of unchanged
+  assets runs the statements it ran before (`CatalogSQLTextTests`).
 - A file renamed on disk unpairs at the next walk and pairs again once the server lists it at
   its new path; one renamed on the server first pairs once the rename reaches the catalog: the
   listing or the library's namespace that moves owes the walk (`ImmichMirrorHoldTests`).
