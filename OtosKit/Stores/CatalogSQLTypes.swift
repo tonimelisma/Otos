@@ -98,6 +98,19 @@ nonisolated struct CatalogRowChanges: Equatable, Sendable {
         insertedFactRows.insert(id)
     }
 
+    /// A mirror pair the write made for `id`'s row when it brought the pair's second row
+    /// (ADR 0054): both rows' copies, digests' grouping and, when one joined, choices moved; the
+    /// other row of the pair is not named.
+    mutating func recordPaired(_ upsert: ScannedFileUpsert, of id: MediaAssetID, choicesJoined: Bool) {
+        let facts = CatalogChangedFacts.digests(copiesChanged: true, digestsChanged: true, choicesJoined: choicesJoined)
+        if upsert == .inserted {
+            recordInserted(id, carrying: facts)
+        } else {
+            recordChanged(1, of: id, facts: facts)
+        }
+        recordUnnamedUpdates(1, facts: facts)
+    }
+
     /// `count` existing rows the write does not name changed in `facts`.
     mutating func recordUnnamedUpdates(_ count: Int, facts: CatalogChangedFacts) {
         guard count > 0, !facts.isEmpty else { return }
