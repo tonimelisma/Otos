@@ -123,36 +123,38 @@ struct LogFootageCompositionTests {
         return CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_TransferFunction) as? String
     }
 
-    /// The HLG signal at the centre of each patch of the first composed frame.
-    static func composedPatches(_ asset: AVAsset, composition: AVVideoComposition) async throws -> [SIMD3<Float>] {
-        let tracks = try await asset.loadTracks(withMediaType: .video)
-        let reader = try AVAssetReader(asset: asset)
-        let output = AVAssetReaderVideoCompositionOutput(videoTracks: tracks, videoSettings: [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_64RGBAHalf,
-        ])
-        output.videoComposition = composition
-        // The provider's `next()` suspends where `copyNextSampleBuffer()` would block a
-        // cooperative thread (`docs/research/2026-11-25-ci-runner-cooperative-pool-deadlock.md`).
-        let provider = reader.outputProvider(for: output)
-        try reader.start()
-        let sample = try #require(try await provider.next())
-        // The composed buffer is in the composition's space, HLG: read its signal as stored.
-        let patches = sample.withUnsafeSampleBuffer { sample -> [SIMD3<Float>]? in
-            guard let buffer = CMSampleBufferGetImageBuffer(sample) else {
-                return nil
+    /// The HLG signal at the centre of each patch of the first composed frame, read on a
+    /// queue of its own as `LogClipFixtures.firstFrame` reads, for the same reason.
+    @concurrent
+    static func composedPatches(_ asset: AVURLAsset, composition: AVVideoComposition) async throws -> [SIMD3<Float>] {
+        try await withTaskExecutorPreference(DispatchSerialQueue(label: "net.melisma.Otos.tests.logClipReader")) {
+            let tracks = try await asset.loadTracks(withMediaType: .video)
+            let reader = try AVAssetReader(asset: asset)
+            let output = AVAssetReaderVideoCompositionOutput(videoTracks: tracks, videoSettings: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_64RGBAHalf,
+            ])
+            output.videoComposition = composition
+            let provider = reader.outputProvider(for: output)
+            try reader.start()
+            let sample = try #require(try await provider.next())
+            // The composed buffer is in the composition's space, HLG: read its signal as stored.
+            let patches = sample.withUnsafeSampleBuffer { sample -> [SIMD3<Float>]? in
+                guard let buffer = CMSampleBufferGetImageBuffer(sample) else {
+                    return nil
+                }
+                CVPixelBufferLockBaseAddress(buffer, .readOnly)
+                defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+                guard let base = CVPixelBufferGetBaseAddress(buffer)?.assumingMemoryBound(to: Float16.self) else {
+                    return nil
+                }
+                let row = CVPixelBufferGetBytesPerRow(buffer) / MemoryLayout<Float16>.size
+                let y = CVPixelBufferGetHeight(buffer) / 2
+                return (0 ..< scenes.count).map { patch in
+                    let pixel = base + y * row + (patch * LogClipFixtures.patchWidth + LogClipFixtures.patchWidth / 2) * 4
+                    return SIMD3(Float(pixel[0]), Float(pixel[1]), Float(pixel[2]))
+                }
             }
-            CVPixelBufferLockBaseAddress(buffer, .readOnly)
-            defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
-            guard let base = CVPixelBufferGetBaseAddress(buffer)?.assumingMemoryBound(to: Float16.self) else {
-                return nil
-            }
-            let row = CVPixelBufferGetBytesPerRow(buffer) / MemoryLayout<Float16>.size
-            let y = CVPixelBufferGetHeight(buffer) / 2
-            return (0 ..< scenes.count).map { patch in
-                let pixel = base + y * row + (patch * LogClipFixtures.patchWidth + LogClipFixtures.patchWidth / 2) * 4
-                return SIMD3(Float(pixel[0]), Float(pixel[1]), Float(pixel[2]))
-            }
+            return try #require(patches)
         }
-        return try #require(patches)
     }
 }
