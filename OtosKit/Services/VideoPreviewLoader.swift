@@ -72,33 +72,27 @@ final class VideoPreviewLoader {
         }
 
         let asset = AVURLAsset(url: url)
-        let displaySize = await Self.displaySize(of: asset)
+        // Nil when the asset has no readable video track: the pane then gives the player its
+        // full frame rather than inventing an aspect ratio, and the edit cannot be drawn.
+        let track = try? await VideoTrackFacts.read(asset)
+        let displaySize = track.flatMap {
+            LoupeVideoState.displaySize(naturalSize: $0.naturalSize, preferredTransform: $0.preferredTransform)
+        }
         let player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
         player.automaticallyWaitsToMinimizeStalling = true
         player.actionAtItemEnd = .pause
 
-        var state = LoupeVideoState(id: id, player: player, isPlaying: false, displaySize: displaySize)
-        state.applyTrim(detail?.editRecipe ?? .neutral)
+        var state = LoupeVideoState(id: id, player: player, isPlaying: false, displaySize: displaySize, track: track)
+        state.apply(detail?.editRecipe ?? .neutral)
         OtosLog.mediaIO.notice(
             """
             op=video.decode phase=ok id=\(id.relativePath.rawValue, privacy: .public) \
-            displaySize=\(displaySize.map { "\(Int($0.width))x\(Int($0.height))" } ?? "unknown", privacy: .public)
+            displaySize=\(displaySize.map { "\(Int($0.width))x\(Int($0.height))" } ?? "unknown", privacy: .public) \
+            composed=\(state.player.currentItem?.videoComposition != nil, privacy: .public) \
+            trackRead=\(track != nil, privacy: .public)
             """
         )
         return .ready(state)
-    }
-
-    /// The first video track's size as displayed — `naturalSize` through its
-    /// `preferredTransform`, so a rotated portrait clip reads portrait. Nil when the
-    /// asset has no readable video track; the pane then gives the player its full
-    /// frame rather than inventing an aspect ratio.
-    private static func displaySize(of asset: AVURLAsset) async -> CGSize? {
-        guard let track = try? await asset.loadTracks(withMediaType: .video).first,
-              let (naturalSize, transform) = try? await track.load(.naturalSize, .preferredTransform)
-        else {
-            return nil
-        }
-        return LoupeVideoState.displaySize(naturalSize: naturalSize, preferredTransform: transform)
     }
 
     /// Synchronous MainActor cleanup helper — caller owns the player.
@@ -202,33 +196,57 @@ struct LoupeVideoState: Equatable {
     nonisolated let id: MediaAssetID
     let player: AVPlayer
     var isPlaying: Bool
-    /// The video's displayed size, so the pane sizes the player to the picture and
-    /// leaves no letterbox for AVKit to paint black (DES-022). Nil when unknown.
-    nonisolated let displaySize: CGSize?
-    /// The video's saved edit, whose trim the player plays (ADR 0036).
+    /// The video's displayed size — as recorded, or as its edit turns and crops it — so
+    /// the pane sizes the player to the picture and leaves no letterbox for AVKit to paint
+    /// black (DES-022). Nil when unknown.
+    private(set) nonisolated var displaySize: CGSize?
+    /// The recorded video's displayed size: its natural size through its preferred transform.
+    nonisolated let recordedSize: CGSize?
+    /// The video's track as read when the player was made: what its edit is composed for.
+    /// Nil when it could not be read; the edit's trim still plays, its pixels as recorded.
+    nonisolated let track: VideoTrackFacts?
+    /// The edit the player draws (ADR 0036): its trim and, through the item's composition,
+    /// its pixels.
     private(set) var recipe = EditRecipe.neutral
+    /// Whether a recipe's trim has been applied to the item yet.
+    private var hasApplied = false
 
-    init(id: MediaAssetID, player: AVPlayer, isPlaying: Bool, displaySize: CGSize? = nil) {
+    init(id: MediaAssetID, player: AVPlayer, isPlaying: Bool, displaySize: CGSize? = nil, track: VideoTrackFacts? = nil) {
         self.id = id
         self.player = player
         self.isPlaying = isPlaying
         self.displaySize = displaySize
+        recordedSize = displaySize
+        self.track = track
     }
 
     nonisolated static func displaySize(naturalSize: CGSize, preferredTransform: CGAffineTransform) -> CGSize? {
-        let size = CGRect(origin: .zero, size: naturalSize).applying(preferredTransform).size
+        let size = VideoEditComposition.uprightSize(naturalSize: naturalSize, preferredTransform: preferredTransform)
         guard size.width > 0, size.height > 0 else {
             return nil
         }
         return size
     }
 
-    /// Plays only the recipe's trimmed range: `AVPlayerItem`'s reverse and forward playback
-    /// end times are where `AVPlayerView`'s trim UI reads and writes it, so the player and the
-    /// trim UI show the same range. An untrimmed recipe clears them.
-    mutating func applyTrim(_ recipe: EditRecipe) {
+    /// Draws the video with `recipe`: its pixels through the item's composition
+    /// (`VideoEditComposition`), none when the recipe changes no pixel; and only its trimmed
+    /// range: `AVPlayerItem`'s reverse and forward playback end times are where
+    /// `AVPlayerView`'s trim UI reads and writes it, so the player and the trim UI show the
+    /// same range. An untrimmed recipe clears them.
+    mutating func apply(_ recipe: EditRecipe) {
+        let previous = self.recipe
         self.recipe = recipe
         guard let item = player.currentItem else { return }
+        if let track, !hasApplied || previous.pixelEdit != recipe.pixelEdit {
+            let composition = VideoEditComposition.make(for: track, recipe: recipe)
+            item.videoComposition = composition
+            displaySize = composition?.renderSize ?? recordedSize
+        }
+        // A change of the pixels alone leaves the playhead where it is.
+        guard !hasApplied || previous.trimStart != recipe.trimStart || previous.trimEnd != recipe.trimEnd else {
+            return
+        }
+        hasApplied = true
         item.reversePlaybackEndTime = recipe.trimStart.map { CMTime(seconds: $0, preferredTimescale: 600) } ?? .invalid
         item.forwardPlaybackEndTime = recipe.trimEnd.map { CMTime(seconds: $0, preferredTimescale: 600) } ?? .invalid
         if let start = recipe.trimStart {

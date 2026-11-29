@@ -25,7 +25,8 @@ struct HandOffTests {
         #expect(form("a.jpg", EditRecipe(exposure: 1)) == .renderedStill)
         #expect(form("b.arw") == .renderedStill)
         #expect(form("c.mov", video: true) == .original)
-        #expect(form("c.mov", video: true, EditRecipe(trimEnd: 2)) == .trimmedVideo)
+        #expect(form("c.mov", video: true, EditRecipe(trimEnd: 2)) == .editedVideo)
+        #expect(form("c.mov", video: true, EditRecipe(exposure: 1)) == .editedVideo)
     }
 
     // Validates: APP-051

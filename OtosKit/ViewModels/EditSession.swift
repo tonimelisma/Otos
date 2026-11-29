@@ -930,9 +930,15 @@ final class EditSession {
                     continue
                 }
                 self?.applySavedEdit(command, saved: saved, previous: result.previous?.recipe ?? .neutral)
-                // A video's trim changes nothing the catalog renders (the store marked its
-                // products current).
-                guard !result.isVideo else { continue }
+                if result.isVideo, !saved.recipe.editsPixels {
+                    // A video's trim changes nothing the catalog renders: its products show
+                    // the recorded frame (the store marked them current), unless the edit
+                    // before this one changed pixels, whose poster enrichment now replaces.
+                    if (result.previous?.recipe ?? .neutral).editsPixels {
+                        await pipeline.handToEnrichment(command.id)
+                    }
+                    continue
+                }
                 guard let products = await pipeline.products(command.id, saved: saved, result: result) else {
                     continue
                 }
@@ -1030,7 +1036,7 @@ final class EditSession {
             }
         }
         if window.loupeVideoState()?.id == command.id {
-            window.updateLoupeVideoState { $0.applyTrim(saved.recipe) }
+            window.updateLoupeVideoState { $0.apply(saved.recipe) }
         }
         if var live = editLivePreview, live.id == command.id, live.recipe == saved.recipe {
             live.revision = saved.revision
@@ -1184,12 +1190,24 @@ nonisolated struct EditPipeline: Sendable {
                 return nil
             }
             guard await materialization.ensureLocal(.init(
-                id: id, sourceSize: result.sourceSize, isVideo: false, priority: .interactive
+                id: id, sourceSize: result.sourceSize, isVideo: result.isVideo, priority: .interactive
             )).isLocal else {
                 await handToEnrichment(id)
                 return nil
             }
-            let image = try await renderer.render(id.fileURL, recipe: saved.recipe)
+            let image: DisplayImage
+            if result.isVideo {
+                // A video's products are its edited poster frame (`VideoEditComposition`).
+                let poster = try await VideoEditComposition.poster(
+                    of: id.fileURL, recipe: saved.recipe, longEdge: ThumbnailStore.previewMaxPixelSize
+                )
+                guard let shown = DisplayImage.shown(poster) else {
+                    throw ImageRenderer.RenderError.renderFailed
+                }
+                image = shown
+            } else {
+                image = try await renderer.render(id.fileURL, recipe: saved.recipe)
+            }
             let rendered = try RenderedEditImages.staging(image, id: id, directory: directory)
             return (rendered.image, RenderedEditProducts(
                 id: id,
@@ -1323,7 +1341,7 @@ nonisolated struct EditPipeline: Sendable {
         ])
     }
 
-    private func handToEnrichment(_ id: MediaAssetID) async {
+    func handToEnrichment(_ id: MediaAssetID) async {
         do {
             try await store.handUnrenderedEditToEnrichment(id)
         } catch {

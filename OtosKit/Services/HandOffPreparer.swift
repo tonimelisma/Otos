@@ -50,7 +50,7 @@ extension EditedMediaItem {
     /// What a hand-off gives another app for this item.
     nonisolated var handOffForm: HandOffForm {
         if isVideo {
-            return recipe.trimStart != nil || recipe.trimEnd != nil ? .trimmedVideo : .original
+            return recipe.isNeutral ? .original : .editedVideo
         }
         return ImageRenderer.isRAW(id.fileURL) || !recipe.isNeutral ? .renderedStill : .original
     }
@@ -59,7 +59,9 @@ extension EditedMediaItem {
 nonisolated enum HandOffForm: Equatable, Sendable {
     case original
     case renderedStill
-    case trimmedVideo
+    /// A video's trimmed range, re-encoded through its edit when the edit changes pixels
+    /// (`MediaFileWriter.writeVideo`).
+    case editedVideo
 }
 
 actor HandOffPreparer {
@@ -286,7 +288,7 @@ actor HandOffPreparer {
                 try await MediaFileWriter.writeImage(
                     rendered.image, as: .jpeg, quality: 0.92, metadataOf: item.id.fileURL, removingLocation: false, to: staging
                 )
-            case .trimmedVideo:
+            case .editedVideo:
                 try await MediaFileWriter.writeVideo(item.id.fileURL, recipe: item.recipe, removingLocation: false, to: staging)
             case .original:
                 break
@@ -308,7 +310,7 @@ actor HandOffPreparer {
         }
         OtosLog.mediaIO.noticeOperation("handOff.prepare", phase: "finish", fields: [
             "id": item.id.relativePath.rawValue,
-            "form": item.handOffForm == .trimmedVideo ? "trimmedVideo" : "renderedStill",
+            "form": item.handOffForm == .editedVideo ? "editedVideo" : "renderedStill",
             "elapsedMs": "\(DiagnosticsTiming.milliseconds(since: start))",
         ])
     }
@@ -391,7 +393,7 @@ actor HandOffPreparer {
         return switch item.handOffForm {
         case .original: item.id.fileURL.lastPathComponent
         case .renderedStill: "\(stem).jpg"
-        case .trimmedVideo: "\(stem).mov"
+        case .editedVideo: "\(stem).mov"
         }
     }
 
@@ -558,7 +560,7 @@ final nonisolated class HandOffPromise: NSFilePromiseProvider, NSFilePromiseProv
         case let .item(item):
             switch item.handOffForm {
             case .renderedStill: .jpeg
-            case .trimmedVideo: .quickTimeMovie
+            case .editedVideo: .quickTimeMovie
             case .original: UTType(filenameExtension: item.id.fileURL.pathExtension) ?? .data
             }
         case let .pending(pending):
