@@ -116,8 +116,8 @@ struct CatalogStoreSchemaMigrationTests {
         let run = try CatalogStore.applyPendingMigrations(queue) { step, total in
             steps.record("\(step)/\(total)")
         }
-        #expect(steps.recorded == (1 ... 22).map { "\($0)/22" })
-        #expect(run.applied == 22)
+        #expect(steps.recorded == (1 ... 23).map { "\($0)/23" })
+        #expect(run.applied == 23)
         let applied = try await queue.read { db in try CatalogStore.migrator.appliedIdentifiers(db) }
         #expect(applied == Set(CatalogStore.knownMigrationIdentifiers))
 
@@ -151,8 +151,8 @@ struct CatalogStoreSchemaMigrationTests {
         let run = try CatalogStore.applyPendingMigrations(queue) { step, total in
             steps.record("\(step)/\(total)")
         }
-        #expect(steps.recorded == (1 ... 22).map { "\($0)/22" })
-        #expect(run.applied == 22)
+        #expect(steps.recorded == (1 ... 23).map { "\($0)/23" })
+        #expect(run.applied == 23)
     }
 
     private final class StepLog: Sendable {
@@ -370,6 +370,7 @@ struct CatalogStoreSchemaMigrationTests {
             CatalogSchema.personDeletionOpensFacesMigrationIdentifier,
             CatalogSchema.pairTimeWhileSizeUnknownMigrationIdentifier,
             CatalogSchema.sourceUnreadHiddenMigrationIdentifier,
+            CatalogSchema.mirrorPairOnePhotoMigrationIdentifier,
         ])
         #expect(columns.contains("file_identifier"))
         #expect(rows == 1)
@@ -833,6 +834,90 @@ struct CatalogStoreSchemaMigrationTests {
             try db.execute(sql: "INSERT INTO immich_mirror_pair VALUES (1, '2024/IMG_1.JPG', 2, 'a/IMG_1.JPG')")
             #expect(try Data.fetchAll(db, sql: "SELECT copy_key FROM media_asset WHERE relative_path LIKE '%IMG_1.JPG'") == [pairKey, pairKey])
         }
+    }
+
+    // Validates: APP-081
+    /// v85 (ADR 0054): a pair v83 split because its asset was listed with another modification
+    /// time becomes one photo, shown from the library, with the file's digest as its key; a
+    /// pair v83 made one photo keeps its key; a pair whose read digests differ stays two photos.
+    @Test func theMirrorPairMigrationJoinsPairsSplitByTimeAlone() async throws {
+        let temp = try makeTestDirectory()
+        let databaseURL = temp.appending(path: "db/catalog.sqlite")
+        try FileManager.default.createDirectory(at: databaseURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let queue = try makeTestDatabaseQueue(path: databaseURL.path(percentEncoded: false))
+        try CatalogStore.migrator.migrate(queue, upTo: CatalogSchema.sourceUnreadHiddenMigrationIdentifier)
+        let fileDigest = Data(repeating: 7, count: 20)
+        let editedDigest = Data(repeating: 9, count: 20)
+        let otherDigest = Data(repeating: 8, count: 20)
+        try await queue.write { db in
+            try db.execute(sql: "INSERT INTO library_root (id, path, kind) VALUES (1, '/Pictures', 'library')")
+            try db.execute(sql: "INSERT INTO library_root (id, path, kind) VALUES (2, '/RemoteStaging/family', 'immichAccount')")
+            // `split` is the asset of another time, `joined` the asset of the file's time,
+            // `edited` an asset whose own digest differs.
+            let seeds = [
+                PairRowSeed(root: 1, path: "2024/split.JPG", mtime: 1_600_014_160, digest: fileDigest),
+                PairRowSeed(root: 2, path: "s/split.JPG", mtime: 1_600_000_060, digest: nil),
+                PairRowSeed(root: 1, path: "2024/joined.JPG", mtime: 1_600_000_060, digest: nil),
+                PairRowSeed(root: 2, path: "j/joined.JPG", mtime: 1_600_000_060, digest: nil),
+                PairRowSeed(root: 1, path: "2024/edited.JPG", mtime: 1_600_000_060, digest: editedDigest),
+                PairRowSeed(root: 2, path: "e/edited.JPG", mtime: 1_600_000_060, digest: otherDigest),
+            ]
+            for seed in seeds {
+                try db.execute(sql: """
+                INSERT INTO media_asset (library_root_id, relative_path, name_sort_key, name, kind, format, byte_size,
+                                         created_at_unix, content_modified_at_unix)
+                VALUES (?, ?, ?, ?, 'image', 'JPEG', 100, 1600000000, ?)
+                """, arguments: [seed.root, seed.path, seed.path.lowercased(), String(seed.path.split(separator: "/").last ?? ""), seed.mtime])
+                if let digest = seed.digest {
+                    try db.execute(sql: """
+                    UPDATE media_asset SET content_sha1 = ?, content_hash_source_size = 100, content_hash_source_mtime = ?
+                    WHERE library_root_id = ? AND relative_path = ?
+                    """, arguments: [digest, seed.mtime, seed.root, seed.path])
+                }
+            }
+            try db.execute(sql: "INSERT INTO immich_mirror (account_root_id, library_root_id, server_prefix) VALUES (2, 1, '/srv/a/')")
+            try db.execute(sql: """
+            INSERT INTO immich_mirror_pair (library_root_id, file_path, account_root_id, asset_path)
+            VALUES (1, '2024/split.JPG', 2, 's/split.JPG'), (1, '2024/joined.JPG', 2, 'j/joined.JPG'),
+                   (1, '2024/edited.JPG', 2, 'e/edited.JPG')
+            """)
+            #expect(try Data.fetchOne(db, sql: "SELECT copy_key FROM media_asset WHERE relative_path = 's/split.JPG'") == nil)
+        }
+        try CatalogStore.migrator.migrate(queue)
+
+        let rows = try await queue.read { db in
+            try Row.fetchAll(db, sql: "SELECT relative_path, copy_key, shown_copy_root_id, has_copies FROM media_asset")
+                .reduce(into: [String: PairRowFacts]()) { facts, row in
+                    facts[row[0]] = PairRowFacts(key: row[1], shownRoot: row[2], hasCopies: row[3])
+                }
+        }
+        let leftovers = try await queue.read { db in
+            try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM sqlite_temp_master WHERE name = 'v85_split_pair_row'")
+        }
+        let joinedKey = Data("pair:2:j/joined.JPG".utf8)
+        #expect(rows["2024/split.JPG"] == PairRowFacts(key: fileDigest, shownRoot: nil, hasCopies: 1))
+        #expect(rows["s/split.JPG"] == PairRowFacts(key: fileDigest, shownRoot: 1, hasCopies: 1), "shown from the library")
+        #expect(rows["2024/joined.JPG"]?.key == joinedKey)
+        #expect(rows["j/joined.JPG"]?.key == joinedKey)
+        #expect(rows["2024/edited.JPG"] == PairRowFacts(key: editedDigest, shownRoot: nil, hasCopies: 0))
+        #expect(rows["e/edited.JPG"] == PairRowFacts(key: otherDigest, shownRoot: nil, hasCopies: 0))
+        #expect(leftovers == 0)
+    }
+
+    /// A row a pair migration test writes before migrating.
+    private struct PairRowSeed {
+        let root: Int64
+        let path: String
+        let mtime: Int
+        let digest: Data?
+    }
+
+    /// A row's copy facts after a migration: its key, the root of the copy shown before it, and
+    /// whether another row shares its key.
+    private struct PairRowFacts: Equatable {
+        let key: Data?
+        let shownRoot: Int64?
+        let hasCopies: Int
     }
 
     /// v60 (ADR 0054, ADR 0018): every XXH3 digest is cleared, so its row owes a SHA-1, and

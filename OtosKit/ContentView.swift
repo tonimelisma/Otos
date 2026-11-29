@@ -762,7 +762,9 @@ struct InspectorColumn: View {
                 folded: viewModel.foldedEditSections,
                 toggleFold: viewModel.toggleEditSectionFold,
                 sectionsOff: viewModel.editSession.sectionsTurnedOff,
-                toggleSection: viewModel.editSession.toggleEditSection
+                toggleSection: viewModel.editSession.toggleEditSection,
+                canTrim: viewModel.editSession.canTrimVideo,
+                trim: viewModel.editSession.trimVideo
             )
         }
     }
