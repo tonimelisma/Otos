@@ -114,9 +114,9 @@ struct VideoEditCompositionTests {
     @Test("An edited video's poster is the first frame of its range, drawn through its edit")
     func posterCarriesTheEdit() async throws {
         let asset = try await Self.clip(width: 64, height: 48)
-        let poster = try await VideoEditComposition.poster(
+        let poster = try #require(try await VideoEditComposition.poster(
             of: asset.url, recipe: EditRecipe(exposure: 1, quarterTurns: 1, trimStart: 0.5), longEdge: 256
-        )
+        ))
         #expect(poster.width == 48 && poster.height == 64)
         let original = try await Self.meanBrightness(Self.frame(asset.url, at: 0.5))
         #expect(try Self.meanBrightness(poster) > original * 1.25)

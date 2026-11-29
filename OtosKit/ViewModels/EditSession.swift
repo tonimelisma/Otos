@@ -1244,7 +1244,7 @@ nonisolated struct EditPipeline: Sendable {
                 let poster = try await VideoEditComposition.poster(
                     of: id.fileURL, recipe: saved.recipe, longEdge: ThumbnailStore.previewMaxPixelSize
                 )
-                guard let shown = DisplayImage.shown(poster) else {
+                guard let poster, let shown = DisplayImage.shown(poster) else {
                     throw ImageRenderer.RenderError.renderFailed
                 }
                 image = shown

@@ -634,6 +634,9 @@ actor CatalogStore {
         /// of the order or the filter's options does not repeat its read for it (ADR 0005).
         var facts: CatalogChangedFacts = []
         var namingChangedRoots: Set<LibraryRootPath> = []
+        /// Videos a metadata refresh found another log encoding for, whose rendering it
+        /// made stale (`applyMetadataRefresh`).
+        var renderingCleared = 0
         var promotionFailed = false
         var discardedImages: [StagedDerivedImage] = []
         var supersededImagePaths: Set<String> = []
@@ -5453,7 +5456,10 @@ extension CatalogStore {
     /// with the new one's: a re-read can change family (0.7.1's `unknown` 1 is 0.8.0's
     /// `png` 0). A file that changed meanwhile, or a row enrichment re-stamped at its
     /// family's current revision, keeps what it has. Only the metadata and the columns
-    /// derived from it change; thumbnails and previews do not.
+    /// derived from it change; thumbnails and previews do not, with one exception: a video
+    /// whose record now names another log encoding is drawn by another composition
+    /// (ADR 0066), so its rendering stamp is cleared and enrichment renders it again, an
+    /// image change of the row as `requestEnrichmentDownload`'s is.
     func applyMetadataRefresh(_ refreshes: [MetadataRefresh]) async throws -> Int {
         guard !refreshes.isEmpty else { return 0 }
         let rootIDsByPath = roots.rowIDSnapshot()
@@ -5474,6 +5480,8 @@ extension CatalogStore {
                 let heldBefore = try DuplicatesHoldSQL.holds(
                     libraryRootID: rootID, relativePath: refresh.id.relativePath.rawValue, db: db
                 )
+                let oldLogEncoding = try String.fetchOne(db, sql: CatalogQueryGateway.metadataExtraSQL, arguments: arguments)
+                    .flatMap { try? Self.decodeMetadataExtraJSON($0) }?.logEncoding
                 try Self.writeMetadataProjection(
                     refresh.metadata,
                     enrichedKind: refresh.enrichedKind,
@@ -5487,6 +5495,15 @@ extension CatalogStore {
                     .map(EnrichmentOverlayBeforeWrite.init(row:))
                 outcome.facts.formUnion([.detail, .mediaRecord])
                 var rowFacts: CatalogChangedFacts = .mediaRecord
+                if refresh.enrichedKind == .video, oldLogEncoding != refresh.metadata.logEncoding {
+                    try db.execute(sql: AssetEnrichmentSQL.clearRenderingStampSQL, arguments: arguments)
+                    rowFacts.insert(.images)
+                    outcome.facts.insert(.images)
+                    if try Self.holdsFace(libraryRootID: rootID, relativePath: refresh.id.relativePath, db: db) {
+                        outcome.facts.insert(.faceTiles)
+                    }
+                    outcome.renderingCleared += 1
+                }
                 if let oldRow, let newRow {
                     let changed = oldRow.changedFacts(to: newRow)
                     rowFacts.formUnion(changed)
@@ -5513,6 +5530,7 @@ extension CatalogStore {
         OtosLog.metadata.noticeOperation("metadata.refresh.write", phase: "finish", fields: [
             "attempted": "\(refreshes.count)",
             "applied": "\(outcome.appliedCount)",
+            "logRenderingsCleared": "\(outcome.renderingCleared)",
             "facts": outcome.facts.diagnosticDescription,
             "writeMs": "\(timed.waitMs + timed.execMs)",
         ])
