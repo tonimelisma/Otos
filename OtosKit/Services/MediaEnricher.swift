@@ -857,6 +857,7 @@ nonisolated struct MediaEnricher {
             burstIdentifier: result.burstIdentifier,
             continuousShootingFrame: result.continuousShootingFrame,
             exposure: result.exposure.map(ExposureRecord.init),
+            logEncoding: result.video?.logEncoding.map(LogEncodingRecord.init),
             extractionRevision: MediaMetadataReader.extractionRevision(for: result.format.family)
         )
     }
