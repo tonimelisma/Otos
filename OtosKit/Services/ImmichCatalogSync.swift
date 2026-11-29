@@ -140,7 +140,7 @@ actor ImmichCatalogSync: QuiescentOwner {
     /// What a mirror walk reads that can move between passes: the libraries' paths
     /// (`CatalogStore.libraryNamespaceRevision`, which their sizes and dates move too), and
     /// this account's listing. A pair is by path alone, so a digest is not among them: whether
-    /// a pair's versions agree is the catalog's triggers' to decide in each write (schema v79).
+    /// a pair is one photo is the catalog's triggers' to decide in each write (schema v79, v85).
     private struct MirrorInputs: Equatable {
         let libraryNamespace: UInt64
         let listings: UInt64

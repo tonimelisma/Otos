@@ -387,29 +387,28 @@ because the other way, hashing each original, would download every one of them; 
   nothing listed. A server or Store failure leaves the walk owed; the server refusing to
   describe an asset (400/404) is an answer and does not.
 
-**A pair is one photo while its versions agree** (decided 2026-11-17). The path says the two rows are the same file; whether they hold the same bytes
-is the question every copy answers, and the copies' rule is "identical copies are one photo".
-- Both rows have a current digest: they agree when the digests are equal.
-- Otherwise the asset must be listed with the file's current size and whole-second
-  modification time: rsync's quick check, on the exact path. A file whose digest is not read
-  yet — a cloud-only one, whose download for its digest has not come yet (ADR 0009 §12) — agrees
-  this way with no byte read.
-- While the server has not read the asset, it reports no size, and the asset agrees on its
-  whole-second modification time alone (v83). An external library's asset
-  is listed when the server's scan finds its file and read only when its metadata job runs,
-  which on the test Immich server waited behind 247,640 others; the size check could never pass
-  for it, and 930 photos already shown from the Camera Roll library showed again, as
-  placeholders, from the account. The path makes the file exact, and the time the scan read
-  names its version; once the server reports the size, the full check holds again, so an edit
-  the server reads later still splits them (`docs/research/2026-11-28-immich-unprocessed-assets.md`).
-- A pair whose versions differ — the file edited and not yet read again by the server, or a
-  digest that disagrees — is two photos, each shown where it is, until a listing or a read
-  makes them agree. The pair itself stays: it is a fact about paths, and the next listing of
-  the same file's new bytes needs no new walk.
+**A pair is one photo unless its bytes are proven different** (decided 2026-11-29, v85;
+superseding the version check decided 2026-11-17). The path says the two rows are the same
+file, the account's asset the server's mirror of the library's file.
+- Both rows have a current digest and the digests differ: the two hold different bytes at one
+  path — the file edited on one side and not yet copied to the other — and are two photos,
+  each shown where it is, until a read makes them agree. The pair itself stays: it is a fact
+  about paths, and the next read of the same file's new bytes needs no new walk.
+- Otherwise the pair is one photo, shown from the library (the shown-copy rule below). Until
+  v85 it also had to pass rsync's quick check, the asset listed with the file's current size
+  and whole-second modification time (with the time alone while the server reports no size,
+  v83). That check split files nobody changed: two copies of one cloud file carry the
+  modification times their own clients wrote, and on a reference library 3 of 11,643 pairs
+  disagreed by hours (one by 14,100 s, at one size) while holding the same SHA-1 once the
+  mirror was read. Each showed twice in All Media, the account's tile blank while its server's
+  thumbnail queue (3,087 waiting) had not reached it; the user saw a blank tile of a photo
+  their library showed, and only opening it, which downloaded the mirror and read its digest,
+  made it one photo. A library file edited where the server has not read it yet is also one
+  photo now, shown from the library, which is the version on this Mac.
 
 **The copies of a photo share a key, and SQLite keeps it** (schema v79, v80).
 - `media_asset.copy_key` is a row's current digest of some bytes in a library or an account;
-  for a pair whose versions agree, both rows take one key: the digest either holds, else the
+  for a pair that is one photo, both rows take one key: the digest either holds, else the
   pair's own key, `pair:<account root id>:<asset path>` as bytes — the pair table's unique key,
   which never equals a 20-byte digest. A path checksum is not that key: two accounts on two
   servers with one server path for two different files would give four rows one key, and one
@@ -458,7 +457,7 @@ among the scope's reachable roots.**
 
 **A choice and a face belong to the photo, not the copy** (2026-11-15).
 The copies are the same relation the shown copy uses: the same copy key, which a digest group
-and a mirror pair whose versions agree both give.
+and a mirror pair that is one photo both give.
 - **A choice is written on every copy.** A Like, Dislike or un-choice on any copy is written on
   all its copies, whatever their presence, in the same transaction (trigger
   `media_asset_choice_made`). So the order, the counts, the Liked filter, On This Day's
