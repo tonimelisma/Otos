@@ -503,6 +503,93 @@ struct CatalogWindowViewModelEditTests {
     }
 }
 
+/// Auto in the edit panel (ADR 0068): one intent from the button, Photo ▸ Auto and ⇧A that
+/// sets every adjustment but straighten and crop as one `Auto` step.
+@Suite(.testScope)
+@MainActor
+struct CatalogWindowViewModelAutoTests {
+    // Validates: APP-102
+    /// A dark photo: Auto reads it on the edit lane, brightens it, keeps its turn, and saves one
+    /// `Auto` step that undo takes back.
+    @Test func autoSavesTheReadingAsOneStep() async throws {
+        try await withEditableLibrary(fileCount: 1, write: {
+            try AutoAdjustmentFixtures.writeJPEG(to: $0, stops: AutoAdjustmentFixtures.underexposedStops)
+        }) { library in
+            let id = library.ids[0]
+            let model = library.makeEditModel()
+            model.toggleInspector(.edit)
+            model.selectAll()
+            model.setViewMode(.loupe)
+            try await waitUntil { model.editSession.editTarget?.id == id && model.editSession.canEdit }
+            model.editSession.turnPhoto(clockwise: true)
+            model.editSession.setEditValue(-50, for: .saturation)
+            try await waitUntil { model.editSession.hasSettledEdits }
+            #expect(model.editSession.canApplyAuto)
+
+            model.editSession.applyAuto()
+            #expect(model.editSession.readingAuto == id)
+            #expect(!model.editSession.canApplyAuto, "one reading at a time")
+            try await waitUntil { model.editSession.readingAuto == nil && model.editSession.hasSettledEdits }
+
+            let saved = try #require(try await library.store.windowReads.editRecipe(for: id)?.recipe)
+            #expect(saved.exposure > 0.2, "exposure \(saved.exposure)")
+            #expect(saved.quarterTurns == 1)
+            #expect(saved.saturation != -50, "Auto starts from no adjustment")
+            #expect(model.editSession.editDraft == saved)
+            #expect(model.undoMenuState.undoTitle == "Undo Auto")
+        }
+    }
+
+    // Validates: APP-102
+    /// A turn made while Auto reads changes the frame Auto read: the reading is dropped and only
+    /// the turn is saved.
+    @Test func aReadingForAFrameNoLongerShownIsDropped() async throws {
+        try await withEditableLibrary(fileCount: 1, write: {
+            try AutoAdjustmentFixtures.writeJPEG(to: $0, stops: AutoAdjustmentFixtures.underexposedStops)
+        }) { library in
+            let id = library.ids[0]
+            let model = library.makeEditModel()
+            model.toggleInspector(.edit)
+            model.selectAll()
+            model.setViewMode(.loupe)
+            try await waitUntil { model.editSession.editTarget?.id == id && model.editSession.canEdit }
+
+            model.editSession.applyAuto()
+            model.editSession.turnPhoto(clockwise: true)
+            try await waitUntil { model.editSession.readingAuto == nil && model.editSession.hasSettledEdits }
+
+            let saved = try await library.store.windowReads.editRecipe(for: id)?.recipe
+            #expect(saved == EditRecipe(quarterTurns: 1))
+            #expect(model.undoMenuState.undoTitle == "Undo Rotate Right")
+        }
+    }
+
+    // Validates: APP-102
+    /// A dark video: Auto reads its frames and saves one `Auto` step.
+    @Test func autoReadsAVideo() async throws {
+        let clip = FileManager.default.temporaryDirectory.appending(path: "auto-pane-\(UUID().uuidString).mov")
+        defer { try? FileManager.default.removeItem(at: clip) }
+        try await AutoAdjustmentFixtures.writeClip(to: clip, stops: AutoAdjustmentFixtures.underexposedStops, hlg: false, frames: 48)
+        try await withEditableLibrary(fileCount: 1, fileExtension: "mov", write: {
+            try FileManager.default.copyItem(at: clip, to: $0)
+        }) { library in
+            let id = library.ids[0]
+            let model = library.makeEditModel()
+            model.toggleInspector(.edit)
+            model.selectAll()
+            model.setViewMode(.loupe)
+            try await waitUntil { model.editSession.editTarget?.id == id && model.editSession.canEdit }
+
+            model.editSession.applyAuto()
+            try await waitUntil { model.editSession.readingAuto == nil && model.editSession.hasSettledEdits }
+
+            let saved = try #require(try await library.store.windowReads.editRecipe(for: id)?.recipe)
+            #expect(saved.exposure > 0.2, "exposure \(saved.exposure)")
+            #expect(model.undoMenuState.undoTitle == "Undo Auto")
+        }
+    }
+}
+
 /// A video in the edit panel (issue #7, ADR 0065): it opens as an edit target, its live edit
 /// is drawn by the loupe's player, and letting go saves it and renders its edited poster.
 @Suite(.testScope)

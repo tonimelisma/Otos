@@ -50,6 +50,13 @@ nonisolated enum AutoAdjustmentFixtures {
         return CIImage(bitmapData: data, bytesPerRow: width * 16, size: CGSize(width: width, height: height), format: .RGBAf, colorSpace: linear)
     }
 
+    /// Writes `scene(stops:)` as an sRGB JPEG, a still Auto reads as the edit pane opens it.
+    static func writeJPEG(to url: URL, stops: [Double]) throws {
+        let context = CIContext(options: [.workingColorSpace: linear, .cacheIntermediates: false])
+        let image = scene(stops: stops, width: 192, height: 128)
+        try context.writeJPEGRepresentation(of: image, to: url, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+    }
+
     /// An SDR scene a stop and a half under: its midtones dark, its brightest well short of white.
     static let underexposedStops = [-9.5, -8.0, -5.0, -3.6, -2.8, -2.0, -1.6, -1.4]
     /// A daylight scene from a camera whose HLG puts it about 2.6 stops below iPhone video.

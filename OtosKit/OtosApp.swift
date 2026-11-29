@@ -386,6 +386,12 @@ public struct OtosApp: App {
                 .keyboardShortcut("r", modifiers: [.command, .shift])
                 .disabled(!catalogViewModel.editSession.canRevertToOriginal)
                 Divider()
+                // Lightroom desktop's Auto Tone key, ⇧A (ADR 0068).
+                Button("Auto") {
+                    catalogViewModel.editSession.applyAuto()
+                }
+                .keyboardShortcut("a", modifiers: .shift)
+                .disabled(!catalogViewModel.editSession.canApplyAuto)
                 // Lightroom Classic's Develop keys: W for the white balance selector, , and
                 // . to step through the adjustments, = and - to move the chosen one.
                 Button("Pick White Balance") {

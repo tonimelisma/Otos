@@ -206,6 +206,10 @@ actor LiveEditRenderer {
         switch photo.source {
         case .image:
             result = fit.fitStill(frame, apple: apple, base: base)
+        case .frame:
+            // A video's Auto reads 48 frames of its trimmed range (`VideoAutoAdjustment`),
+            // never the one frame the pane holds.
+            throw ImageRenderer.RenderError.unreadable
         case let .raw(opened):
             var filter = opened
             let native = photo.nativeSize
@@ -224,7 +228,8 @@ actor LiveEditRenderer {
                     // RAW9 can hand back a half-size image on a repeated read; a fresh filter
                     // reads correctly once (research 2026-10-24).
                     if max(image.extent.width, image.extent.height) < expectedLongEdge * 0.75 {
-                        filter = try ImageRenderer.openRAW(photo.still, outputLongEdge: nil, recipe: base).filter
+                        guard let still = photo.still else { throw ImageRenderer.RenderError.unreadable }
+                        filter = try ImageRenderer.openRAW(still, outputLongEdge: nil, recipe: base).filter
                         filter.scaleFactor = scale
                         image = try ImageRenderer.developed(filter, recipe: developing)
                     }

@@ -15,7 +15,7 @@ import SwiftUI
 /// shown while the tool is on.
 ///
 /// Under the photo's name sit the histogram (DES-100) and the edit as a whole: Show
-/// Original and Revert to Original. The adjustment the keyboard moves (, . = -) is marked
+/// Original, Auto and Revert to Original. The adjustment the keyboard moves (, . = -) is marked
 /// and scrolled into view; double-clicking a control's name resets it.
 struct EditPanelView: View {
     let photoName: String?
@@ -110,6 +110,12 @@ struct EditPanelView: View {
             .disabled(unavailableHelp != nil || !(original.canShowOriginal || original.isShowingOriginal))
             .help(showOriginalHelp)
             .accessibilityLabel("Show Original")
+            // iPhone Photos' and Lightroom's Auto: every adjustment but straighten and crop,
+            // read from the picture (ADR 0068).
+            Button("Auto", action: originalActions.auto)
+                .controlSize(.small)
+                .disabled(unavailableHelp != nil || !original.canAuto)
+                .help(autoHelp)
             Spacer()
             Button("Revert to Original", action: originalActions.revert)
                 .controlSize(.small)
@@ -155,6 +161,13 @@ struct EditPanelView: View {
             .disabled(unavailableHelp != nil)
             .help(unavailableHelp ?? "How the camera recorded the video: a log recording is converted to HDR")
         }
+    }
+
+    private var autoHelp: String {
+        if let unavailableHelp {
+            return unavailableHelp
+        }
+        return original.isReadingAuto ? "Reading the picture for Auto" : "Set the light and color from the picture"
     }
 
     private var showOriginalHelp: String {
@@ -712,16 +725,20 @@ private struct EditSliderRow: View {
     }
 }
 
-/// Show Original and Revert to Original as the panel shows them.
+/// Show Original, Auto and Revert to Original as the panel shows them.
 struct EditPanelOriginalState {
     let isShowingOriginal: Bool
     let canShowOriginal: Bool
     let canRevert: Bool
+    var canAuto = false
+    /// Auto is being read; its button waits.
+    var isReadingAuto = false
 }
 
 struct EditPanelOriginalActions {
     let toggleShowOriginal: @MainActor () -> Void
     let revert: @MainActor () -> Void
+    var auto: @MainActor () -> Void = {}
 }
 
 /// The crop tool's state as the panel shows it.

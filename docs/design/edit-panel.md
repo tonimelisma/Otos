@@ -33,7 +33,7 @@ and compare panes follow a drag live; a grid tile updates when the drag ends.
 | --- | --- |
 | File name / `No Selection` | L1 (`title2`, semibold, middle-truncated) |
 | Histogram | a picture, no text (DES-100) |
-| `Revert to Original`, the Show Original toggle's tooltip | L2 (`body`, small control) |
+| `Auto`, `Revert to Original`, the Show Original toggle's tooltip | L2 (`body`, small control) |
 | A video's `Log` and its pop-up's title (`Sony S-Log3 / S-Gamut3.Cine`) | L2 (`body`; the pop-up a small control, DES-051) |
 | A RAW temperature's scale labels (`2500`, `4000`, `10000`) | L3 (`footnote`, secondary) |
 | Section heading (`Crop`, `Light`, `Color`) | `.title3`, regular, beside the section's symbol |
@@ -50,8 +50,8 @@ above them stays the largest.
 A header zone, then one zone per section in Lightroom desktop's order, laid out as Photos
 lays out its Adjust list. The header is the file name, the histogram (64 pt, DES-100) and a
 row with the Show Original toggle (`square.split.2x1`, drawn pressed while on, DES-097's
-idiom) on the left and `Revert to Original` on the right, 8 pt apart. A video's header ends
-with its Log line (below).
+idiom) and `Auto` (a small push button) on the left and `Revert to Original` on the right, 8 pt
+apart. A video's header ends with its Log line (below).
 
 A hairline sits above each section, so where one ends and the next begins reads without
 counting whitespace. Each section is a heading row over its controls: the disclosure
@@ -214,6 +214,21 @@ grading controls. A choice is saved as one step (`Undo Log`), is not an edit of 
 shows the clip without its edit but still read as chosen. Revert to Original removes it with
 the rest of the edit. The line is a video's only, as Trim is; a still has no Log line. It is
 disabled with the other controls, with their tooltip, while there is nothing to edit.
+
+## Auto
+
+`Auto` (the header's button, Photo ▸ Auto, ⇧A — Lightroom desktop's Auto Tone key) sets every
+adjustment but straighten and crop from the picture, as one `Auto` step (ADR 0068), for a photo,
+a RAW or a video alike: iPhone Photos' and Lightroom's Auto, in one place. It starts from the
+photo's turn, flip, straighten, crop and trim with no other adjustment, so pressing it twice
+gives the same picture, and Detail, Effects and Optics go back to their defaults. The sliders
+then show what Auto chose, and moving one starts from there.
+
+It is read on the edit lane, after any edit still being saved: a second or so for a RAW or a
+video. While it reads, the button is disabled with the tooltip `Reading the picture for Auto`;
+at rest its tooltip is `Set the light and color from the picture`. If the photo's turn, flip,
+straighten, crop or trim changes while it reads, or another photo is chosen, the reading is
+dropped. A reading that fails changes nothing.
 
 ## Show Original and Revert to Original
 

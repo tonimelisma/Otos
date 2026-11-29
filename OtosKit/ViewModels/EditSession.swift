@@ -167,6 +167,8 @@ nonisolated enum EditLaneCommand: Sendable {
     /// The white balance picker was clicked at `point`, a fraction of the photo as shown
     /// (edited with `shown`) from its top-left corner.
     case pickNeutral(id: MediaAssetID, point: CGPoint, shown: EditRecipe, sourceSize: Int64?, videoTime: Double?)
+    /// Auto was chosen for the photo or video edited with `shown` (ADR 0068).
+    case auto(id: MediaAssetID, shown: EditRecipe, sourceSize: Int64?, isVideo: Bool)
 }
 
 /// What Auto straighten can do for the photo the panel edits.
@@ -290,6 +292,8 @@ final class EditSession {
     @ObservationIgnored var videoTrimGeneration: UInt64 = 0
     /// The white balance picker is armed: the next loupe click picks a neutral point.
     var isPickingNeutral = false
+    /// Auto is being read for this photo or video (ADR 0068); its button waits until it lands.
+    var readingAuto: MediaAssetID?
     /// View ▸ Show Original (\\): the loupe shows the photo without its edit until it is
     /// turned off, the photo changes, or an edit is made.
     var isShowingOriginal = false
@@ -492,6 +496,27 @@ final class EditSession {
             "id": target.id.relativePath.rawValue,
             "x": String(format: "%.3f", point.x), "y": String(format: "%.3f", point.y),
         ])
+    }
+
+    /// Auto (⇧A, Photo ▸ Auto, the panel's button): every adjustment but straighten and crop,
+    /// read from the picture, saved as one `Auto` step (ADR 0068). The reading runs on the
+    /// edit lane, in order with saves; the edit made meanwhile is saved first, and the reading
+    /// is applied only if the photo's geometry and trim are still the ones it read.
+    func applyAuto() {
+        guard canApplyAuto, let target = editTarget else { return }
+        commitPendingEdit()
+        readingAuto = target.id
+        submittedEditCommandCount += 1
+        editCommandContinuation.yield(.auto(
+            id: target.id, shown: editDraft, sourceSize: target.sourceSize, isVideo: target.isVideo
+        ))
+        OtosLog.ui.noticeOperation("edit.auto", phase: "requested", fields: [
+            "id": target.id.relativePath.rawValue, "video": "\(target.isVideo)",
+        ])
+    }
+
+    var canApplyAuto: Bool {
+        canEdit && readingAuto == nil
     }
 
     /// Resolves the photo the panel edits whenever the current target changes (the same
@@ -969,6 +994,10 @@ final class EditSession {
                         self?.applyPickedWhiteBalance(id: id, whiteBalance)
                     }
                     continue
+                case let .auto(id, shown, sourceSize, isVideo):
+                    let reading = await pipeline.autoAdjustment(id, shown: shown, sourceSize: sourceSize, isVideo: isVideo)
+                    self?.applyAutoReading(id: id, shown: shown, reading)
+                    continue
                 case let .save(save):
                     command = save
                 }
@@ -1049,6 +1078,26 @@ final class EditSession {
         editDraft = next
         requestLiveEditRender()
         commitEdit(actionName: "White Balance")
+    }
+
+    /// Auto's reading becomes the draft and is saved as one `Auto` step, unless the panel has
+    /// moved to another photo, or its geometry or trim changed while Auto read: the reading
+    /// framed another picture. A failed reading saves nothing.
+    private func applyAutoReading(id: MediaAssetID, shown: EditRecipe, _ reading: AutoAdjustmentReading?) {
+        if readingAuto == id {
+            readingAuto = nil
+        }
+        guard let reading, editTarget?.id == id else { return }
+        guard editDraft.autoBase == shown.autoBase else {
+            OtosLog.ui.noticeOperation("edit.auto", phase: "stale", fields: [
+                "id": id.relativePath.rawValue, "reason": "frameChanged",
+            ])
+            return
+        }
+        guard reading.recipe != editDraft else { return }
+        editDraft = reading.recipe
+        requestLiveEditRender()
+        commitEdit(actionName: "Auto")
     }
 
     /// The histogram of the newest render of the edit for the photo the panel edits. A count that
@@ -1306,6 +1355,33 @@ nonisolated struct EditPipeline: Sendable {
             return try await renderer.neutralWhiteBalance(id.fileURL, at: point, shown: shown)
         } catch {
             OtosLog.rendering.errorOperation("render.neutralPick", phase: "failed", fields: [
+                "id": id.relativePath.rawValue, "error": String(describing: error),
+            ])
+            return nil
+        }
+    }
+
+    /// Auto for the photo or video edited with `shown` (ADR 0068), or nil when it cannot be read:
+    /// a video's 48 frames, or the open photo through the live renderer, which holds its RAW.
+    @concurrent
+    func autoAdjustment(_ id: MediaAssetID, shown: EditRecipe, sourceSize: Int64?, isVideo: Bool) async -> AutoAdjustmentReading? {
+        guard await materialization.ensureLocal(.init(
+            id: id, sourceSize: sourceSize, isVideo: isVideo, priority: .interactive
+        )).isLocal else {
+            return nil
+        }
+        do {
+            let reading = isVideo
+                ? try await VideoAutoAdjustment.read(id.fileURL, recipe: shown)
+                : try await renderer.autoAdjustment(id.fileURL, recipe: shown)
+            if reading == nil {
+                OtosLog.rendering.noticeOperation("edit.auto", phase: "skipped", fields: [
+                    "id": id.relativePath.rawValue, "reason": "photoLeft",
+                ])
+            }
+            return reading
+        } catch {
+            OtosLog.rendering.errorOperation("edit.auto", phase: "failed", fields: [
                 "id": id.relativePath.rawValue, "error": String(describing: error),
             ])
             return nil
