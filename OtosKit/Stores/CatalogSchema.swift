@@ -3673,12 +3673,30 @@ nonisolated enum CatalogSchema {
         """
     }
 
+    /// The rows of the pairs v83's rule left as two photos: their rows hold different keys, or
+    /// none. Every pair v83 made one photo keeps its key under v85, which differs only where
+    /// v83's quick check failed, so only these are rekeyed: rekeying every pair cost 42 s on the
+    /// reference shape. Read into a table first, since the rekey rewrites the keys it selects by.
+    private static let v85SplitPairRow = """
+    SELECT f.rowid AS id FROM immich_mirror_pair AS p
+    JOIN media_asset AS f ON f.library_root_id = p.library_root_id AND f.relative_path = p.file_path
+    JOIN media_asset AS a ON a.library_root_id = p.account_root_id AND a.relative_path = p.asset_path
+    WHERE f.copy_key IS NOT a.copy_key OR f.copy_key IS NULL
+    UNION ALL
+    SELECT a.rowid AS id FROM immich_mirror_pair AS p
+    JOIN media_asset AS f ON f.library_root_id = p.library_root_id AND f.relative_path = p.file_path
+    JOIN media_asset AS a ON a.library_root_id = p.account_root_id AND a.relative_path = p.asset_path
+    WHERE f.copy_key IS NOT a.copy_key OR f.copy_key IS NULL
+    """
+
     static let mirrorPairOnePhotoStatements: [String] = [
         "DROP TRIGGER media_asset_copy_inserted",
         "DROP TRIGGER media_asset_copy_updated",
         "DROP TRIGGER immich_mirror_pair_inserted",
         "DROP TRIGGER immich_mirror_pair_deleted",
-        v85Rekey(rows: v80EveryPairRow),
+        "CREATE TEMP TABLE v85_split_pair_row AS \(v85SplitPairRow)",
+        v85Rekey(rows: "SELECT id FROM v85_split_pair_row"),
+        "DROP TABLE v85_split_pair_row",
         """
         CREATE TRIGGER media_asset_copy_inserted AFTER INSERT ON media_asset
         WHEN NEW.content_sha1 IS NOT NULL
