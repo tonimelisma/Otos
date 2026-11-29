@@ -132,6 +132,42 @@ struct MetadataRefresherTests {
         #expect(candidates.map(\.id.relativePath.rawValue) == ["older.heic", "unknown.heic"])
     }
 
+    // Validates: ENR-038
+    /// A video read before MediaMetadata named log encodings shows a recorded thumbnail. Once
+    /// its refreshed record names one, its rendering is stale, so enrichment draws its poster
+    /// converted (ADR 0066); a refreshed video whose encoding did not change keeps its own.
+    @Test func aRefreshedVideoThatNowNamesALogEncodingIsRenderedAgain() async throws {
+        let log = try await LogFootageCompositionTests.sonyClip()
+        let plain = try await LogFootageCompositionTests.untaggedClip()
+        try await withEditableLibrary(fileCount: 2, fileExtension: "mov", write: { url in
+            try FileManager.default.copyItem(at: url.lastPathComponent == "edit-0.mov" ? log : plain, to: url)
+        }) { library in
+            let state = try await catalogStoreTestState(library.store)
+            let older = MediaMetadataReader.extractionRevision(for: .isoBMFF) - 1
+            let read = try state.testAssets.map { asset in
+                try EnrichmentResult(
+                    id: asset.id,
+                    metadata: AssetMetadata(family: MediaFormat.Family.isoBMFF.rawValue, extractionRevision: older),
+                    enrichedKind: .video,
+                    thumbnailPath: nil,
+                    sourceSize: #require(asset.byteSize),
+                    sourceMTimeSeconds: MediaAsset.mtimeSeconds(asset.contentModifiedAt),
+                    contentHash: .empty
+                )
+            }
+            _ = await library.store.applyEnrichmentBatch(read)
+            let before = try await renderedStamps(library.databaseURL)
+            #expect((before["edit-0.mov"] ?? nil) != nil && (before["edit-1.mov"] ?? nil) != nil)
+
+            let summary = await MetadataRefresher(store: library.store, locality: { _ in .local }).refresh()
+
+            #expect(summary.written == 2)
+            let after = try await renderedStamps(library.databaseURL)
+            #expect(after["edit-0.mov"] == .some(nil), "the log clip's rendering is stale")
+            #expect(after["edit-1.mov"] == before["edit-1.mov"], "the plain clip's stays")
+        }
+    }
+
     /// The hand-over clears the rendering stamp, which is part of what the stored thumbnail is,
     /// so it announces an image change naming the rows it handed over: the owners that read a
     /// thumbnail's identity (render signatures, preview faces, search, descriptions) hear it.
@@ -256,6 +292,17 @@ struct MetadataRefresherTests {
         #expect(enriched.testAssets.first { $0.id == other }?.thumbnailPath == "old.jpg")
         let stored = try await store.backgroundReads.metadataRefreshCandidates(after: nil, limit: 10)
         #expect(stored.map(\.id) == [other])
+    }
+
+    /// Each row's rendering stamp, its `rendered_source_size`; nil inside when it is stale.
+    private func renderedStamps(_ databaseURL: URL) async throws -> [String: Int64?] {
+        try await makeTestDatabaseQueue(path: databaseURL.path(percentEncoded: false)).read { db in
+            var result: [String: Int64?] = [:]
+            for row in try GRDB.Row.fetchAll(db, sql: "SELECT relative_path, rendered_source_size FROM media_asset") {
+                result[row["relative_path"]] = .some(row["rendered_source_size"])
+            }
+            return result
+        }
     }
 
     private func revisions(_ databaseURL: URL) async throws -> [String: (revision: Int?, family: String?)] {
