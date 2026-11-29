@@ -15,7 +15,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/tonimelisma/MediaMetadata.git",
       "state" : {
-        "revision" : "c7beb799baf9df3c02e5aa281a06da8174dabff1",
+        "revision" : "9eb36311e4779c6814c8f45e31c1b9fb7893ccb7",
         "version" : "0.9.5"
       }
     },
