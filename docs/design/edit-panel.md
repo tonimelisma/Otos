@@ -89,14 +89,14 @@ Sections, in order (Lightroom desktop's order, ADR 0036):
 | --- | --- |
 | Trim (a video only) | `Start` and `End` of the trimmed range (`0:07.4`, minutes, seconds and tenths; `Beginning` and `End` while untrimmed), and `Trim…`, which shows the player's trim UI (Photo ▸ Trim Video…, ⌘T); Reset clears the trim |
 | Crop (a tool above the sections) | `Crop` / `Done` (Return while on); Straighten (−45.0…+45.0°, 0.1° steps, positive clockwise); `Level`: `Auto` (a small push button) and the straighten line's ruler (`ruler`, a toggle drawn pressed while armed); `Rotate & Flip`: Rotate Left, Rotate Right, Flip Horizontal, Flip Vertical (borderless icons, as Lightroom's); `Aspect`: its menu (Original, Custom, 1 × 1, 4 × 5, 5 × 7, 2 × 3, 4 × 3, 16 × 9) and Rotate Aspect; `Suggested`: `Crop` (a small push button) |
-| Light | Exposure (−4.00…+4.00 stops, 0.05 steps), Contrast (−100…+100), Highlights (−100…+100), Shadows (−100…+100) |
+| Light | Exposure (−4.00…+4.00 stops, 0.05 steps), Contrast (−100…+100), Highlights (−100…+100), Shadows (−100…+100), Brightness (−100…+100), Black Point (0…100) |
 | Color | White Balance picker; Warmth (a RAW: 2000–50000 K, even in mireds, 50 K steps, shown `5600 K`; another still: −100…+100), Tint (a RAW: −150…+150; another still: −100…+100), Vibrance (−100…+100), Saturation (−100…+100) |
 | Effects | Vignette (−100…+100, negative darkens), Midpoint (0…100), Feather (0…100) |
 | Detail | Sharpness (0…100), Noise Reduction (0…100); for a RAW whose decoder offers them, Color Noise, Detail, Moiré (0…100). A RAW's value starts at its decoder's own amount |
 | Optics | Lens Correction (a checkbox), for a RAW with a lens profile only |
 
 Control names are Apple's iPhone Photos names where Photos has the control (Warmth,
-Sharpness), so a person who edits on an iPhone finds the same words; the rest keep
+Sharpness, Brightness, Black Point), so a person who edits on an iPhone finds the same words; the rest keep
 Lightroom's (issue #7). A video is turned, flipped and cropped but never straightened:
 Straighten, Level and Suggested are a still's rows, as Detail's RAW controls are a RAW's.
 

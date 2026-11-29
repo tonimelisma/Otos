@@ -21,6 +21,12 @@ nonisolated struct EditRecipe: Codable, Equatable, Hashable, Sendable {
     var highlights: Double = 0
     /// −100…100, through `CIHighlightShadowAdjust`'s shadow amount.
     var shadows: Double = 0
+    /// −100…100: bends the midtones up (positive) or down with a power curve that keeps
+    /// black and white where they are, as iPhone Photos' Brightness (ADR 0067).
+    var brightness: Double = 0
+    /// 0…100: where black begins, up to a tenth of the tone range, everything below it
+    /// black, as iPhone Photos' Black Point (ADR 0067).
+    var blackPoint: Double = 0
 
     /// Color
     /// White balance temperature; nil is as shot. A RAW holds kelvin
@@ -90,6 +96,8 @@ nonisolated struct EditRecipe: Codable, Equatable, Hashable, Sendable {
         contrast: Double = 0,
         highlights: Double = 0,
         shadows: Double = 0,
+        brightness: Double = 0,
+        blackPoint: Double = 0,
         temperature: Double? = nil,
         tint: Double? = nil,
         vibrance: Double = 0,
@@ -115,6 +123,8 @@ nonisolated struct EditRecipe: Codable, Equatable, Hashable, Sendable {
         self.contrast = contrast
         self.highlights = highlights
         self.shadows = shadows
+        self.brightness = brightness
+        self.blackPoint = blackPoint
         self.temperature = temperature
         self.tint = tint
         self.vibrance = vibrance
@@ -143,6 +153,8 @@ nonisolated struct EditRecipe: Codable, Equatable, Hashable, Sendable {
         contrast = try container.decodeIfPresent(Double.self, forKey: .contrast) ?? 0
         highlights = try container.decodeIfPresent(Double.self, forKey: .highlights) ?? 0
         shadows = try container.decodeIfPresent(Double.self, forKey: .shadows) ?? 0
+        brightness = try container.decodeIfPresent(Double.self, forKey: .brightness) ?? 0
+        blackPoint = try container.decodeIfPresent(Double.self, forKey: .blackPoint) ?? 0
         temperature = try container.decodeIfPresent(Double.self, forKey: .temperature)
         tint = try container.decodeIfPresent(Double.self, forKey: .tint)
         vibrance = try container.decodeIfPresent(Double.self, forKey: .vibrance) ?? 0
@@ -657,6 +669,8 @@ nonisolated enum EditSection: String, CaseIterable, Identifiable, Sendable {
             reset.contrast = 0
             reset.highlights = 0
             reset.shadows = 0
+            reset.brightness = 0
+            reset.blackPoint = 0
         case .color:
             reset.temperature = nil
             reset.tint = nil
@@ -693,6 +707,8 @@ nonisolated enum EditControl: String, CaseIterable, Identifiable, Sendable {
     case contrast
     case highlights
     case shadows
+    case brightness
+    case blackPoint
     case temperature
     case tint
     case vibrance
@@ -720,6 +736,8 @@ nonisolated enum EditControl: String, CaseIterable, Identifiable, Sendable {
         case .contrast: "Contrast"
         case .highlights: "Highlights"
         case .shadows: "Shadows"
+        case .brightness: "Brightness"
+        case .blackPoint: "Black Point"
         case .temperature: "Warmth"
         case .tint: "Tint"
         case .vibrance: "Vibrance"
@@ -738,7 +756,7 @@ nonisolated enum EditControl: String, CaseIterable, Identifiable, Sendable {
     var section: EditSection {
         switch self {
         case .straighten: .crop
-        case .exposure, .contrast, .highlights, .shadows: .light
+        case .exposure, .contrast, .highlights, .shadows, .brightness, .blackPoint: .light
         case .temperature, .tint, .vibrance, .saturation: .color
         case .vignette, .vignetteMidpoint, .vignetteFeather: .effects
         case .sharpening, .noiseReduction, .colorNoiseReduction, .detail, .moireReduction: .detail
@@ -766,8 +784,9 @@ nonisolated enum EditControl: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .straighten: -45 ... 45
         case .exposure: -4 ... 4
-        case .contrast, .highlights, .shadows, .vibrance, .saturation, .vignette: -100 ... 100
-        case .vignetteMidpoint, .vignetteFeather, .sharpening, .noiseReduction,
+        case .contrast, .highlights, .shadows, .brightness, .vibrance, .saturation, .vignette: -100 ... 100
+        case .blackPoint,
+             .vignetteMidpoint, .vignetteFeather, .sharpening, .noiseReduction,
              .colorNoiseReduction, .detail, .moireReduction: 0 ... 100
         case .temperature: facts.isRAW ? 0 ... 1 : -100 ... 100
         case .tint: facts.isRAW ? Self.rawTintRange : -100 ... 100
@@ -782,6 +801,8 @@ nonisolated enum EditControl: String, CaseIterable, Identifiable, Sendable {
         case .contrast: recipe.contrast
         case .highlights: recipe.highlights
         case .shadows: recipe.shadows
+        case .brightness: recipe.brightness
+        case .blackPoint: recipe.blackPoint
         case .vibrance: recipe.vibrance
         case .saturation: recipe.saturation
         case .vignette: recipe.vignette
@@ -813,6 +834,8 @@ nonisolated enum EditControl: String, CaseIterable, Identifiable, Sendable {
         case .contrast: reset.contrast = neutral.contrast
         case .highlights: reset.highlights = neutral.highlights
         case .shadows: reset.shadows = neutral.shadows
+        case .brightness: reset.brightness = neutral.brightness
+        case .blackPoint: reset.blackPoint = neutral.blackPoint
         case .temperature: reset.temperature = neutral.temperature
         case .tint: reset.tint = neutral.tint
         case .vibrance: reset.vibrance = neutral.vibrance
@@ -861,6 +884,8 @@ nonisolated enum EditControl: String, CaseIterable, Identifiable, Sendable {
         case .contrast: recipe.contrast = clamped.rounded()
         case .highlights: recipe.highlights = clamped.rounded()
         case .shadows: recipe.shadows = clamped.rounded()
+        case .brightness: recipe.brightness = clamped.rounded()
+        case .blackPoint: recipe.blackPoint = clamped.rounded()
         case .vibrance: recipe.vibrance = clamped.rounded()
         case .saturation: recipe.saturation = clamped.rounded()
         case .vignette: recipe.vignette = clamped.rounded()
@@ -897,7 +922,7 @@ nonisolated enum EditControl: String, CaseIterable, Identifiable, Sendable {
         case .temperature where facts.isRAW:
             let kelvin = recipe.temperature ?? facts.asShotTemperature ?? 0
             return "\(Int(kelvin.rounded())) K"
-        case .vignetteMidpoint, .vignetteFeather, .sharpening, .noiseReduction,
+        case .blackPoint, .vignetteMidpoint, .vignetteFeather, .sharpening, .noiseReduction,
              .colorNoiseReduction, .detail, .moireReduction:
             // Amounts with no direction carry no sign.
             return "\(Int(sliderValue(in: recipe, facts: facts).rounded()))"
