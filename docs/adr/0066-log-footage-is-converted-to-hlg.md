@@ -13,7 +13,7 @@ conversion. The owner decided (issue #7, 2026-11-29) that Otos shows log footage
 with its maker's published transform everywhere it shows the clip, below Auto and every
 adjustment, with a menu in the Edit pane for clips whose metadata is missing or wrong. This
 record decides how a clip's encoding is known, what the conversion is, and how it runs
-(`docs/research/2026-11-29-log-footage.md`; APP-100, ENR-038).
+(`docs/research/2026-11-29-log-footage.md`; APP-102, ENR-038).
 
 ## Decision drivers
 
@@ -113,7 +113,7 @@ The details the makers' documents settle:
 
 ## Confirmation
 
-- `LogConversionTests` (APP-100): each maker's published check values land on BT.2408's levels;
+- `LogConversionTests` (APP-102): each maker's published check values land on BT.2408's levels;
   the makers' forward curves round-trip through the kernel for every curve and gamut; the
   normalised primary matrices match Panasonic's, DJI's and BT.2020's published ones; generated
   Apple Log, Sony S-Log3 and Panasonic V-Log clips convert from the file.

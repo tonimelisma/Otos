@@ -48,7 +48,7 @@ struct LogConversionTests {
         CheckValues(.appleLog, 154, 500, 697),
     ]
 
-    // Validates: APP-100
+    // Validates: APP-102
     @Test func aMakersPublishedGreyAndWhiteLandOnBT2408sLevels() throws {
         for row in Self.makerCheckValues {
             let conversion = LogConversion(curve: row.curve, gamut: row.curve.defaultGamut)
@@ -66,7 +66,7 @@ struct LogConversionTests {
         }
     }
 
-    // Validates: APP-100
+    // Validates: APP-102
     /// A video-range file stores 64 + 876 R′; the conversion recovers the maker's code value
     /// from it. Apple's curve is on the signal itself, so its range does not move it.
     @Test func aVideoRangeFileReadsTheSameCodeValues() throws {
@@ -78,7 +78,7 @@ struct LogConversionTests {
         }
     }
 
-    // Validates: APP-100
+    // Validates: APP-102
     /// The makers' forward curves and the conversion's inverse agree for colours across each
     /// curve's range, through each gamut's matrix, to within float precision.
     @Test func everyCurveRoundTripsThroughItsGamut() throws {
@@ -106,7 +106,7 @@ struct LogConversionTests {
         }
     }
 
-    // Validates: APP-100
+    // Validates: APP-102
     /// The normalised primary matrices built from the makers' primaries reproduce the
     /// matrices the makers publish (Panasonic to six decimals, DJI as printed to four) and
     /// BT.2020's at full precision (BT.2408-9 Annex 7).
@@ -140,7 +140,7 @@ struct LogConversionTests {
         }
     }
 
-    // Validates: APP-100
+    // Validates: APP-102
     /// White stays white whatever the gamut: every matrix row sums to the gain, so a neutral
     /// scene converts to a neutral signal.
     @Test func everyGamutKeepsNeutralsNeutral() {
@@ -154,7 +154,7 @@ struct LogConversionTests {
 
     // MARK: - Generated clips
 
-    // Validates: APP-100
+    // Validates: APP-102
     /// An Apple Log clip written by AVFoundation, decoded as a composition decodes it,
     /// converts to the HLG its scene reflectances call for, within ProRes's 10-bit step.
     @Test func aGeneratedAppleLogClipConvertsFromTheFile() async throws {
@@ -163,7 +163,7 @@ struct LogConversionTests {
         #expect(error < 0.006)
     }
 
-    // Validates: APP-100
+    // Validates: APP-102
     @Test func aGeneratedSonySLog3ClipConvertsFromTheFile() async throws {
         // One 10-bit step of the log signal is under 0.006 of HLG anywhere on these curves.
         let error = try await Self.largestError(
@@ -172,7 +172,7 @@ struct LogConversionTests {
         #expect(error < 0.006)
     }
 
-    // Validates: APP-100
+    // Validates: APP-102
     @Test func aGeneratedUntaggedVLogClipConvertsFromTheFile() async throws {
         // One 10-bit step of the log signal is under 0.006 of HLG anywhere on these curves.
         let error = try await Self.largestError(.vLog, gamut: .vGamut, tagging: .untagged)
