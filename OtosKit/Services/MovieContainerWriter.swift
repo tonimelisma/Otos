@@ -4,7 +4,7 @@ import Foundation
 ///
 /// Writes a movie that is its original byte for byte except for what one track gains:
 /// bytes appended after each of its samples, and boxes appended to its one sample entry
-/// (ADR 0065). Every other box, track, edit list and byte of `mdat` is copied as it is; what
+/// (ADR 0067). Every other box, track, edit list and byte of `mdat` is copied as it is; what
 /// the additions move is rewritten to match:
 /// - the track's sample sizes (`stsz`) and the sample entry's `stsd`;
 /// - every track's chunk offsets (`stco`/`co64`), since bytes inserted in `mdat`, or a

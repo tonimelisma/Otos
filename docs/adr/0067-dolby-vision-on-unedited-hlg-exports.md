@@ -1,4 +1,4 @@
-# 0065. Dolby Vision on unedited HLG exports, by RPU injection into the original
+# 0067. Dolby Vision on unedited HLG exports, by RPU injection into the original
 
 - Status: accepted
 - Date: 2026-11-29
@@ -70,12 +70,13 @@ The proof of concept's first version.
 
 ## Decision
 
-- **What gets Dolby Vision.** An export of a video that is untrimmed, keeps its location and
-  is not exported as Original, whose one video track is HEVC with BT.2020 primaries and the
+- **What gets Dolby Vision.** An export of a video that is unedited (its recipe neutral),
+  keeps its location and is not exported as Original, whose one video track is HEVC with BT.2020 primaries and the
   HLG transfer function and carries no `dvcC`, `dvvC` or `dvwC` (AVFoundation's format
   description, the platform's decode facts). Original stays the file as it is on disk
-  (ADR 0038); a trim or location removal goes through `AVAssetExportSession` passthrough as
-  before, and gains Dolby Vision with the edited-video export.
+  (ADR 0038); an edited or location-removed export goes through `MediaFileWriter` as before
+  (passthrough for a trim alone, the edit's re-encode otherwise, ADR 0065), and its Dolby
+  Vision comes with the edited-video export.
 - **Where the metadata comes from.** One decode through `AVVideoComposition.Configuration`
   with `.generate`, BT.2020 HLG output and `sourceTrackIDForFrameTiming` set to the video
   track, so the composition emits one frame per sample. Frames arrive in presentation order;

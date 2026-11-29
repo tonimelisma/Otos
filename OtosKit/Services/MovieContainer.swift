@@ -7,7 +7,7 @@ import Foundation
 /// each track's sample table (`stbl`) locates by chunk offsets (`stco`/`co64`), chunk
 /// membership (`stsc`) and sample sizes (`stsz`). This type is the one reader of that
 /// structure, for writers that keep a movie's container exactly as it is and change only
-/// what they must (`MovieContainerWriter`, ADR 0065): a camera's timed-metadata tracks,
+/// what they must (`MovieContainerWriter`, ADR 0067): a camera's timed-metadata tracks,
 /// `uuid` boxes, XML `meta`, edit lists and sample entries survive byte for byte, which
 /// `AVAssetWriter` cannot promise.
 ///

@@ -7,7 +7,7 @@ import Testing
 /// The fixtures are local files, so nothing is ever fetched.
 private let localOriginals = ClosureMaterializationRequester { _ in .cancelled }
 
-/// ADR 0065: an unedited HLG video exports as its original byte for byte plus Dolby Vision
+/// ADR 0067: an unedited HLG video exports as its original byte for byte plus Dolby Vision
 /// 8.4 metadata, and every other video, or one whose container the rewrite would not keep,
 /// exports as its original. All media is generated in the test.
 @Suite(.testScope)

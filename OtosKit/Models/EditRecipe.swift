@@ -345,6 +345,20 @@ nonisolated extension EditRecipe {
         return recipe
     }
 
+    /// Whether the recipe changes any pixel: anything but a video's trim. A video whose
+    /// recipe does not is drawn and handed over as recorded (`VideoEditComposition`).
+    var editsPixels: Bool {
+        !pixelEdit.isNeutral
+    }
+
+    /// The recipe without a video's trim: what decides how its frames look.
+    var pixelEdit: EditRecipe {
+        var pixels = self
+        pixels.trimStart = nil
+        pixels.trimEnd = nil
+        return pixels
+    }
+
     var hasGeometry: Bool {
         quarterTurns != 0 || flipHorizontal || flipVertical || straighten != 0 || crop != nil
     }

@@ -4,7 +4,7 @@ import Foundation
 
 /// Dolby Vision export guide
 ///
-/// An unedited HLG video's export carries Dolby Vision 8.4 metadata (issue 7, ADR 0065):
+/// An unedited HLG video's export carries Dolby Vision 8.4 metadata (issue 7, ADR 0067):
 /// the file is the original byte for byte, plus one RPU NAL unit (type 62, header `7c 01`)
 /// at the end of each video sample's access unit and a `dvvC` box (profile 8, base-layer
 /// compatibility 4, HLG) beside `hvcC`. Nothing is re-encoded.
@@ -368,7 +368,7 @@ nonisolated enum DolbyVisionExport {
     }
 }
 
-/// Dolby's level table (Dolby Vision Profiles and Levels; ADR 0065 cites the sources): each
+/// Dolby's level table (Dolby Vision Profiles and Levels; ADR 0067 cites the sources): each
 /// level's maximum pixel rate, decoded width and bitrate. A stream's level is the lowest
 /// whose limits all cover it.
 nonisolated enum DolbyVisionLevel {

@@ -14,8 +14,10 @@ import Foundation
 ///    - a photo as JPEG or HEIC: rendered with its edit, scaled down to the long edge when
 ///      one is set, through `MediaFileWriter` (the same writer a hand-off uses);
 ///    - a photo as Original, or a video as Original: the original's bytes;
-///    - a trimmed video, or one whose location is removed: its range, without re-encoding;
-///    - any other video: an HLG HEVC original with Dolby Vision 8.4 added
+///    - an edited video, or one whose location is removed: its range through
+///      `MediaFileWriter`, copied without re-encoding when the edit is only a trim and
+///      re-encoded through the edit otherwise;
+///    - an unedited video: an HLG HEVC original with Dolby Vision 8.4 added
 ///      (`DolbyVisionExport`), and every other video as the original's bytes.
 ///    Each write first checks the floor on the destination's volume, and re-checks that
 ///    the original is still local right before reading it.
@@ -150,10 +152,14 @@ nonisolated enum MediaExporter {
             throw ExportError.originalUnavailable
         }
         if item.isVideo {
-            let trimmed = item.recipe.trimStart != nil || item.recipe.trimEnd != nil
-            if settings.shapesRenderedFile, trimmed || settings.removesLocation {
-                // A range copied without re-encoding is never larger than the original.
-                try requireRoom(item.sourceSize ?? fileSize(original), onVolumeOf: folder, volumeCapacity)
+            if settings.shapesRenderedFile, !item.recipe.isNeutral || settings.removesLocation {
+                // A range copied without re-encoding is never larger than the original; a
+                // re-encode is as large as AVFoundation estimates.
+                let originalBytes = try item.sourceSize ?? fileSize(original)
+                try await requireRoom(
+                    MediaFileWriter.estimatedVideoBytes(original, recipe: item.recipe, originalBytes: originalBytes),
+                    onVolumeOf: folder, volumeCapacity
+                )
                 let staged = scratch.appending(path: "export.mov")
                 try await MediaFileWriter.writeVideo(
                     original, recipe: item.recipe, removingLocation: settings.removesLocation, to: staged

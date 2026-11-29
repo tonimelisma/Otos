@@ -1,6 +1,6 @@
 # Dolby Vision 8.4 by RPU injection, and the level rule
 
-Date: 2026-11-29. macOS 27.2 SDK, Apple silicon. Serves ADR 0065 and MED-005.
+Date: 2026-11-29. macOS 27.2 SDK, Apple silicon. Serves ADR 0067 and MED-005.
 
 ## Questions
 
@@ -69,7 +69,7 @@ Three of a camera's HLG MP4s (4K 59.94 fps, 15–22 s, 200–336 MB; `rtmd`, `uu
 ## The level rule
 
 Dolby defines a level by its maximum pixel rate, maximum decoded width and maximum bitrate
-(Main and High tier). The table (ADR 0065) puts 3840×2160 at 60 fps at level 9
+(Main and High tier). The table (ADR 0067) puts 3840×2160 at 60 fps at level 9
 (497,664,000 pixels/s); 59.94 fps is 497,166,336, above level 8's 398,131,200. Apple's encoder
 writes 7 for 4K60, while iPhone 4K60 captures carry 9. Otos takes the lowest level whose
 pixel rate, width and bitrate (by the HEVC tier) all cover the stream, and refuses beyond 13.
@@ -77,7 +77,7 @@ pixel rate, width and bitrate (by the HEVC tier) all cover the stream, and refus
 Dolby's own PDFs and support articles were unreachable from the research tools (404s and a
 certificate error); the table comes from secondary reproductions that agree with each other
 and with width × height × fps, except one reproduction's level 6 rate (119,065,600, a misprint
-of 199,065,600). Sources are listed in ADR 0065.
+of 199,065,600). Sources are listed in ADR 0067.
 
 ## Conclusions
 
