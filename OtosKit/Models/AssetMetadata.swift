@@ -39,6 +39,9 @@ nonisolated struct AssetMetadata: Codable, Equatable {
     var continuousShootingFrame: Int?
     /// How a still was exposed, as the library reports it (MediaMetadata 0.9.4).
     var exposure: ExposureRecord?
+    /// The camera log encoding a video records, as the library reports it (MediaMetadata
+    /// 0.9.10); nil for a video that records none and for every still.
+    var logEncoding: LogEncodingRecord?
     /// `MediaMetadataReader.extractionRevision` of the reader that produced this record;
     /// nil for a record read before revisions were stored. A lower revision is a record
     /// the current reader may read differently (ADR 0039).
@@ -64,6 +67,7 @@ nonisolated struct AssetMetadata: Codable, Equatable {
         burstIdentifier: String? = nil,
         continuousShootingFrame: Int? = nil,
         exposure: ExposureRecord? = nil,
+        logEncoding: LogEncodingRecord? = nil,
         extractionRevision: Int? = nil
     ) {
         self.family = family
@@ -85,6 +89,7 @@ nonisolated struct AssetMetadata: Codable, Equatable {
         self.burstIdentifier = burstIdentifier
         self.continuousShootingFrame = continuousShootingFrame
         self.exposure = exposure
+        self.logEncoding = logEncoding
         self.extractionRevision = extractionRevision
     }
 }
@@ -157,6 +162,24 @@ nonisolated extension ExposureRecord {
             meteringMode: meteringMode.flatMap(MeteringMode.init(rawValue:)),
             whiteBalance: whiteBalance.flatMap(WhiteBalanceMode.init(rawValue:))
         )
+    }
+}
+
+/// A video's log encoding as MediaMetadata's `LogEncoding` reports it: the curve's and the
+/// gamut's stable identifiers, put back into the library's enums when read (ADR 0039).
+nonisolated struct LogEncodingRecord: Codable, Equatable {
+    var curve: String
+    var gamut: String?
+}
+
+nonisolated extension LogEncodingRecord {
+    init(_ encoding: LogEncoding) {
+        self.init(curve: encoding.curve.identifier, gamut: encoding.gamut?.identifier)
+    }
+
+    /// The library's value, or nil for a curve this build's library does not name.
+    var logEncoding: LogEncoding? {
+        LogCurve(identifier: curve).map { LogEncoding(curve: $0, gamut: gamut.flatMap(LogGamut.init(identifier:))) }
     }
 }
 

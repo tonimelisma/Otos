@@ -1323,6 +1323,13 @@ Validates tag sits on a test that can fail.
   Example: Given a support folder holding a 4 KB catalog and one kept payload, and a reports folder holding two Otos reports, an `OtosHelper` report and a Safari report, the export holds the five entries, the two Otos reports only, the payload, two log lines and the catalog's size; given a second export in the same second, it is `<name> 2` and the first is unchanged; given a log that cannot be read, about.json says `unavailable: …` and there is no `log.ndjson`; given a folder that no longer exists, the outcome reads `The folder “Gone” no longer exists.` and nothing is written; given two keeps of payloads, each is a new file.
   Implemented in: `OtosKit/Services/DiagnosticsExport.swift`, `OtosKit/Services/DiagnosticsExportController.swift`, `OtosKit/Services/MetricKitRecorder.swift`, `OtosKit/OtosApp.swift`
 
+- **APP-102** A frame of a camera log clip shall convert to BT.2100 HLG with its maker's published transform, by ITU-R BT.2408's scene-light route (ADR 0066). [verified]
+  - The conversion shall decode the maker's curve to scene-linear reflectance from the code value the file stored (R′ and its `FullRangeVideo`; Apple's curve from the signal itself), take the maker's gamut to BT.2020 by normalised primary matrices from the published primaries, put 100% reflectance at 75% HLG (BT.2408's HDR Reference White), and apply the HLG OETF clipped to [0, 1], with no OOTF.
+  - It shall cover Sony S-Log2 and S-Log3, Canon Log, Log 2 and Log 3, Panasonic V-Log, Fujifilm F-Log and F-Log2, Nikon N-Log, DJI D-Log and Apple Log, each with its maker's gamuts (S-Gamut, S-Gamut3, S-Gamut3.Cine, Cinema Gamut, V-Gamut, F-Gamut, F-Gamut C, D-Gamut, BT.2020, BT.709, Apple Wide Gamut); a file naming only the curve gets the maker's pairing.
+  - It shall run as one Core Image kernel, compiled once per process; if it cannot be compiled, then every conversion shall throw and `op=logConversion.kernel outcome=failed` shall be logged.
+  Example: Given each maker's published 10-bit codes for 18% and 90% reflectance, the conversion gives 37.8% and 72.9% HLG within the tables' rounding, neutral; given the same codes in a video-range file, the same; given the makers' forward curves on colours across the range, the inverse matches through every gamut; given a generated Apple Log, Sony S-Log3 or V-Log clip, its decoded frame converts to the HLG its scene reflectances call for.
+  Implemented in: `OtosKit/Services/LogConversion.swift`
+
 - **APP-054** Photo ▸ Select Previous / Next Adjustment (, and .) shall choose an edit control in panel order among those the open photo offers, wrapping. [verified]
   - Increase / Decrease Adjustment (= and -) shall move the selected control by its keyboard step (0.05 stop for Exposure, 1° for Straighten, 5 for others), each press saved as one step named for the control.
   - Dragging a control shall select it.
@@ -2259,3 +2266,8 @@ Validates tag sits on a test that can fail.
   - Rows off screen shall not be asked of the provider.
   Example: Given two cloud-only rows on screen and one off screen, the two paint from their provider's images and the third is not asked; given a video the provider has no image of, the materializer is told it is the screen's download; given a local file, its provider is not asked; given a provider that downloaded a file to answer, the next screen of that library is its downloads; given a library whose provider is not measured, its rows on screen are the screen's downloads; given a scroll while sixteen requests run, the new screen's rows are asked next and no more of the old.
   Implemented in: `OtosKit/Services/ScreenImages.swift`, `OtosKit/Services/ProviderImaging.swift`, `OtosKit/Services/SourceProducts.swift`, `OtosKit/Stores/CatalogStore.swift`, `OtosKit/Stores/CatalogSQLTypes.swift`
+
+- **ENR-038** Enrichment shall store a video's log encoding — the curve and, when the file names it, the gamut — as MediaMetadata reports it (`VideoInfo.logEncoding`, ADR 0039, ADR 0066). [verified]
+  - The library reads it from Apple's `logs` box in the video sample entry and from Sony's XAVC XML (`CaptureGammaEquation`, `CaptureColorPrimaries`); a clip of any other maker records none.
+  Example: Given generated clips tagged Apple Log, Apple Log 2 and Sony S-Log3 / S-Gamut3.Cine, each record holds that curve and gamut; given an untagged log clip, none.
+  Implemented in: `OtosKit/Models/AssetMetadata.swift`, `OtosKit/Services/MediaEnricher.swift`
