@@ -254,9 +254,9 @@ actor MaterializationCoordinator: MaterializationRequesting, QuiescentOwner {
         /// Which dispatch this is, so a provider's late report for an earlier transfer of the
         /// same original is not taken for this one's.
         let transfer: UInt64
-        /// How far the provider says it has come; nil until it reports, and always for a
-        /// provider that counts no bytes.
-        var reported: TransferProgress?
+        /// How far the provider says it has come: its `progress` is nil until it reports,
+        /// and always for a provider that counts no bytes.
+        var meter: TransferMeter
         /// What this download committed to its volume's `FreeSpaceLedger`, once the task
         /// has read the volume's figure and been admitted; `nil` before that.
         var floorCommit: (volume: URL, bytes: Int64)?
@@ -487,13 +487,11 @@ actor MaterializationCoordinator: MaterializationRequesting, QuiescentOwner {
 
     /// `transfers()`'s snapshot now.
     func waitedTransfers() -> [MediaAssetID: TransferProgress] {
-        let now = clock.now
         var waited: [MediaAssetID: TransferProgress] = [:]
         for (id, entry) in inFlightByID where entry.effectivePriority == .interactive {
-            waited[id] = entry.reported ?? TransferProgress(
+            waited[id] = entry.meter.progress ?? TransferProgress(
                 receivedBytes: nil,
-                expectedBytes: entry.request.sourceSize,
-                elapsed: now - entry.dispatchedAt
+                expectedBytes: entry.request.sourceSize
             )
         }
         return waited
@@ -515,13 +513,13 @@ actor MaterializationCoordinator: MaterializationRequesting, QuiescentOwner {
         guard var entry = inFlightByID[reading.id], entry.transfer == reading.transfer else {
             return
         }
-        let next = TransferProgress(
-            receivedBytes: reading.received,
-            expectedBytes: reading.expected ?? entry.request.sourceSize,
-            elapsed: reading.countedAt - entry.dispatchedAt
+        let shown = entry.meter.progress
+        let next = entry.meter.count(
+            received: reading.received,
+            expected: reading.expected ?? entry.request.sourceSize,
+            at: reading.countedAt
         )
-        let isVisible = entry.reported.map { $0.isVisiblyBehind(next) } ?? true
-        entry.reported = next
+        let isVisible = shown.map { $0.isVisiblyBehind(next) } ?? true
         inFlightByID[reading.id] = entry
         if isVisible, entry.effectivePriority == .interactive {
             publishTransfers()
@@ -1025,7 +1023,8 @@ actor MaterializationCoordinator: MaterializationRequesting, QuiescentOwner {
             estimatedBytes: estimatedBytes,
             dispatchedAt: now,
             task: nil,
-            transfer: transfer
+            transfer: transfer,
+            meter: TransferMeter()
         )
         if entry.effectivePriority == .interactive {
             publishTransfers()
@@ -1211,7 +1210,7 @@ actor MaterializationCoordinator: MaterializationRequesting, QuiescentOwner {
             totalMs=\(totalMs, privacy: .public) outcome=\(outcome, privacy: .public) \
             rerequestCount=\(result.rerequestCount, privacy: .public) inFlight=\(currentInFlight, privacy: .public) \
             inFlightBytes=\(currentBytes, privacy: .public) \
-            countedBytes=\(entry.reported?.receivedBytes ?? -1, privacy: .public)
+            countedBytes=\(entry.meter.progress?.receivedBytes ?? -1, privacy: .public)
             """
         )
         wake()

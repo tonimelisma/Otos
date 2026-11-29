@@ -74,8 +74,8 @@ struct PanePresentationTests {
     @Test func aWaitingPaneShowsItsOwnOriginalsTransfer() {
         let pane = makePaneID("v.mp4")
         let other = makePaneID("w.mp4")
-        let ownTransfer = TransferProgress(receivedBytes: 10, expectedBytes: 100, elapsed: .seconds(1))
-        let otherTransfer = TransferProgress(receivedBytes: 90, expectedBytes: 100, elapsed: .seconds(1))
+        let ownTransfer = TransferProgress(receivedBytes: 10, expectedBytes: 100)
+        let otherTransfer = TransferProgress(receivedBytes: 90, expectedBytes: 100)
         let transfers = [pane: ownTransfer, other: otherTransfer]
 
         #expect(PanePresentation.overlay(

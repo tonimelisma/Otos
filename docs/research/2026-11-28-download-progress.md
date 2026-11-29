@@ -41,6 +41,11 @@ wait can honestly say, and whether streaming would remove the wait.
   over 60 MB. The same delegate's `urlSession(_:didCreateTask:)` is called with the task,
   and KVO on its `countOfBytesReceived` fired 240 times over 60 MB, with
   `countOfBytesExpectedToReceive` the `Content-Length`.
+- **The first byte waits on the server.** In installed 1.0.18 a 134.4 MB Immich video
+  downloaded in 43.3 s (`providerMs=43290`), yet the plate first read `About 19 minutes`,
+  then `About 11 minutes`: the rate was the bytes received over the time since dispatch,
+  which includes the server's wait before its first byte. Measured from the first counted
+  byte instead (`TransferMeter`), the estimate is the link's.
 - **A cloud folder's provider counts nothing Otos can read**
   (`docs/research/2026-09-01-onedrive-hydration-shape-and-latency.md`): only the size the
   catalog holds is known for its transfers.
