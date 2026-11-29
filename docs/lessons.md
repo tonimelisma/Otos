@@ -20,6 +20,11 @@ here.
   (`script/stage pre-merge`).
 - A cloud session's proxy refuses GraphQL, tag pushes and branch deletion: use REST (`gh api`)
   and leave branch deletion to GitHub's delete-on-merge and the Branch cleanup workflow.
+- AVFoundation's async reader is not asynchronous inside: `AVAssetReader.outputProvider(for:)`'s
+  `next()` waits in `copyNextSampleBuffer` on the calling thread. A pass over a whole video
+  run on the cooperative pool holds one of its threads throughout; on CI's three-core runner,
+  parallel passes held them all and the suite hung (PR 14). Run such a loop under
+  `withTaskExecutorPreference` on a queue of its own, as `DolbyVisionExport` does.
 
 ## Open problems
 

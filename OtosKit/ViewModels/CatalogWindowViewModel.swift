@@ -348,7 +348,8 @@ final class CatalogWindowViewModel {
     var immichAccountSheet: ImmichAccountSheetState?
     @ObservationIgnored var immichAddRequested: UInt64 = 0
     @ObservationIgnored var exportRequested: UInt64 = 0
-    @ObservationIgnored var exportCancelledThrough: UInt64 = 0
+    /// The export being written, which the status bar's Cancel stops.
+    @ObservationIgnored var exportWork: ExportWork?
     @ObservationIgnored var submittedExportCount = 0
     @ObservationIgnored var handledExportCount = 0
     var photoInfo: PhotoInfo?
@@ -1117,6 +1118,7 @@ final class CatalogWindowViewModel {
         handOffTask?.cancel()
         dragDetailsTask?.cancel()
         exportTask?.cancel()
+        exportWork?.task.cancel()
         immichIntentTask?.cancel()
         immichStatusTask?.cancel()
         activityTask?.cancel()

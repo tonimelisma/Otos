@@ -15,8 +15,12 @@ import OSLog
 ///
 /// A photo that fails does not stop the others: what was exported stays exported, and the
 /// report says how many did not. The floor and a vanished folder stop the job, because
-/// every later photo would meet the same wall. Cancel stops between photos; the photos
-/// already written stay, as with any copy the person stopped.
+/// every later photo would meet the same wall. Each request's work is a task of its own
+/// (`exportWork`), so Cancel stops it where it is: the item being written is dropped with
+/// its scratch folder, so no partial file reaches the folder, and the photos already
+/// written stay, as with any copy the person stopped. An item that takes long work (Dolby
+/// Vision metadata for an HLG video) reports its seconds through a newest-wins stream the
+/// work drains on the main actor, so the bar fills through it.
 nonisolated struct ExportRequest: Sendable {
     let ids: [MediaAssetID]
     let settings: ExportSettings
@@ -29,10 +33,40 @@ nonisolated struct ExportProgress: Equatable, Sendable {
     let completed: Int
     let total: Int
     let generation: UInt64
+    /// The item being written, while it takes long work.
+    var item: ExportItemProgress?
 
     var title: String {
         "Exporting \(total == 1 ? "1 photo" : "\(total) photos")"
     }
+
+    /// L3 while a video's Dolby Vision metadata is generated: `Adding Dolby Vision: 0:12 of 0:45`.
+    var detail: String? {
+        item.map {
+            "Adding Dolby Vision: \(PhotoInfo.durationText($0.processedSeconds)) of \(PhotoInfo.durationText($0.durationSeconds))"
+        }
+    }
+
+    /// The bar's fill, in items: those written plus the share of the current one done.
+    var value: Double {
+        guard let item, item.durationSeconds > 0 else {
+            return Double(completed)
+        }
+        return Double(completed) + min(max(item.processedSeconds / item.durationSeconds, 0), 1)
+    }
+}
+
+/// One export request's work, which Cancel stops.
+nonisolated struct ExportWork: Sendable {
+    let generation: UInt64
+    let task: Task<ExportResult, Never>
+}
+
+/// What an export request wrote, and why it ended early, if it did.
+nonisolated struct ExportResult: Sendable {
+    let exported: [URL]
+    let failed: Int
+    let stop: ExportStop?
 }
 
 /// An export that did not do everything it was asked: the alert's title and message, and
@@ -99,10 +133,12 @@ extension CatalogWindowViewModel {
         ])
     }
 
-    /// The status bar's Cancel: the export stops before its next photo.
+    /// The status bar's Cancel: the export stops where it is, the item being written with it.
     func cancelExport() {
         guard let progress = exportProgress else { return }
-        exportCancelledThrough = max(exportCancelledThrough, progress.generation)
+        if let work = exportWork, work.generation == progress.generation {
+            work.task.cancel()
+        }
         exportProgress = nil
         OtosLog.ui.noticeOperation("export.cancel", phase: "requested", fields: [
             "generation": "\(progress.generation)",
@@ -125,70 +161,114 @@ extension CatalogWindowViewModel {
         workspace.revealInFinder(report.exported)
     }
 
+    /// The lane's one consumer. Each request's work is a task of its own, so Cancel can stop
+    /// it, and it is cancelled with the lane at teardown.
     func startExport() {
-        let reader = tileDetailReader
-        let materialization = materializationCoordinator
-        let volumeCapacity = volumeCapacity
-        exportTask = Task { [weak self, exportStream, reader, materialization, volumeCapacity] in
+        exportTask = Task { [weak self, exportStream] in
             for await request in exportStream {
-                defer { self?.handledExportCount += 1 }
-                guard !Task.isCancelled else { break }
-                self?.beginExportProgress(request)
-                guard await MediaExporter.isAvailableFolder(request.folder) else {
-                    self?.finishExport(request, exported: [], failed: 0, stop: .folderUnavailable)
-                    continue
+                guard !Task.isCancelled, let work = self?.beginExport(request) else { break }
+                let result = await withTaskCancellationHandler {
+                    await work.task.value
+                } onCancel: {
+                    work.task.cancel()
                 }
-                let details: [MediaAssetID: MediaTileDetail]
-                do {
-                    details = try await reader.details(for: request.ids)
-                } catch {
-                    // The reader logged it; an unread target cannot be exported as edited.
-                    self?.finishExport(request, exported: [], failed: request.ids.count, stop: nil)
-                    continue
-                }
-                var exported: [URL] = []
-                var failed = 0
-                var stop: ExportStop?
-                items: for id in request.ids {
-                    if let through = self?.exportCancelledThrough, through >= request.generation {
-                        stop = .cancelled
-                        break
-                    }
-                    let outcome = await MediaExporter.export(
-                        EditedMediaItem(id: id, detail: details[id]),
-                        settings: request.settings,
-                        to: request.folder,
-                        materialization: materialization,
-                        volumeCapacity: volumeCapacity
-                    )
-                    switch outcome {
-                    case let .exported(url):
-                        exported.append(url)
-                    case .failed:
-                        failed += 1
-                    case .belowFloor:
-                        stop = .belowFloor
-                        break items
-                    case .folderUnavailable:
-                        stop = .folderUnavailable
-                        break items
-                    case .outOfSpace:
-                        stop = .outOfSpace
-                        break items
-                    }
-                    self?.advanceExportProgress(request)
-                }
-                guard let self else { break }
-                if stop == nil, exportCancelledThrough >= request.generation {
-                    stop = .cancelled
-                }
-                finishExport(request, exported: exported, failed: failed, stop: stop)
+                self?.finishExport(request, work: work, result: result)
             }
         }
     }
 
+    private func beginExport(_ request: ExportRequest) -> ExportWork {
+        let reader = tileDetailReader
+        let materialization = materializationCoordinator
+        let volumeCapacity = volumeCapacity
+        let task = Task { [weak self, reader, materialization, volumeCapacity] () -> ExportResult in
+            self?.beginExportProgress(request)
+            guard await MediaExporter.isAvailableFolder(request.folder) else {
+                return ExportResult(exported: [], failed: 0, stop: .folderUnavailable)
+            }
+            let details: [MediaAssetID: MediaTileDetail]
+            do {
+                details = try await reader.details(for: request.ids)
+            } catch {
+                // The reader logged it; an unread target cannot be exported as edited.
+                return ExportResult(exported: [], failed: request.ids.count, stop: Task.isCancelled ? .cancelled : nil)
+            }
+            var exported: [URL] = []
+            var failed = 0
+            for id in request.ids {
+                guard !Task.isCancelled else {
+                    return ExportResult(exported: exported, failed: failed, stop: .cancelled)
+                }
+                let (updates, continuation) = AsyncStream<ExportItemProgress>.makeStream(bufferingPolicy: .bufferingNewest(1))
+                async let outcome = Self.exportItem(
+                    EditedMediaItem(id: id, detail: details[id]),
+                    request: request,
+                    materialization: materialization,
+                    volumeCapacity: volumeCapacity,
+                    updates: continuation
+                )
+                for await update in updates {
+                    self?.showExportItemProgress(request, update)
+                }
+                let stop: ExportStop?
+                switch await outcome {
+                case let .exported(url):
+                    exported.append(url)
+                    stop = nil
+                case .failed:
+                    failed += 1
+                    stop = nil
+                case .belowFloor:
+                    stop = .belowFloor
+                case .folderUnavailable:
+                    stop = .folderUnavailable
+                case .outOfSpace:
+                    stop = .outOfSpace
+                case .cancelled:
+                    stop = .cancelled
+                }
+                if let stop {
+                    return ExportResult(exported: exported, failed: failed, stop: stop)
+                }
+                self?.advanceExportProgress(request)
+            }
+            return ExportResult(exported: exported, failed: failed, stop: Task.isCancelled ? .cancelled : nil)
+        }
+        let work = ExportWork(generation: request.generation, task: task)
+        exportWork = work
+        return work
+    }
+
+    /// One item, off the main actor; its long-work progress goes into `updates`, which ends
+    /// when the item does.
+    @concurrent
+    private nonisolated static func exportItem(
+        _ item: EditedMediaItem,
+        request: ExportRequest,
+        materialization: any MaterializationRequesting,
+        volumeCapacity: @escaping VolumeCapacityReader,
+        updates: AsyncStream<ExportItemProgress>.Continuation
+    ) async -> ExportOutcome {
+        defer { updates.finish() }
+        return await MediaExporter.export(
+            item,
+            settings: request.settings,
+            to: request.folder,
+            materialization: materialization,
+            volumeCapacity: volumeCapacity,
+            progress: { updates.yield($0) }
+        )
+    }
+
     private func beginExportProgress(_ request: ExportRequest) {
         exportProgress = ExportProgress(completed: 0, total: request.ids.count, generation: request.generation)
+    }
+
+    private func showExportItemProgress(_ request: ExportRequest, _ item: ExportItemProgress) {
+        guard let progress = exportProgress, progress.generation == request.generation else { return }
+        exportProgress = ExportProgress(
+            completed: progress.completed, total: progress.total, generation: progress.generation, item: item
+        )
     }
 
     private func advanceExportProgress(_ request: ExportRequest) {
@@ -200,10 +280,19 @@ extension CatalogWindowViewModel {
         )
     }
 
-    private func finishExport(_ request: ExportRequest, exported: [URL], failed: Int, stop: ExportStop?) {
+    /// Applies a request's result, synchronously, on the identity it started for.
+    private func finishExport(_ request: ExportRequest, work: ExportWork, result: ExportResult) {
+        handledExportCount += 1
+        if exportWork?.generation == work.generation {
+            exportWork = nil
+        }
         if exportProgress?.generation == request.generation {
             exportProgress = nil
         }
+        // A Cancel that arrived after the work returned still wins.
+        let stop: ExportStop? = work.task.isCancelled ? .cancelled : result.stop
+        let exported = result.exported
+        let failed = result.failed
         exportReport = Self.exportReport(
             requested: request.ids.count, exported: exported, failed: failed, stop: stop, folder: request.folder
         )

@@ -18,6 +18,9 @@ ALLOWLIST=(
   # Writes only the staging URL its two callers pass: the hand-off's Application Support
   # file and export's system scratch file (ADR 0037, ADR 0038).
   "OtosKit/Services/MediaFileWriter.swift"
+  # Writes only the staging URL its one caller passes: an export's file in the system
+  # scratch folder, which `MediaExporter` publishes without overwriting (ADR 0067).
+  "OtosKit/Services/MovieContainerWriter.swift"
   # These writers target Otos-owned thumbnails, staging, device imports, or provider materialization.
   "OtosKit/Services/ThumbnailStore.swift" "OtosKit/Services/DeviceStagingRegistry.swift"
   # The search index's vector files, in Application Support's SearchIndex folder (ADR 0048).

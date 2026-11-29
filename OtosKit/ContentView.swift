@@ -398,8 +398,10 @@ struct DetailColumn: View {
             if let export = viewModel.exportProgress {
                 ProgressStatusBar(
                     title: export.title,
+                    detail: export.detail,
                     completed: export.completed,
                     total: export.total,
+                    value: export.value,
                     cancel: viewModel.cancelExport
                 )
             }
