@@ -89,9 +89,13 @@ struct AutoAdjustmentTests {
     }
 
     // Validates: APP-102
-    /// White balance is fitted only when Apple balances a face.
+    /// Every light and color slider is fitted, Brightness and Black Point included; white balance
+    /// only when Apple balances a face.
     @Test func whiteBalanceMovesOnlyForAFaceBalance() {
-        #expect(!AutoAdjustmentFit.sliders(for: AppleAuto(vibrance: 0.1)).contains(.temperature))
+        let plain = AutoAdjustmentFit.sliders(for: AppleAuto(vibrance: 0.1))
+        #expect(!plain.contains(.temperature))
+        #expect(plain.contains(.brightness) && plain.contains(.blackPoint))
+        #expect(HDRMatch.sliders == [.exposure, .brightness, .blackPoint])
         let faced = AppleAuto(faceBalance: .init(origI: 0.1, origQ: 0, strength: 1, warmth: 0.5))
         #expect(AutoAdjustmentFit.sliders(for: faced).contains(.temperature))
         #expect(AutoAdjustmentFit.sliders(for: faced).contains(.tint))
@@ -163,8 +167,9 @@ struct AutoAdjustmentTests {
 
     // Validates: APP-102
     /// An HLG clip from a camera that exposes 2.6 stops under iPhone video: Auto reads 48 frames
-    /// of its trimmed range (one frame each, 60 frames trimmed to 54) and lifts it by Exposure
-    /// alone, by about the camera's offset.
+    /// of its trimmed range (one frame each, 60 frames trimmed to 54) and lifts it by about the
+    /// camera's offset, by Exposure with Brightness and Black Point and none of the other light
+    /// sliders.
     @Test func anHLGClipIsLiftedByExposure() async throws {
         let url = FileManager.default.temporaryDirectory.appending(path: "auto-hlg-\(UUID().uuidString).mov")
         defer { try? FileManager.default.removeItem(at: url) }

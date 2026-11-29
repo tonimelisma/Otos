@@ -87,7 +87,14 @@ nonisolated enum VideoAutoAdjustment {
             guard !profile.isEmpty else { throw VideoAutoAdjustmentError.noFrames }
             let curve = HDRMatch.curve(profile)
             let analysed = ContinuousClock.now
-            let result = fit.fit(mosaic, toward: curve.applied(to:), sliders: HDRMatch.sliders, start: [0], base: base, longEdge: .infinity)
+            let result = fit.fit(
+                mosaic,
+                toward: curve.applied(to:),
+                sliders: HDRMatch.sliders,
+                start: HDRMatch.sliders.map { _ in 0 },
+                base: base,
+                longEdge: .infinity
+            )
             reading = AutoAdjustmentReading(result: result, apple: nil, frames: frames.count, analysis: analysed - start, fit: ContinuousClock.now - analysed)
         } else {
             let apple = AppleAuto.median(frames.map { AppleAuto(reading: fit.cached($0)) })

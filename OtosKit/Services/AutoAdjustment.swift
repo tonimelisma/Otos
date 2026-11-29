@@ -218,6 +218,8 @@ nonisolated struct AutoAdjustmentReading: Equatable, Sendable {
                 String(format: "shadows=%.0f", recipe.shadows),
                 String(format: "vibrance=%.0f", recipe.vibrance),
                 String(format: "saturation=%.0f", recipe.saturation),
+                String(format: "brightness=%.0f", recipe.brightness),
+                String(format: "blackPoint=%.0f", recipe.blackPoint),
             ].joined(separator: ","),
         ]
     }
@@ -273,7 +275,7 @@ nonisolated struct AutoAdjustmentFit {
 
     /// The sliders the fit moves, in the order of its parameter vector.
     enum Slider: Int, CaseIterable {
-        case exposure, temperature, tint, contrast, highlights, shadows, vibrance, saturation
+        case exposure, temperature, tint, brightness, blackPoint, contrast, highlights, shadows, vibrance, saturation
 
         /// The finite-difference step: a twentieth of a stop, one unit elsewhere.
         var step: Double {
@@ -281,7 +283,11 @@ nonisolated struct AutoAdjustmentFit {
         }
 
         var range: ClosedRange<Double> {
-            self == .exposure ? -4 ... 4 : -100 ... 100
+            switch self {
+            case .exposure: -4 ... 4
+            case .blackPoint: 0 ... 100
+            default: -100 ... 100
+            }
         }
 
         var isPipeline: Bool {
@@ -553,6 +559,8 @@ nonisolated struct AutoAdjustmentFit {
             case .shadows: recipe.shadows = value
             case .vibrance: recipe.vibrance = value
             case .saturation: recipe.saturation = value
+            case .brightness: recipe.brightness = value
+            case .blackPoint: recipe.blackPoint = value
             }
         }
         return recipe
@@ -569,6 +577,8 @@ nonisolated struct AutoAdjustmentFit {
         snapped.shadows = recipe.shadows.rounded()
         snapped.vibrance = recipe.vibrance.rounded()
         snapped.saturation = recipe.saturation.rounded()
+        snapped.brightness = recipe.brightness.rounded()
+        snapped.blackPoint = recipe.blackPoint.rounded()
         snapped.temperature = recipe.temperature.map { $0.rounded() }.flatMap { !isRAW && $0 == 0 ? nil : $0 }
         snapped.tint = recipe.tint.map { $0.rounded() }.flatMap { !isRAW && $0 == 0 ? nil : $0 }
         return snapped
@@ -1074,10 +1084,11 @@ nonisolated enum LevenbergMarquardt {
 /// stays a night. Apple's Auto is SDR-referred: on HLG camera clips it lifts 0.2–0.64 stops when
 /// 2.3–3.2 are needed to look like iPhone video (research 2026-11-29-auto).
 nonisolated enum HDRMatch {
-    /// The sliders an HDR video's Auto sets: Exposure alone reproduces the curve as well as any
-    /// set of today's sliders does (research 2026-11-29-auto), and Highlights up would clip HDR
-    /// at reference white.
-    static let sliders: [AutoAdjustmentFit.Slider] = [.exposure]
+    /// The sliders an HDR video's Auto sets: Exposure carries the curve's level, Brightness and
+    /// Black Point its shape (a camera's daylight clip: ΔE_ITP 5.93 with Exposure alone, 1.36 with
+    /// the three; research 2026-11-29-auto). Contrast, Shadows and Highlights are left out: they
+    /// added little, and Highlights up clips HDR at reference white (tonimelisma/Otos#17).
+    static let sliders: [AutoAdjustmentFit.Slider] = [.exposure, .brightness, .blackPoint]
 
     /// The percentiles matched.
     static let percentiles = [0.01, 0.05, 0.25, 0.5, 0.75, 0.95, 0.99, 0.999]

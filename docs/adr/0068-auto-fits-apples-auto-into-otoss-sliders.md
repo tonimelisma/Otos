@@ -77,9 +77,11 @@ fit runs on a mosaic of nine frames.
 
 **HDR video (HLG; PQ the same).** Histogram specification of the clip's median luminance profile at
 eight percentiles toward iPhone HDR video's, anchored at the brightest one percent, with no
-percentile moved more than a stop further than the anchor (the dark-scene rule). Today's sliders
-reproduce that curve only through Exposure; Auto sets Exposure by fitting it to the matched clip in
-ΔE_ITP and leaves the other light sliders neutral.
+percentile moved more than a stop further than the anchor (the dark-scene rule). Auto fits
+Exposure, Brightness and Black Point to the matched clip in ΔE_ITP: Exposure carries the curve's
+level, Brightness and Black Point (ADR 0067, a tone curve that continues above white) its shape — a
+camera's daylight clip comes within ΔE_ITP 1.36 of the match, against 5.93 with Exposure alone.
+Contrast, Highlights and Shadows stay neutral: they added little, and Highlights up clips HDR.
 
 **One intent**: the panel's `Auto`, Photo ▸ Auto and ⇧A (Lightroom desktop's Auto Tone key) call
 `EditSession.applyAuto`, which reads on the edit lane after any edit still being saved and saves
@@ -94,14 +96,15 @@ Effects and Optics, which Apple's Auto has no part in, return to their defaults.
 
 - Auto is a slider edit like any other: the panel shows it, undo takes it back, a later slider
   move starts from it.
-- A RAW's Auto costs a median 13 developments and 61 renders at the fit's size (at most 23 and 88),
-  a median 0.66 s on a loaded measuring Mac; a still's none. Auto's fit lands within a median +0.13
-  ΔE of an exhaustive fit where both minimize the same thing (research 2026-11-29-auto).
+- A RAW's Auto costs a median 14 developments and 70 renders at the fit's size (at most 19 and 100),
+  0.66–1.59 s median on the measuring Mac under other sessions' load; a still's none. With
+  Brightness and Black Point, Auto's fit has a median ΔE 0.88 against an exhaustive eight-slider
+  fit's 1.00 on the reference set (research 2026-11-29-auto).
 - The fit's ΔE is in every `op=edit.auto` line, so a bad fit is visible in diagnostics.
-- When Brightness and Black Point land they join `AutoAdjustmentFit.Slider`; for HDR they need a
-  definition relative to reference white to carry the match curve's shape. That is the smallest
-  recipe addition HDR Auto needs: today's sliders carry the match's level by Exposure (every
-  percentile of a camera's daylight clip within 0.42 stop) but not its shape.
+- Brightness and Black Point (ADR 0067) are fitted for photos and videos alike; they were the
+  smallest recipe addition HDR Auto needed (Exposure alone carried the match's level, every
+  percentile of a camera's daylight clip within 0.42 stop, but not its shape), and ADR 0067's
+  definition already continues above white. No further recipe value is needed.
 - The chain's own defects shape what Auto can say: Contrast pushes shadows below black
   (tonimelisma/Otos#15), Shadows and Highlights do nothing for their first four steps
   (tonimelisma/Otos#16), Highlights up clips HDR (tonimelisma/Otos#17). Auto lives with them; fixing
@@ -114,7 +117,7 @@ matches Apple within ΔE 1 in at most 40 renders; a RAW stand-in is fitted throu
 development within 20 developments; Auto keeps geometry and trim only; white balance moves only
 for a face balance; a video's Auto is the median of its frames'; frames are sampled over the
 trimmed range; a face's skin carries half the fit; the HDR match keeps a night a night; a camera's
-HLG clip is lifted by Exposure alone; an SDR clip is fitted to Apple's Auto; Auto from the panel
+HLG clip is lifted by Exposure, Brightness and Black Point alone; an SDR clip is fitted to Apple's Auto; Auto from the panel
 saves one `Auto` step for a photo and a video, and drops a reading for a frame turned meanwhile. The eval on the reference set is in
 `docs/research/2026-11-29-auto.md`.
 
