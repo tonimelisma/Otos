@@ -1212,7 +1212,7 @@ Validates tag sits on a test that can fail.
   Example: Given a mid-gray still, vignette −80 darkens a corner below 0.35 and +80 lightens it above 0.6 while the center stays within 0.04; given a gray step, sharpening 100 raises the contrast across it; given a still, Detail is offered and Optics is not; given RAW9 facts, Optics is offered and Color Noise is not; given RAW8 facts, Moiré is offered; given a RAW at default, Noise Reduction reads its decoder's amount.
   Implemented in: `OtosKit/Models/EditRecipe.swift`, `OtosKit/Services/ImageRenderer.swift`, `OtosKit/Services/LiveEditRenderer.swift`, `OtosKit/ViewModels/EditSession.swift`, `OtosKit/Views/EditPanelView.swift`
 
-- **APP-102** Auto shall set every adjustment of a photo or a video except straighten and crop from the picture, as one step (ADR 0068). [verified]
+- **APP-103** Auto shall set every adjustment of a photo or a video except straighten and crop from the picture, as one step (ADR 0068). [verified]
   - It shall start from the recipe's turns, flips, straighten, crop and trim with every other value neutral, so it gives the same result whatever was set before.
   - For a photo, a RAW included, or an SDR video, its values shall be the sliders with which Otos's own chain reproduces Apple's `autoAdjustmentFilters()` result, found by a search on a small development and measured as mean CIELAB ΔE.
   - White balance shall move only when Apple's Auto balances a face, the skin its face balance changes most then carrying half the fit's weight; a RAW's shall be stored in its own kelvin and tint.

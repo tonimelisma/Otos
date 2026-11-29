@@ -508,7 +508,7 @@ struct CatalogWindowViewModelEditTests {
 @Suite(.testScope)
 @MainActor
 struct CatalogWindowViewModelAutoTests {
-    // Validates: APP-102
+    // Validates: APP-103
     /// A dark photo: Auto reads it on the edit lane, brightens it, keeps its turn, and saves one
     /// `Auto` step that undo takes back.
     @Test func autoSavesTheReadingAsOneStep() async throws {
@@ -540,7 +540,7 @@ struct CatalogWindowViewModelAutoTests {
         }
     }
 
-    // Validates: APP-102
+    // Validates: APP-103
     /// A turn made while Auto reads changes the frame Auto read: the reading is dropped and only
     /// the turn is saved.
     @Test func aReadingForAFrameNoLongerShownIsDropped() async throws {
@@ -564,7 +564,7 @@ struct CatalogWindowViewModelAutoTests {
         }
     }
 
-    // Validates: APP-102
+    // Validates: APP-103
     /// A dark video: Auto reads its frames and saves one `Auto` step.
     @Test func autoReadsAVideo() async throws {
         let clip = FileManager.default.temporaryDirectory.appending(path: "auto-pane-\(UUID().uuidString).mov")
