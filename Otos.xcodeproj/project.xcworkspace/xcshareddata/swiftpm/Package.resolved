@@ -1,5 +1,5 @@
 {
-  "originHash" : "ce1308a9c645fa4a2eb6bf6ded2659e6e4bb1b54746c0ce6d496e33c745535be",
+  "originHash" : "69d9f84a13268ef4d8a7f50648a63e92eec025e581b3c9919768acbc0ec89a2b",
   "pins" : [
     {
       "identity" : "grdb.swift",
@@ -15,8 +15,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/tonimelisma/MediaMetadata.git",
       "state" : {
-        "revision" : "9eb36311e4779c6814c8f45e31c1b9fb7893ccb7",
-        "version" : "0.9.5"
+        "revision" : "616d7f6756999546781290aaec8b1f3b3e4c8d64",
+        "version" : "0.9.10"
       }
     },
     {

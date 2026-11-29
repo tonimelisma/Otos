@@ -554,7 +554,8 @@ final nonisolated class ImageRenderer: Sendable {
 
     /// Applies the recipe with the Core Image filters macOS provides (ADR 0036): white
     /// balance and exposure first, for a still that is not a RAW (a RAW's are applied in
-    /// its pipeline), then contrast, highlights and shadows, vibrance, and saturation.
+    /// its pipeline), then brightness and black point, contrast, highlights and shadows,
+    /// vibrance, and saturation.
     /// A neutral value applies no filter.
     static func applying(_ recipe: EditRecipe, toDevelopedRAW isRAW: Bool, _ image: CIImage) -> CIImage {
         var output = image
@@ -581,6 +582,7 @@ final nonisolated class ImageRenderer: Sendable {
             sharpen.sharpness = Float(sharpening / 100)
             output = sharpen.outputImage ?? output
         }
+        output = applyingTones(recipe, output)
         if recipe.contrast != 0 || recipe.saturation != 0 {
             let controls = CIFilter.colorControls()
             controls.inputImage = output
@@ -616,6 +618,38 @@ final nonisolated class ImageRenderer: Sendable {
             output = vibrance.outputImage ?? output
         }
         return output
+    }
+
+    /// Brightness and Black Point (ADR 0067), as one `CIToneCurve` — the filter Apple's Auto
+    /// uses for its tones — after exposure and before contrast, on tones as the eye spaces
+    /// them (the sRGB tone curve), so a step reads the same in the shadows as in the
+    /// highlights. Black Point moves where black begins up to a tenth of the tone range;
+    /// Brightness bends what is left by `t + k·t·(1 − t)`, k = brightness/100, which lifts
+    /// or lowers the middle by up to a quarter of the range and keeps black and white
+    /// where they are. Values above white (HDR) continue the curve's slope rather than
+    /// clip. Neutral values apply nothing.
+    static func applyingTones(_ recipe: EditRecipe, _ image: CIImage) -> CIImage {
+        guard recipe.brightness != 0 || recipe.blackPoint != 0 else {
+            return image
+        }
+        let black = recipe.blackPoint / 100 * 0.1
+        let bend = recipe.brightness / 100
+        func point(_ fraction: Double) -> CGPoint {
+            CGPoint(x: black + (1 - black) * fraction, y: fraction + bend * fraction * (1 - fraction))
+        }
+        let encoded = CIFilter.linearToSRGBToneCurve()
+        encoded.inputImage = image
+        let curve = CIFilter.toneCurve()
+        curve.inputImage = encoded.outputImage
+        curve.point0 = point(0)
+        curve.point1 = point(0.25)
+        curve.point2 = point(0.5)
+        curve.point3 = point(0.75)
+        curve.point4 = point(1)
+        curve.extrapolate = true
+        let linear = CIFilter.sRGBToneCurveToLinear()
+        linear.inputImage = curve.outputImage
+        return linear.outputImage ?? image
     }
 
     /// A still's relative white balance: the image is treated as lit by a neutral one

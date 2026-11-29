@@ -209,6 +209,29 @@ struct MediaEnricherTests {
         #expect(record.exposureTimeDenominator == 345)
     }
 
+    // Validates: ENR-038
+    /// A video's log encoding is stored as the library reports it: Apple's `logs` box in a
+    /// clip AVFoundation wrote as Apple Log 2, and Sony's picture-profile XML in a clip
+    /// tagged S-Log3 / S-Gamut3.Cine. An untagged log clip records none.
+    @Test func aVideosLogEncodingIsStoredAsTheLibraryReportsIt() async throws {
+        let directory = try makeTestDirectory()
+        let signal: [SIMD3<Float>] = [SIMD3(repeating: 0.4)]
+        let cases: [(LogClipFixtures.Tagging, LogEncoding?)] = [
+            (.appleLog(wideGamut: true), LogEncoding(curve: .appleLog, gamut: .appleWideGamut)),
+            (.appleLog(wideGamut: false), LogEncoding(curve: .appleLog, gamut: .rec2020)),
+            (.sony(gammaEquation: "s-log3-cine", colorPrimaries: "s-gamut3-cine"), LogEncoding(curve: .sLog3, gamut: .sGamut3Cine)),
+            (.untagged, nil),
+        ]
+        for (index, (tagging, expected)) in cases.enumerated() {
+            let url = directory.appending(path: "clip-\(index).mov")
+            try await LogClipFixtures.write(to: url, signals: signal, tagging: tagging)
+            let result = MediaMetadataReader.read(url: url)
+            let record = MediaEnricher.map(result).logEncoding
+            #expect(record?.logEncoding == expected, "\(tagging)")
+            #expect(result.video?.logEncoding == expected, "\(tagging)")
+        }
+    }
+
     // Validates: ENR-005
     /// Kind is MediaMetadata's (ADR 0039): the type the bytes settled, camera RAW included;
     /// else the kind the bytes showed; else the type the extension names.
