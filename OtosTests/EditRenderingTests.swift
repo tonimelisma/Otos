@@ -23,6 +23,58 @@ struct EditRenderingTests {
         #expect(brighter.image.height == neutral.image.height)
     }
 
+    // Validates: APP-101
+    /// Brightness lifts or lowers the midtones and leaves black and white where they are;
+    /// Black Point darkens the dark end and leaves the bright end.
+    @Test func brightnessBendsTheMidtonesAndBlackPointDeepensTheBlacks() async throws {
+        let directory = try makeTestDirectory()
+        let gradient = directory.appending(path: "gradient.jpg")
+        try writeGradientJPEG(to: gradient)
+        let neutral = try await ImageRenderer.interactive.render(gradient, longEdge: nil).image
+        let brighter = try await ImageRenderer.interactive.render(gradient, longEdge: nil, recipe: EditRecipe(brightness: 80)).image
+        let dimmer = try await ImageRenderer.interactive.render(gradient, longEdge: nil, recipe: EditRecipe(brightness: -80)).image
+        let middle = CGRect(x: 41, y: 0, width: 14, height: 64)
+        let base = try meanColor(neutral, in: middle).green
+        #expect(try meanColor(brighter, in: middle).green > base + 0.05)
+        #expect(try meanColor(dimmer, in: middle).green < base - 0.05)
+
+        // Black and white themselves stay where they are.
+        for level in [0.0, 1.0] {
+            let solid = directory.appending(path: "solid-\(Int(level)).jpg")
+            try writeSolidJPEG(to: solid, red: level, green: level, blue: level)
+            let bent = try await meanColor(ImageRenderer.interactive.render(
+                solid, longEdge: nil, recipe: EditRecipe(brightness: 80)
+            ).image)
+            #expect(abs(bent.green - level) < 0.02, "brightness moved \(level) to \(bent.green)")
+        }
+
+        // Black Point darkens a near-black and leaves white.
+        let nearBlack = directory.appending(path: "near-black.jpg")
+        try writeSolidJPEG(to: nearBlack, red: 0.12, green: 0.12, blue: 0.12)
+        let plain = try await meanColor(ImageRenderer.interactive.render(nearBlack, longEdge: nil).image)
+        let deeper = try await meanColor(ImageRenderer.interactive.render(
+            nearBlack, longEdge: nil, recipe: EditRecipe(blackPoint: 100)
+        ).image)
+        #expect(deeper.green < plain.green - 0.03)
+        let white = directory.appending(path: "solid-1.jpg")
+        let whiteDeeper = try await meanColor(ImageRenderer.interactive.render(
+            white, longEdge: nil, recipe: EditRecipe(blackPoint: 100)
+        ).image)
+        #expect(whiteDeeper.green > 0.98)
+    }
+
+    // Validates: APP-101
+    @Test func brightnessAndBlackPointAreLightControlsThatResetWithTheSection() {
+        #expect(EditSection.light.controls == [.exposure, .contrast, .highlights, .shadows, .brightness, .blackPoint])
+        #expect(EditControl.brightness.sliderRange(.still) == -100 ... 100)
+        #expect(EditControl.blackPoint.sliderRange(.still) == 0 ... 100)
+        #expect(EditControl.blackPoint.formatted(EditRecipe(blackPoint: 12), facts: .still) == "12")
+        #expect(EditControl.brightness.formatted(EditRecipe(brightness: 12), facts: .still) == "+12")
+        #expect(EditSection.light.reset(EditRecipe(brightness: 30, blackPoint: 10)).isNeutral)
+        let decoded = try? JSONDecoder().decode(EditRecipe.self, from: Data(#"{"exposure":1}"#.utf8))
+        #expect(decoded == EditRecipe(exposure: 1), "a recipe saved before these controls decodes them as neutral")
+    }
+
     @Test func contrastSpreadsTheTonesApart() async throws {
         let url = try makeTestDirectory().appending(path: "gradient.jpg")
         try writeGradientJPEG(to: url)

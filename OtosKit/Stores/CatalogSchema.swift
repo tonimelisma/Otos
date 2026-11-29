@@ -3620,6 +3620,119 @@ nonisolated enum CatalogSchema {
         """,
     ]
 
+    /// v85: a mirror pair is one photo unless its bytes are proven different (ADR 0054). The
+    /// path proves the account's asset is the library file's mirror; the quick check v79–v83
+    /// added on top (the listed size and whole-second modification time) split pairs whose
+    /// two copies of one cloud file carry the times their own clients wrote. On a reference
+    /// library 3 of 11,643 pairs disagreed so, each the same SHA-1 once its mirror was read,
+    /// and each showed twice in All Media, the account's tile blank while its server's
+    /// thumbnail queue was behind. Now only two read digests that differ make two photos. The
+    /// four copy triggers are made again with the rule, and every pair's rows are rekeyed.
+    static let mirrorPairOnePhotoMigrationIdentifier = "v85_mirror_pair_one_photo"
+
+    /// v85's key rule, frozen with it (ADR 0002): a pair's rows take one key unless both have a
+    /// current digest and the digests differ.
+    private static let v85PairKey = """
+    CASE WHEN (\(v79OwnKey("f"))) IS NOT NULL AND (\(v79OwnKey("a"))) IS NOT NULL
+          AND (\(v79OwnKey("f"))) <> (\(v79OwnKey("a")))
+         THEN NULL
+         ELSE COALESCE((\(v79OwnKey("f"))), (\(v79OwnKey("a"))), CAST('pair:' || a.library_root_id || ':' || a.relative_path AS BLOB))
+    END
+    """
+
+    private static func v85Key(_ row: String) -> String {
+        """
+        COALESCE(
+            (SELECT \(v85PairKey) FROM immich_mirror_pair AS p
+             JOIN media_asset AS f ON f.library_root_id = p.library_root_id AND f.relative_path = p.file_path
+             JOIN media_asset AS a ON a.library_root_id = p.account_root_id AND a.relative_path = p.asset_path
+             WHERE p.library_root_id = \(row).library_root_id AND p.file_path = \(row).relative_path),
+            (SELECT \(v85PairKey) FROM immich_mirror_pair AS p
+             JOIN media_asset AS f ON f.library_root_id = p.library_root_id AND f.relative_path = p.file_path
+             JOIN media_asset AS a ON a.library_root_id = p.account_root_id AND a.relative_path = p.asset_path
+             WHERE p.account_root_id = \(row).library_root_id AND p.asset_path = \(row).relative_path),
+            \(v79OwnKey(row))
+        )
+        """
+    }
+
+    private static func v85Rekey(rows: String) -> String {
+        """
+        DELETE FROM copy_key_touched;
+        INSERT OR IGNORE INTO copy_key_touched (key)
+        SELECT copy_key FROM media_asset WHERE rowid IN (\(rows)) AND copy_key IS NOT NULL;
+        UPDATE media_asset SET copy_key = \(v85Key("media_asset"))
+        WHERE rowid IN (\(rows)) AND copy_key IS NOT \(v85Key("media_asset"));
+        INSERT OR IGNORE INTO copy_key_touched (key)
+        SELECT copy_key FROM media_asset WHERE rowid IN (\(rows)) AND copy_key IS NOT NULL;
+        \(v79Regroup)
+        \(v79Unify)
+        UPDATE media_asset SET shown_copy_root_id = NULL, has_copies = 0
+        WHERE rowid IN (\(rows)) AND copy_key IS NULL AND (shown_copy_root_id IS NOT NULL OR has_copies <> 0);
+        DELETE FROM copy_key_touched;
+        """
+    }
+
+    /// The rows of the pairs v83's rule left as two photos: their rows hold different keys, or
+    /// none. Every pair v83 made one photo keeps its key under v85, which differs only where
+    /// v83's quick check failed, so only these are rekeyed: rekeying every pair cost 42 s on the
+    /// reference shape. Read into a table first, since the rekey rewrites the keys it selects by.
+    private static let v85SplitPairRow = """
+    SELECT f.rowid AS id FROM immich_mirror_pair AS p
+    JOIN media_asset AS f ON f.library_root_id = p.library_root_id AND f.relative_path = p.file_path
+    JOIN media_asset AS a ON a.library_root_id = p.account_root_id AND a.relative_path = p.asset_path
+    WHERE f.copy_key IS NOT a.copy_key OR f.copy_key IS NULL
+    UNION ALL
+    SELECT a.rowid AS id FROM immich_mirror_pair AS p
+    JOIN media_asset AS f ON f.library_root_id = p.library_root_id AND f.relative_path = p.file_path
+    JOIN media_asset AS a ON a.library_root_id = p.account_root_id AND a.relative_path = p.asset_path
+    WHERE f.copy_key IS NOT a.copy_key OR f.copy_key IS NULL
+    """
+
+    static let mirrorPairOnePhotoStatements: [String] = [
+        "DROP TRIGGER media_asset_copy_inserted",
+        "DROP TRIGGER media_asset_copy_updated",
+        "DROP TRIGGER immich_mirror_pair_inserted",
+        "DROP TRIGGER immich_mirror_pair_deleted",
+        "CREATE TEMP TABLE v85_split_pair_row AS \(v85SplitPairRow)",
+        v85Rekey(rows: "SELECT id FROM v85_split_pair_row"),
+        "DROP TABLE v85_split_pair_row",
+        """
+        CREATE TRIGGER media_asset_copy_inserted AFTER INSERT ON media_asset
+        WHEN NEW.content_sha1 IS NOT NULL
+        BEGIN
+        \(v85Rekey(rows: "NEW.rowid"))
+        END
+        """,
+        """
+        CREATE TRIGGER media_asset_copy_updated AFTER UPDATE OF \(v79Inputs) ON media_asset
+        WHEN (\(v79InputChanged)) AND (OLD.content_sha1 IS NOT NULL OR NEW.content_sha1 IS NOT NULL
+          OR OLD.copy_key IS NOT NULL
+          OR EXISTS (SELECT 1 FROM immich_mirror_pair WHERE library_root_id = NEW.library_root_id AND file_path = NEW.relative_path)
+          OR EXISTS (SELECT 1 FROM immich_mirror_pair WHERE account_root_id = NEW.library_root_id AND asset_path = NEW.relative_path)
+          OR EXISTS (SELECT 1 FROM immich_mirror_pair WHERE library_root_id = OLD.library_root_id AND file_path = OLD.relative_path)
+          OR EXISTS (SELECT 1 FROM immich_mirror_pair WHERE account_root_id = OLD.library_root_id AND asset_path = OLD.relative_path))
+        BEGIN
+        UPDATE choice_sequence SET value = value + 1 WHERE NEW.media_choice IS NOT OLD.media_choice;
+        UPDATE media_asset SET media_choice_sequence = (SELECT value FROM choice_sequence)
+        WHERE rowid = NEW.rowid AND NEW.media_choice IS NOT OLD.media_choice;
+        \(v85Rekey(rows: v79UpdatedRows))
+        END
+        """,
+        """
+        CREATE TRIGGER immich_mirror_pair_inserted AFTER INSERT ON immich_mirror_pair
+        BEGIN
+        \(v85Rekey(rows: v79PairSides("NEW")))
+        END
+        """,
+        """
+        CREATE TRIGGER immich_mirror_pair_deleted AFTER DELETE ON immich_mirror_pair
+        BEGIN
+        \(v85Rekey(rows: v79PairSides("OLD")))
+        END
+        """,
+    ]
+
     /// The face's person has no photo row for the face's photo yet.
     private static let v81NoPersonPhoto = """
     NOT EXISTS (
