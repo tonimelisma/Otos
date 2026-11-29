@@ -1212,12 +1212,13 @@ Validates tag sits on a test that can fail.
   Example: Given a mid-gray still, vignette −80 darkens a corner below 0.35 and +80 lightens it above 0.6 while the center stays within 0.04; given a gray step, sharpening 100 raises the contrast across it; given a still, Detail is offered and Optics is not; given RAW9 facts, Optics is offered and Color Noise is not; given RAW8 facts, Moiré is offered; given a RAW at default, Noise Reduction reads its decoder's amount.
   Implemented in: `OtosKit/Models/EditRecipe.swift`, `OtosKit/Services/ImageRenderer.swift`, `OtosKit/Services/LiveEditRenderer.swift`, `OtosKit/ViewModels/EditSession.swift`, `OtosKit/Views/EditPanelView.swift`
 
-- **APP-103** Auto shall set every adjustment of a photo or a video except straighten and crop from the picture, as one step (ADR 0068). [verified]
+- **APP-104** Auto shall set every adjustment of a photo or a video except straighten and crop from the picture, as one step (ADR 0068). [verified]
   - It shall start from the recipe's turns, flips, straighten, crop and trim with every other value neutral, so it gives the same result whatever was set before.
   - For a photo, a RAW included, or an SDR video, its values shall be the sliders with which Otos's own chain reproduces Apple's `autoAdjustmentFilters()` result, found by a search on a small development and measured as mean CIELAB ΔE.
   - White balance shall move only when Apple's Auto balances a face, the skin its face balance changes most then carrying half the fit's weight; a RAW's shall be stored in its own kelvin and tint.
   - A video shall be read on 48 exact frames evenly spaced over its trimmed range, Apple's Auto taken as each filter's per-input median over the frames that used it, a filter used on fewer than half of them left out.
-  - For an HLG or PQ video, its Exposure, Brightness and Black Point shall bring the clip's luminance toward iPhone HDR video's typical profile by histogram specification at eight percentiles, anchored at the brightest one percent, no percentile moved more than a stop further than that anchor.
+  - A video's frames shall be drawn through its own composition with no adjustment, so a camera log clip is read converted to HLG (ADR 0066).
+  - For an HLG, PQ or log video, its Exposure, Brightness and Black Point shall bring the clip's luminance toward iPhone HDR video's typical profile by histogram specification at eight percentiles, anchored at the brightest one percent, no percentile moved more than a stop further than that anchor.
   - Each reading shall log `op=edit.auto` with its durations, frames, renders, developments, the values chosen and the fit's ΔE.
   - The edit panel's `Auto`, Photo ▸ Auto and ⇧A shall read it for the photo or video the panel edits on the edit lane, after any edit still being saved, and save it as one `Auto` step; while it reads, Auto shall be disabled.
   - If the photo's turn, flip, straighten, crop or trim changed, or another photo is edited, by the time the reading lands, then it shall be dropped; a failed reading shall change nothing.

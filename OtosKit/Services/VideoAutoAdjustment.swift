@@ -5,14 +5,16 @@ import OSLog
 
 /// Video Auto guide
 ///
-/// Auto for a video (ADR 0066) reads 48 exact frames evenly spaced over the trimmed range: one
+/// Auto for a video (ADR 0068) reads 48 exact frames evenly spaced over the trimmed range: one
 /// frame can be a passing moment (a flash, a pan into shadow), and 48 frames' per-parameter median
 /// lands within a third of a just-noticeable step of the whole clip's, where one frame was off by
-/// up to 22 (research 2026-11-29-auto). Frames are read upright and framed by the recipe's
-/// geometry, the picture the edit shows.
+/// up to 22 (research 2026-11-29-auto). Frames are drawn through the video's own composition with
+/// no adjustment — upright, turned, flipped and cropped as the recipe frames them, a camera log
+/// clip converted to HLG (ADR 0066) — the picture the edit acts on.
 ///
 /// An SDR video is fitted as a photo is, to the median of Apple's Auto over its frames. An HDR
-/// video (HLG or PQ, which Core Image decodes alike, with reference white at 1.0) is fitted to
+/// video (HLG or PQ, which Core Image decodes alike, with reference white at 1.0; a log clip,
+/// drawn as HLG) is fitted to
 /// `HDRMatch`'s curve from the median of its frames' luminance profiles, with ΔE_ITP. The fit
 /// runs on a mosaic of nine of the frames, so one search covers the clip.
 ///
@@ -43,15 +45,12 @@ nonisolated enum VideoAutoAdjustment {
     static func read(_ url: URL, recipe: EditRecipe) async throws -> AutoAdjustmentReading {
         let start = ContinuousClock.now
         let asset = AVURLAsset(url: url)
-        guard let track = try await asset.loadTracks(withMediaType: .video).first else {
-            throw VideoAutoAdjustmentError.noVideoTrack
-        }
-        let formats = try await track.load(.formatDescriptions)
-        let transfer = formats.first.flatMap {
-            CMFormatDescriptionGetExtension($0, extensionKey: kCMFormatDescriptionExtension_TransferFunction) as? String
-        }
+        let track = try await VideoTrackFacts.read(asset)
+        // A camera log clip is drawn converted to HLG (ADR 0066): Auto reads that picture.
+        let transfer = track.logEncoding == nil ? track.colorTransferFunction : AVVideoTransferFunction_ITU_R_2100_HLG
         let isHDR = isHDR(transferFunction: transfer)
-        let duration = try await asset.load(.duration).seconds
+        let base = recipe.autoBase
+        let duration = track.duration.seconds
         let times = sampleTimes(from: max(0, recipe.trimStart ?? 0), to: min(duration, recipe.trimEnd ?? duration))
 
         let generator = AVAssetImageGenerator(asset: asset)
@@ -60,6 +59,10 @@ nonisolated enum VideoAutoAdjustment {
         generator.requestedTimeToleranceBefore = .zero
         generator.requestedTimeToleranceAfter = .zero
         generator.dynamicRangePolicy = isHDR ? .matchSource : .forceSDR
+        // The frames are drawn as the edit pane shows them, through the video's composition with
+        // no adjustment: its turn, flip and crop, and a log clip's conversion
+        // (`VideoEditComposition`); nil draws the recorded frames.
+        generator.videoComposition = VideoEditComposition.make(for: track, recipe: base)
         var read: [(time: Double, image: CIImage)] = []
         for await result in generator.images(for: times.map { CMTime(seconds: $0, preferredTimescale: 600) }) {
             do {
@@ -73,8 +76,7 @@ nonisolated enum VideoAutoAdjustment {
             }
         }
         guard !read.isEmpty else { throw VideoAutoAdjustmentError.noFrames }
-        let base = recipe.autoBase
-        let frames = read.sorted { $0.time < $1.time }.map { ImageRenderer.applyingGeometry(base, $0.image) }
+        let frames = read.sorted { $0.time < $1.time }.map(\.image)
 
         let context = CIContext(options: [.cacheIntermediates: false])
         let fit = AutoAdjustmentFit(context: context, metric: isHDR ? .ictcp : .cielab)
