@@ -115,7 +115,42 @@ struct LogFootageCompositionTests {
         #expect(try await Self.transferFunction(of: written) == (kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG as String))
     }
 
+    // Validates: APP-103
+    /// The Edit pane's frame — what the histogram, the white balance picker and the crop
+    /// tool read — is a log clip's converted frame, as the player draws it: the grey and
+    /// white patches stand further apart than in the flat recording.
+    @Test func theEditPanesFrameOfALogClipIsConverted() async throws {
+        let url = try await Self.sonyClip()
+        let renderer = LiveEditRenderer()
+        _ = try await renderer.openVideoFrame(url, at: 0)
+        let shown = try await renderer.render(url, recipe: .neutral).cgImage
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        let recorded = try await generator.image(at: .zero).image
+        let converted = try Self.patchLuma(shown)
+        let flat = try Self.patchLuma(recorded)
+        #expect(converted[1] / converted[0] > flat[1] / flat[0] * 1.15, "converted \(converted), recorded \(flat)")
+    }
+
     // MARK: - Support
+
+    /// The mean of each patch's centre pixel's channels in `image`, drawn as 8-bit sRGB.
+    static func patchLuma(_ image: CGImage) throws -> [Double] {
+        let width = image.width, height = image.height
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        let context = try #require(CGContext(
+            data: &pixels, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+            space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        let patch = width / scenes.count
+        return (0 ..< scenes.count).map { index in
+            let offset = ((height / 2) * width + index * patch + patch / 2) * 4
+            return (Double(pixels[offset]) + Double(pixels[offset + 1]) + Double(pixels[offset + 2])) / (3 * 255)
+        }
+    }
 
     static func transferFunction(of url: URL) async throws -> String? {
         let track = try #require(try await AVURLAsset(url: url).loadTracks(withMediaType: .video).first)
@@ -124,7 +159,10 @@ struct LogFootageCompositionTests {
     }
 
     /// The HLG signal at the centre of each patch of the first composed frame, read on a
-    /// queue of its own as `LogClipFixtures.firstFrame` reads, for the same reason.
+    /// queue of its own as `LogClipFixtures.firstFrame` reads, for the same reason. It reads
+    /// with `copyNextSampleBuffer()`: the output provider of an
+    /// `AVAssetReaderVideoCompositionOutput` never delivers a frame (macOS 27.0.1, measured:
+    /// the compositor is never asked), though a track output's does.
     @concurrent
     static func composedPatches(_ asset: AVURLAsset, composition: AVVideoComposition) async throws -> [SIMD3<Float>] {
         try await withTaskExecutorPreference(DispatchSerialQueue(label: "net.melisma.Otos.tests.logClipReader")) {
@@ -134,11 +172,11 @@ struct LogFootageCompositionTests {
                 kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_64RGBAHalf,
             ])
             output.videoComposition = composition
-            let provider = reader.outputProvider(for: output)
-            try reader.start()
-            let sample = try #require(try await provider.next())
+            reader.add(output)
+            #expect(reader.startReading())
+            let sample = try #require(output.copyNextSampleBuffer())
             // The composed buffer is in the composition's space, HLG: read its signal as stored.
-            let patches = sample.withUnsafeSampleBuffer { sample -> [SIMD3<Float>]? in
+            let patches = { () -> [SIMD3<Float>]? in
                 guard let buffer = CMSampleBufferGetImageBuffer(sample) else {
                     return nil
                 }
@@ -153,7 +191,7 @@ struct LogFootageCompositionTests {
                     let pixel = base + y * row + (patch * LogClipFixtures.patchWidth + LogClipFixtures.patchWidth / 2) * 4
                     return SIMD3(Float(pixel[0]), Float(pixel[1]), Float(pixel[2]))
                 }
-            }
+            }()
             return try #require(patches)
         }
     }
