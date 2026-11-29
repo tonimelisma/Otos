@@ -15,7 +15,7 @@ and moving a slider after Auto would throw Auto's look away. A slow fit (about 1
 40–105 s a photo) showed Otos's own chain reproduces Apple's look within mean CIELAB ΔE 0.3–2.5
 on 31 varied RAWs — the sliders can say what Apple does. Auto needs that answer in well under a
 second. For HDR video, Apple's Auto is SDR-referred and lifts camera HLG clips far too little.
-Serves APP-104.
+Serves APP-105.
 
 ## Decision drivers
 
@@ -112,7 +112,7 @@ Effects and Optics, which Apple's Auto has no part in, return to their defaults.
 
 ## Confirmation
 
-`AutoAdjustmentTests` and `CatalogWindowViewModelAutoTests` (APP-104): the fit recovers the sliders that made a look; a dark still
+`AutoAdjustmentTests` and `CatalogWindowViewModelAutoTests` (APP-105): the fit recovers the sliders that made a look; a dark still
 matches Apple within ΔE 1 in at most 40 renders; a RAW stand-in is fitted through its own
 development within 20 developments; Auto keeps geometry and trim only; white balance moves only
 for a face balance; a video's Auto is the median of its frames'; frames are sampled over the

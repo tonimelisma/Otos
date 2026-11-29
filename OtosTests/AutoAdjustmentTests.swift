@@ -9,7 +9,7 @@ import Testing
 struct AutoAdjustmentTests {
     private let context = CIContext(options: [.cacheIntermediates: false])
 
-    // Validates: APP-104
+    // Validates: APP-105
     /// The fit can find what made a look: a scene edited with known sliders is the target, and
     /// the fit, starting from nothing, lands on a recipe that renders it within a fraction of a
     /// just-visible difference.
@@ -27,7 +27,7 @@ struct AutoAdjustmentTests {
         #expect(abs(result.recipe.exposure - 1.2) < 0.15)
     }
 
-    // Validates: APP-104
+    // Validates: APP-105
     /// A dark photo: Apple's Auto brightens it, and the sliders reproduce Apple's result within a
     /// just-visible difference, with a raised exposure and no white balance (Apple balances color
     /// only through a face). The fit's renders are bounded: it is a button's work.
@@ -45,7 +45,7 @@ struct AutoAdjustmentTests {
         #expect(result.renders <= 40, "renders \(result.renders)")
     }
 
-    // Validates: APP-104
+    // Validates: APP-105
     /// A RAW's pipeline is fitted through its own development: here a stand-in whose exposure
     /// rolls its highlights off and whose white balance is stronger than a still's, toward an
     /// Auto with a face balance, a tone curve and shadows. The result lands close to the target,
@@ -74,22 +74,24 @@ struct AutoAdjustmentTests {
         #expect(result.developments <= 20, "developments \(result.developments)")
     }
 
-    // Validates: APP-104
+    // Validates: APP-105
     /// Auto sets every adjustment but straighten and crop: what it starts from keeps the turn,
-    /// flip, straighten, crop and trim, and nothing else.
+    /// flip, straighten, crop, trim and how a log recording is read, and nothing else.
     @Test func autoKeepsGeometryAndTrimAndNothingElse() {
         let crop = EditCrop(left: 0.1, top: 0.2, width: 0.5, height: 0.6)
         let edited = EditRecipe(
             exposure: 1, contrast: 20, highlights: -30, shadows: 10, temperature: 4000, tint: 5,
             vibrance: 7, saturation: 3, vignette: -20, sharpening: 40, noiseReduction: 30,
             lensCorrection: false, quarterTurns: 1, flipHorizontal: true, straighten: 2.5,
-            crop: crop, trimStart: 1, trimEnd: 4
+            crop: crop, trimStart: 1, trimEnd: 4, logEncoding: .asRecorded
         )
-        let expected = EditRecipe(quarterTurns: 1, flipHorizontal: true, straighten: 2.5, crop: crop, trimStart: 1, trimEnd: 4)
+        let expected = EditRecipe(
+            quarterTurns: 1, flipHorizontal: true, straighten: 2.5, crop: crop, trimStart: 1, trimEnd: 4, logEncoding: .asRecorded
+        )
         #expect(edited.autoBase == expected)
     }
 
-    // Validates: APP-104
+    // Validates: APP-105
     /// Every light and color slider is fitted, Brightness and Black Point included; white balance
     /// only when Apple balances a face.
     @Test func whiteBalanceMovesOnlyForAFaceBalance() {
@@ -102,7 +104,7 @@ struct AutoAdjustmentTests {
         #expect(AutoAdjustmentFit.sliders(for: faced).contains(.tint))
     }
 
-    // Validates: APP-104
+    // Validates: APP-105
     /// When Apple balances a face, the tenth of the picture its face balance changes most — the
     /// skin — carries half the fit's weight; the weights average one.
     @Test func aFaceBalancesSkinCarriesHalfTheFit() throws {
@@ -114,7 +116,7 @@ struct AutoAdjustmentTests {
         #expect(AutoAdjustmentFit.faceWeights(changes: [Float](repeating: 0, count: 100)) == nil)
     }
 
-    // Validates: APP-104
+    // Validates: APP-105
     /// A video's Auto is the median of its frames': a filter Apple used on fewer than half of
     /// them is left out, and each input is the median of the frames that used it.
     @Test func aVideosAppleAutoIsTheMedianOfItsFrames() {
@@ -132,7 +134,7 @@ struct AutoAdjustmentTests {
         #expect(median.faceBalance == nil)
     }
 
-    // Validates: APP-104
+    // Validates: APP-105
     /// A video's frames are the middles of 48 equal slices of its trimmed range.
     @Test func framesAreSampledOverTheTrimmedRange() {
         let times = VideoAutoAdjustment.sampleTimes(from: 2, to: 6)
@@ -141,7 +143,7 @@ struct AutoAdjustmentTests {
         #expect(abs(times[47] - (6 - 4.0 / 96)) < 1e-9)
     }
 
-    // Validates: APP-104
+    // Validates: APP-105
     /// HDR: a camera's daylight clip is matched to iPhone video's profile in full, while a night
     /// street is lifted only as far as its brightest one percent needs plus a stop, so it stays a
     /// night. The matched curve rises and never passes HLG's peak.
@@ -166,7 +168,7 @@ struct AutoAdjustmentTests {
         }
     }
 
-    // Validates: APP-104
+    // Validates: APP-105
     /// An HLG clip from a camera that exposes 2.6 stops under iPhone video: Auto reads 48 frames
     /// of its trimmed range (one frame each, 60 frames trimmed to 54) and lifts it by about the
     /// camera's offset, by Exposure with Brightness and Black Point and none of the other light
@@ -185,7 +187,7 @@ struct AutoAdjustmentTests {
         #expect(reading.recipe.trimEnd == 4.5)
     }
 
-    // Validates: APP-104
+    // Validates: APP-105
     /// A camera log clip is read as it is drawn: converted to HLG (ADR 0066), so Auto takes the HDR
     /// match rather than Apple's SDR Auto of the flat recording.
     @Test func aLogClipIsReadConvertedAsHDR() async throws {
@@ -198,7 +200,7 @@ struct AutoAdjustmentTests {
         #expect(reading.frames >= 1)
     }
 
-    // Validates: APP-104
+    // Validates: APP-105
     /// An SDR clip is fitted to the median of Apple's Auto over its frames, as a photo is.
     @Test func anSDRClipIsFittedToApplesAuto() async throws {
         let url = FileManager.default.temporaryDirectory.appending(path: "auto-sdr-\(UUID().uuidString).mov")
@@ -214,7 +216,7 @@ struct AutoAdjustmentTests {
         #expect(reading.result.deltaE < 1.5, "ΔE \(reading.result.deltaE)")
     }
 
-    // Validates: APP-104
+    // Validates: APP-105
     /// The search itself: on a smooth problem with a known minimum it lands there, in few batches.
     @Test func levenbergMarquardtFindsAKnownMinimum() {
         var batches = 0

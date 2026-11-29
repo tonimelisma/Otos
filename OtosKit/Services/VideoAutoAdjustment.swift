@@ -46,10 +46,12 @@ nonisolated enum VideoAutoAdjustment {
         let start = ContinuousClock.now
         let asset = AVURLAsset(url: url)
         let track = try await VideoTrackFacts.read(asset)
-        // A camera log clip is drawn converted to HLG (ADR 0066): Auto reads that picture.
-        let transfer = track.logEncoding == nil ? track.colorTransferFunction : AVVideoTransferFunction_ITU_R_2100_HLG
-        let isHDR = isHDR(transferFunction: transfer)
         let base = recipe.autoBase
+        // A camera log clip is drawn converted to HLG as recorded or chosen (ADR 0066): Auto reads
+        // that picture.
+        let isLog = LogConversion(recorded: track.logEncoding, choice: base.logEncoding) != nil
+        let transfer = isLog ? AVVideoTransferFunction_ITU_R_2100_HLG : track.colorTransferFunction
+        let isHDR = isHDR(transferFunction: transfer)
         let duration = track.duration.seconds
         let times = sampleTimes(from: max(0, recipe.trimStart ?? 0), to: min(duration, recipe.trimEnd ?? duration))
 

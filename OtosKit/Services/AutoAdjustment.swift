@@ -165,10 +165,10 @@ nonisolated struct AppleAuto: Equatable, Sendable {
 }
 
 extension EditRecipe {
-    /// What Auto starts from: this recipe's geometry and trim, and no adjustment. Auto sets every
-    /// adjustment but straighten and crop, so it gives the same result whatever was set before;
-    /// an adjustment Apple's Auto has no part in (Detail, Effects, Optics) is left at its
-    /// default.
+    /// What Auto starts from: this recipe's geometry and trim, how a video's log recording is read
+    /// (below every adjustment, ADR 0066), and no adjustment. Auto sets every adjustment but
+    /// straighten and crop, so it gives the same result whatever was set before; an adjustment
+    /// Apple's Auto has no part in (Detail, Effects, Optics) is left at its default.
     nonisolated var autoBase: EditRecipe {
         EditRecipe(
             quarterTurns: quarterTurns,
@@ -177,7 +177,8 @@ extension EditRecipe {
             straighten: straighten,
             crop: crop,
             trimStart: trimStart,
-            trimEnd: trimEnd
+            trimEnd: trimEnd,
+            logEncoding: logEncoding
         )
     }
 }
