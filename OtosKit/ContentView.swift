@@ -718,10 +718,12 @@ struct InspectorColumn: View {
                 isOriginalUnreadable: viewModel.editSession.isOriginalUnreadable,
                 recipe: viewModel.editSession.editDraft,
                 histogram: viewModel.editSession.editHistogram,
-                original: EditPanelOriginalState(
+                header: EditPanelHeaderState(
                     isShowingOriginal: viewModel.editSession.isShowingOriginal,
                     canShowOriginal: viewModel.editSession.canShowOriginal,
-                    canRevert: viewModel.editSession.canRevertToOriginal
+                    canRevert: viewModel.editSession.canRevertToOriginal,
+                    canAuto: viewModel.editSession.canApplyAuto,
+                    isReadingAuto: viewModel.editSession.readingAuto != nil
                 ),
                 selectedControl: viewModel.editSession.selectedEditControl,
                 isPickingNeutral: viewModel.editSession.isPickingNeutral,
@@ -751,9 +753,10 @@ struct InspectorColumn: View {
                 ),
                 setLensCorrection: viewModel.editSession.setLensCorrection,
                 resetControl: viewModel.editSession.resetEditControl,
-                originalActions: EditPanelOriginalActions(
+                headerActions: EditPanelHeaderActions(
                     toggleShowOriginal: viewModel.editSession.toggleShowOriginal,
-                    revert: viewModel.editSession.revertToOriginal
+                    revert: viewModel.editSession.revertToOriginal,
+                    auto: viewModel.editSession.applyAuto
                 ),
                 pair: viewModel.shownPair.flatMap { pair in
                     viewModel.editSession.editTarget.map { (stack: pair, shown: $0.id) }

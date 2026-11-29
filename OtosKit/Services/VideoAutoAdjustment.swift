@@ -1,0 +1,131 @@
+import AVFoundation
+import CoreImage
+import Foundation
+import OSLog
+
+/// Video Auto guide
+///
+/// Auto for a video (ADR 0068) reads 48 exact frames evenly spaced over the trimmed range: one
+/// frame can be a passing moment (a flash, a pan into shadow), and 48 frames' per-parameter median
+/// lands within a third of a just-noticeable step of the whole clip's, where one frame was off by
+/// up to 22 (research 2026-11-29-auto). Frames are drawn through the video's own composition with
+/// no adjustment — upright, turned, flipped and cropped as the recipe frames them, a camera log
+/// clip converted to HLG (ADR 0066) — the picture the edit acts on.
+///
+/// An SDR video is fitted as a photo is, to the median of Apple's Auto over its frames. An HDR
+/// video (HLG or PQ, which Core Image decodes alike, with reference white at 1.0; a log clip,
+/// drawn as HLG) is fitted to
+/// `HDRMatch`'s curve from the median of its frames' luminance profiles, with ΔE_ITP. The fit
+/// runs on a mosaic of nine of the frames, so one search covers the clip.
+///
+/// The caller has made the original local. Reading frames is asynchronous; profiling and fitting
+/// block, so the whole read leaves its caller's actor (`@concurrent`) and keeps its own context.
+nonisolated enum VideoAutoAdjustment {
+    static let sampledFrames = 48
+    /// Frames laid in the fit's mosaic, and each one's long edge there.
+    static let mosaicFrames = 9
+    static let mosaicFrameLongEdge = 64.0
+    /// The long edge frames are read at: Apple's analysis size.
+    static let frameLongEdge = AutoAdjustment.analysisLongEdge
+
+    /// The times sampled in a range: the middles of `count` equal slices of it.
+    static func sampleTimes(from start: Double, to end: Double, count: Int = sampledFrames) -> [Double] {
+        guard end > start, count > 0 else { return [start] }
+        return (0 ..< count).map { start + (end - start) * (Double($0) + 0.5) / Double(count) }
+    }
+
+    /// Whether a transfer function is HDR: HLG or PQ.
+    static func isHDR(transferFunction: String?) -> Bool {
+        transferFunction == (kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG as String)
+            || transferFunction == (kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ as String)
+    }
+
+    /// Auto for the video at `url` as `recipe` trims and frames it.
+    @concurrent
+    static func read(_ url: URL, recipe: EditRecipe) async throws -> AutoAdjustmentReading {
+        let start = ContinuousClock.now
+        let asset = AVURLAsset(url: url)
+        let track = try await VideoTrackFacts.read(asset)
+        let base = recipe.autoBase
+        // A camera log clip is drawn converted to HLG as recorded or chosen (ADR 0066): Auto reads
+        // that picture.
+        let isLog = LogConversion(recorded: track.logEncoding, choice: base.logEncoding) != nil
+        let transfer = isLog ? AVVideoTransferFunction_ITU_R_2100_HLG : track.colorTransferFunction
+        let isHDR = isHDR(transferFunction: transfer)
+        let duration = track.duration.seconds
+        let times = sampleTimes(from: max(0, recipe.trimStart ?? 0), to: min(duration, recipe.trimEnd ?? duration))
+
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: frameLongEdge, height: frameLongEdge)
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        generator.dynamicRangePolicy = isHDR ? .matchSource : .forceSDR
+        // The frames are drawn as the edit pane shows them, through the video's composition with
+        // no adjustment: its turn, flip and crop, and a log clip's conversion
+        // (`VideoEditComposition`); nil draws the recorded frames.
+        generator.videoComposition = VideoEditComposition.make(for: track, recipe: base)
+        var read: [(time: Double, image: CIImage)] = []
+        for await result in generator.images(for: times.map { CMTime(seconds: $0, preferredTimescale: 600) }) {
+            do {
+                let image = try result.image
+                read.append((result.requestedTime.seconds, CIImage(cgImage: image, options: isHDR ? [.expandToHDR: true] : [:])))
+            } catch {
+                OtosLog.rendering.noticeOperation("edit.auto", phase: "frameFailed", fields: [
+                    "time": String(format: "%.3f", result.requestedTime.seconds), "error": String(describing: error),
+                    "path": url.path(percentEncoded: false),
+                ])
+            }
+        }
+        guard !read.isEmpty else { throw VideoAutoAdjustmentError.noFrames }
+        let frames = read.sorted { $0.time < $1.time }.map(\.image)
+
+        let context = CIContext(options: [.cacheIntermediates: false])
+        let fit = AutoAdjustmentFit(context: context, metric: isHDR ? .ictcp : .cielab)
+        let stride = max(1, frames.count / mosaicFrames)
+        let chosen = Swift.stride(from: 0, to: frames.count, by: stride).prefix(mosaicFrames).map { frames[$0] }
+        let mosaic = fit.cached(fit.mosaic(chosen, longEdge: mosaicFrameLongEdge))
+        let reading: AutoAdjustmentReading
+        if isHDR {
+            let profile = HDRMatch.median(frames.map { HDRMatch.profile($0, context: context) })
+            guard !profile.isEmpty else { throw VideoAutoAdjustmentError.noFrames }
+            let curve = HDRMatch.curve(profile)
+            let analysed = ContinuousClock.now
+            let result = fit.fit(
+                mosaic,
+                toward: curve.applied(to:),
+                sliders: HDRMatch.sliders,
+                start: HDRMatch.sliders.map { _ in 0 },
+                base: base,
+                longEdge: .infinity
+            )
+            reading = AutoAdjustmentReading(result: result, apple: nil, frames: frames.count, analysis: analysed - start, fit: ContinuousClock.now - analysed)
+        } else {
+            let apple = AppleAuto.median(frames.map { AppleAuto(reading: fit.cached($0)) })
+            let analysed = ContinuousClock.now
+            let sliders = AutoAdjustmentFit.sliders(for: apple)
+            let result = fit.fit(
+                mosaic,
+                toward: apple.applied(to:),
+                sliders: sliders,
+                start: AutoAdjustmentFit.start(apple, sliders),
+                base: base,
+                longEdge: .infinity,
+                faces: apple
+            )
+            reading = AutoAdjustmentReading(result: result, apple: apple, frames: frames.count, analysis: analysed - start, fit: ContinuousClock.now - analysed)
+        }
+        OtosLog.rendering.noticeOperation("edit.auto", phase: "read", fields: reading.logFields.merging([
+            "kind": isHDR ? "hdrVideo" : "sdrVideo",
+            "transfer": transfer ?? "unknown",
+            "frame": "\(Int(mosaic.extent.width))x\(Int(mosaic.extent.height))",
+            "path": url.path(percentEncoded: false),
+        ]) { $1 })
+        return reading
+    }
+}
+
+nonisolated enum VideoAutoAdjustmentError: Error, Equatable {
+    case noVideoTrack
+    case noFrames
+}

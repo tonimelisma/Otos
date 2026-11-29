@@ -185,6 +185,82 @@ actor LiveEditRenderer {
         return try ImageRenderer.bitmap(developed(url, recipe: recipe), context: context)
     }
 
+    /// Auto (ADR 0066) for the open photo as `recipe` frames it: `recipe`'s geometry with every
+    /// adjustment set, fitted to Apple's Auto of the frame (`AutoAdjustmentFit`).
+    ///
+    /// Nil when `url` is no longer the open photo, as `analysisImage`. Apple reads the frame
+    /// developed with no adjustment at the preview's size, scaled to its analysis size; a RAW is
+    /// then developed again at the fit's size for each exposure and white balance the fit tries,
+    /// on this queue, which owns its filter. The fit renders with a context of its own that keeps
+    /// no intermediates: its candidates are each rendered once.
+    func autoAdjustment(_ url: URL, recipe: EditRecipe) throws -> AutoAdjustmentReading? {
+        guard open?.url == url else { return nil }
+        let start = ContinuousClock.now
+        let base = recipe.autoBase
+        let fit = AutoAdjustmentFit(context: autoContext)
+        let frame = try ImageRenderer.applyingGeometry(base, developedImage(url, recipe: base))
+        let apple = AppleAuto(reading: fit.cached(fit.scaled(frame, to: AutoAdjustment.analysisLongEdge)))
+        let analysed = ContinuousClock.now
+        guard var photo = open else { return nil }
+        let result: AutoAdjustmentResult
+        switch photo.source {
+        case .image:
+            result = fit.fitStill(frame, apple: apple, base: base)
+        case .frame:
+            // A video's Auto reads 48 frames of its trimmed range (`VideoAutoAdjustment`),
+            // never the one frame the pane holds.
+            throw ImageRenderer.RenderError.unreadable
+        case let .raw(opened):
+            var filter = opened
+            let native = photo.nativeSize
+            let scale = Float(min(1, AutoAdjustment.fitLongEdge
+                    / (max(native.width, native.height) * base.cropLongEdgeFraction(ofOriginal: native))))
+            let expectedLongEdge = Double(scale) * max(native.width, native.height)
+            let facts = photo.facts
+            result = try fit.fitRAW(
+                develop: { pipeline in
+                    var developing = Self.resolved(base, facts: facts)
+                    developing.exposure = pipeline.exposure
+                    developing.temperature = pipeline.temperature
+                    developing.tint = pipeline.tint
+                    filter.scaleFactor = scale
+                    var image = try ImageRenderer.developed(filter, recipe: developing)
+                    // RAW9 can hand back a half-size image on a repeated read; a fresh filter
+                    // reads correctly once (research 2026-10-24).
+                    if max(image.extent.width, image.extent.height) < expectedLongEdge * 0.75 {
+                        guard let still = photo.still else { throw ImageRenderer.RenderError.unreadable }
+                        filter = try ImageRenderer.openRAW(still, outputLongEdge: nil, recipe: base).filter
+                        filter.scaleFactor = scale
+                        image = try ImageRenderer.developed(filter, recipe: developing)
+                    }
+                    return ImageRenderer.applyingGeometry(base, image)
+                },
+                asShotWhite: (facts.asShotTemperature ?? 5000, facts.asShotTint ?? 0),
+                apple: apple,
+                base: base
+            )
+            if filter !== opened {
+                photo.source = .raw(filter)
+                open = photo
+            }
+        }
+        let reading = AutoAdjustmentReading(
+            result: result,
+            apple: apple,
+            analysis: analysed - start,
+            fit: ContinuousClock.now - analysed
+        )
+        OtosLog.rendering.noticeOperation("edit.auto", phase: "read", fields: reading.logFields.merging([
+            "kind": photo.facts.isRAW ? "raw" : "still",
+            "frame": "\(Int(frame.extent.width))x\(Int(frame.extent.height))",
+            "path": url.path(percentEncoded: false),
+        ]) { $1 })
+        return reading
+    }
+
+    /// Made on first use, on the edit queue, for Auto's fits.
+    private lazy var autoContext = CIContext(options: [.cacheIntermediates: false])
+
     /// Lets go of the open photo, when editing moves to another photo or ends.
     func close() {
         open = nil
@@ -221,17 +297,7 @@ actor LiveEditRenderer {
             context.clearCaches()
             return ImageRenderer.applying(recipe, toDevelopedRAW: false, redecoded)
         case let .raw(filter):
-            // The open filter keeps whatever white balance the last render set, so as shot
-            // is set back explicitly rather than left to the filter's default.
-            var resolved = recipe
-            resolved.temperature = recipe.temperature ?? photo.facts.asShotTemperature
-            resolved.tint = recipe.tint ?? photo.facts.asShotTint
-            resolved.sharpening = recipe.sharpening ?? photo.facts.rawDetail[.sharpening]
-            resolved.noiseReduction = recipe.noiseReduction ?? photo.facts.rawDetail[.noiseReduction]
-            resolved.colorNoiseReduction = recipe.colorNoiseReduction ?? photo.facts.rawDetail[.colorNoiseReduction]
-            resolved.detail = recipe.detail ?? photo.facts.rawDetail[.detail]
-            resolved.moireReduction = recipe.moireReduction ?? photo.facts.rawDetail[.moireReduction]
-            resolved.lensCorrection = recipe.lensCorrection ?? photo.facts.lensCorrectionDefault
+            let resolved = Self.resolved(recipe, facts: photo.facts)
             let scale = ImageRenderer.rawScaleFactor(
                 nativeSize: photo.nativeSize, outputLongEdge: previewLongEdge, recipe: recipe
             )
@@ -251,6 +317,22 @@ actor LiveEditRenderer {
             open = photo
             return try ImageRenderer.developed(fresh, recipe: resolved)
         }
+    }
+
+    /// `recipe` with every value a RAW's pipeline takes made explicit: the open filter keeps
+    /// whatever the last render set, so as shot and the decoder's own amounts are set back
+    /// explicitly rather than left to the filter's state.
+    private static func resolved(_ recipe: EditRecipe, facts: EditPhotoFacts) -> EditRecipe {
+        var resolved = recipe
+        resolved.temperature = recipe.temperature ?? facts.asShotTemperature
+        resolved.tint = recipe.tint ?? facts.asShotTint
+        resolved.sharpening = recipe.sharpening ?? facts.rawDetail[.sharpening]
+        resolved.noiseReduction = recipe.noiseReduction ?? facts.rawDetail[.noiseReduction]
+        resolved.colorNoiseReduction = recipe.colorNoiseReduction ?? facts.rawDetail[.colorNoiseReduction]
+        resolved.detail = recipe.detail ?? facts.rawDetail[.detail]
+        resolved.moireReduction = recipe.moireReduction ?? facts.rawDetail[.moireReduction]
+        resolved.lensCorrection = recipe.lensCorrection ?? facts.lensCorrectionDefault
+        return resolved
     }
 
     private func openPhoto(_ url: URL) throws -> OpenPhoto {
