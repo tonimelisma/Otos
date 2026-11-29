@@ -578,9 +578,11 @@ is never reported as none.
   the pairs that are owed, so a walk over pairs that all stand opens no write transaction
   (`BackgroundOwnersIdleTests`). `CatalogStoreQueryPlanTests.mirrorReadsSeekTheirIndexes`
   holds its reads to index seeks.
-- A listing or scan write that brings a pair's second row seeks the mirrors once per write
-  and, per asset of a mirroring account, the library's name index and the pair table; a root
-  mirrored by nothing seeks nothing more.
+- Only a row a write inserts, moves or relists with new facts can bring a pair's second row.
+  The write reads the mirrors once, for the first such row; for each such asset of a mirroring
+  account it seeks the pair table and the library's name index, and for each such file the
+  walk's checksum seek per prefix. An unchanged row reads nothing more, so a resync of unchanged
+  assets runs the statements it ran before (`CatalogSQLTextTests`).
 - A file renamed on disk unpairs at the next walk and pairs again once the server lists it at
   its new path; one renamed on the server first pairs once the rename reaches the catalog: the
   listing or the library's namespace that moves owes the walk (`ImmichMirrorHoldTests`).

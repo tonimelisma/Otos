@@ -6733,18 +6733,25 @@ extension CatalogStore {
     /// Pairs a library file a scan or reconcile write just recorded at a path new to its row
     /// with the asset its path names under an account mirroring the library (ADR 0054,
     /// `MirrorGateway.pairArrivedFile`), in that write, and records what the pair moved; returns
-    /// whether it paired. A row whose path did not change is left to the walk.
+    /// whether it paired. A row whose path did not change is left to the walk, and reads
+    /// nothing. `mirrors` are the library's, read once per write for its first file that can
+    /// pair (`MirrorGateway.mirrors(ofLibrary:)`).
     nonisolated static func pairArrivedFile(
         _ upsert: ScannedFileUpsert,
         of id: MediaAssetID,
         libraryRootID: Int64,
-        mirrors: [(accountRootID: Int64, serverPrefixes: [String])],
+        mirrors: inout [(accountRootID: Int64, serverPrefixes: [String])]?,
         rows: inout CatalogRowChanges,
         db: Database
     ) throws -> Bool {
-        guard !mirrors.isEmpty, upsert == .inserted || upsert == .moved,
+        guard upsert == .inserted || upsert == .moved else {
+            return false
+        }
+        let libraryMirrors = try mirrors ?? MirrorGateway.mirrors(ofLibrary: libraryRootID, db: db)
+        mirrors = libraryMirrors
+        guard !libraryMirrors.isEmpty,
               let arrival = try MirrorGateway.pairArrivedFile(
-                  at: id.relativePath, libraryRootID: libraryRootID, mirrors: mirrors, db: db
+                  at: id.relativePath, libraryRootID: libraryRootID, mirrors: libraryMirrors, db: db
               )
         else {
             return false
@@ -6763,9 +6770,9 @@ extension CatalogStore {
         db: Database
     ) throws -> (rows: CatalogRowChanges, mirrorPaired: Int, purgedImages: [String]) {
         var rows = CatalogRowChanges()
-        // The libraries this account mirrors, which a listed asset pairs into (ADR 0054); none
-        // for a root that mirrors nothing, and then no listed item seeks a file.
-        let mirrors = try MirrorGateway.mirrors(ofAccount: rootRowID, db: db)
+        // The libraries this account mirrors, which a listed asset pairs into (ADR 0054): read
+        // once, for the first item that can pair; a batch of unchanged items reads nothing more.
+        var mirrors: [(libraryRootID: Int64, serverPrefixes: [String])]?
         var mirrorPaired = 0
         // Every statement a listed item runs is cached: preparing a write on media_asset
         // compiles the upkeep of each of its indexes, and costs more than the write itself.
@@ -6788,6 +6795,9 @@ extension CatalogStore {
                     + AssetKey(rootID: rootRowID, path: file.relativePath).arguments
                     + [item.sourceItemID, item.sourcePathChecksum?.data, !item.sourceHasProducts]
             )
+            // A row new to the catalog, or whose path checksum this listing moved, is one a
+            // mirror pair can arrive with; an unchanged one is the walk's, and seeks nothing.
+            let sourceFactsWritten = upsert == .inserted || db.changesCount > 0
             if upsert != .inserted {
                 rows.recordChanged(db.changesCount, of: id, facts: [.membership, .copies, .images, .detail])
             }
@@ -6829,14 +6839,16 @@ extension CatalogStore {
             // pair is made here, in the write that lists it, so the two never show as two photos
             // while the end-of-pass walk waits its turn. Both rows' copy keys and choices move with
             // it (the pair triggers); the file is not named here.
-            if !mirrors.isEmpty, let checksum = item.sourcePathChecksum,
-               let arrival = try MirrorGateway.pairListedAsset(
-                   at: file.relativePath, named: file.name ?? file.relativePath.fileName, checksum: checksum,
-                   accountRootID: rootRowID, mirrors: mirrors, db: db
-               )
-            {
-                mirrorPaired += 1
-                rows.recordPaired(upsert, of: id, choicesJoined: arrival.choicesJoined)
+            if sourceFactsWritten, let checksum = item.sourcePathChecksum {
+                let accountMirrors = try mirrors ?? MirrorGateway.mirrors(ofAccount: rootRowID, db: db)
+                mirrors = accountMirrors
+                if !accountMirrors.isEmpty, let arrival = try MirrorGateway.pairListedAsset(
+                    at: file.relativePath, named: file.name ?? file.relativePath.fileName, checksum: checksum,
+                    accountRootID: rootRowID, mirrors: accountMirrors, db: db
+                ) {
+                    mirrorPaired += 1
+                    rows.recordPaired(upsert, of: id, choicesJoined: arrival.choicesJoined)
+                }
             }
         }
         for (item, size) in changes.sizesBySourceItem {
@@ -8276,9 +8288,9 @@ private extension CatalogStore {
         let state = OtosSignpost.persistence.beginInterval("CatalogScanBatchWrite")
         let timedRows = try await timedWrite(dbQueue) { db in
             var rows = CatalogRowChanges()
-            // The accounts mirroring this library, which a file it records pairs into (ADR 0054);
-            // none for a library nothing mirrors, and then no file seeks an asset.
-            let mirrors = try MirrorGateway.mirrors(ofLibrary: scan.rootRowID, db: db)
+            // The accounts mirroring this library, which a file it records pairs into (ADR 0054):
+            // read for the first file recorded at a new path, and only then.
+            var mirrors: [(accountRootID: Int64, serverPrefixes: [String])]?
             var mirrorPaired = 0
             for file in batch {
                 let id = MediaAssetID(libraryRootPath: scan.rootPath, relativePath: file.relativePath)
@@ -8290,7 +8302,7 @@ private extension CatalogStore {
                     db: db
                 )
                 rows.record(upsert, of: id)
-                if try Self.pairArrivedFile(upsert, of: id, libraryRootID: scan.rootRowID, mirrors: mirrors, rows: &rows, db: db) {
+                if try Self.pairArrivedFile(upsert, of: id, libraryRootID: scan.rootRowID, mirrors: &mirrors, rows: &rows, db: db) {
                     mirrorPaired += 1
                 }
             }
@@ -9733,10 +9745,10 @@ private extension CatalogStore {
                         db: db
                     )
                     var mirrorRows = CatalogRowChanges()
+                    var mirrors: [(accountRootID: Int64, serverPrefixes: [String])]?
                     let mirrorPaired = try Self.pairArrivedFile(
                         mediaChanged, of: MediaAssetID(libraryRootPath: root, relativePath: scannedFile.relativePath),
-                        libraryRootID: rootRowID, mirrors: MirrorGateway.mirrors(ofLibrary: rootRowID, db: db),
-                        rows: &mirrorRows, db: db
+                        libraryRootID: rootRowID, mirrors: &mirrors, rows: &mirrorRows, db: db
                     )
                     if mirrorPaired {
                         OtosLog.catalog.noticeOperation("immich.mirror", phase: "pairedOnArrival", fields: [
