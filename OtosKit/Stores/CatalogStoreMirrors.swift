@@ -19,8 +19,10 @@ import GRDB
 /// reconciles the rest: unpairing, renames, and what a newly learned prefix explains.
 nonisolated enum MirrorGateway {
     /// A library file no prefix pairs that may be one of the account's assets: an external
-    /// library's asset with its name, size and modification time, neither paired, and not
-    /// asked about before at the asset's path. Only the server's path for it can say.
+    /// library's asset with its name and size, neither paired, and not asked about before at
+    /// the asset's path. Only the server's path for it can say. The modification time is no
+    /// part of it, as it is no part of the pair: two copies of one cloud file carry the times
+    /// their own clients wrote.
     struct Candidate: Equatable, Sendable {
         let relativePath: MediaRelativePath
         let assetPath: MediaRelativePath
@@ -43,13 +45,12 @@ nonisolated enum MirrorGateway {
     static let pairBatchSize = 500
 
     /// The first library file of a root (second argument) with an external asset of an
-    /// account (first) of the same name, size and whole-second mtime, where neither row is
-    /// paired and the server's path for the asset was not read for this file at the asset's
-    /// path checksum: each unpaired library row probes the account's size index. The join
-    /// order is pinned (`CROSS JOIN`, the library outer): with no statistics SQLite chose the
-    /// account as the outer loop, walking its 147,064 rows to probe the library, over 75 s on
-    /// the reference catalog against 0.16 s this way round
-    /// (`docs/research/2026-11-16-plan-0116-due-diligence.md` §2).
+    /// account (first) of the same name and size, where neither row is paired and the
+    /// server's path for the asset was not read for this file at the asset's path checksum:
+    /// each unpaired library row probes the account's size index. The join order is pinned
+    /// (`CROSS JOIN`, the library outer): with no statistics SQLite chose the account as the
+    /// outer loop, walking its 147,064 rows to probe the library, over 75 s on the reference
+    /// catalog against 0.16 s this way round (`docs/research/2026-11-16-plan-0116-due-diligence.md` §2).
     static let candidateSQL = """
     SELECT library.relative_path, asset.relative_path, asset.source_item_id, asset.source_path_sha1
     FROM media_asset AS library INDEXED BY sqlite_autoindex_media_asset_1
@@ -58,7 +59,6 @@ nonisolated enum MirrorGateway {
      AND (asset.byte_size IS NULL) = 0
      AND asset.byte_size = library.byte_size
      AND asset.name = library.name
-     AND CAST(asset.content_modified_at_unix AS INTEGER) = CAST(library.content_modified_at_unix AS INTEGER)
      AND asset.source_path_sha1 IS NOT NULL
      AND asset.source_item_id IS NOT NULL
     WHERE library.library_root_id = ? AND library.byte_size IS NOT NULL
