@@ -133,27 +133,34 @@ nonisolated enum LogClipFixtures {
 
     /// The first frame of `url` as Core Image hands a decoded frame to a video composition,
     /// and the file's `FullRangeVideo`.
+    ///
+    /// The read runs on a queue of its own. `AVAssetReader` blocks the thread that reads —
+    /// its output provider's `next()` too, which reads on its caller's executor — and on a
+    /// 3-core runner a blocked cooperative thread starves the pool other tests need
+    /// (`docs/research/2026-11-25-ci-runner-cooperative-pool-deadlock.md`): two of these
+    /// reads beside one Vision request hung CI's shard. The reader is not `Sendable`, so it is
+    /// made under the queue's executor preference, where the read then runs.
+    @concurrent
     static func firstFrame(of url: URL) async throws -> (frame: CIImage, fullRange: Bool) {
-        let asset = AVURLAsset(url: url)
-        let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
-        let description = try #require(try await track.load(.formatDescriptions).first)
-        let fullRange = (CMFormatDescriptionGetExtension(
-            description, extensionKey: kCMFormatDescriptionExtension_FullRangeVideo
-        ) as? Bool) ?? false
-        let reader = try AVAssetReader(asset: asset)
-        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange,
-        ])
-        // The provider's `next()` suspends where `copyNextSampleBuffer()` would block a
-        // cooperative thread, which on a 3-core runner starves the pool the decode needs
-        // (`docs/research/2026-11-25-ci-runner-cooperative-pool-deadlock.md`).
-        let provider = reader.outputProvider(for: output)
-        try reader.start()
-        let sample = try #require(try await provider.next())
-        let image = sample.withUnsafeSampleBuffer { buffer -> CIImage? in
-            CMSampleBufferGetImageBuffer(buffer).map { CIImage(cvPixelBuffer: $0) }
+        try await withTaskExecutorPreference(DispatchSerialQueue(label: "net.melisma.Otos.tests.logClipReader")) {
+            let asset = AVURLAsset(url: url)
+            let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
+            let description = try #require(try await track.load(.formatDescriptions).first)
+            let fullRange = (CMFormatDescriptionGetExtension(
+                description, extensionKey: kCMFormatDescriptionExtension_FullRangeVideo
+            ) as? Bool) ?? false
+            let reader = try AVAssetReader(asset: asset)
+            let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange,
+            ])
+            let provider = reader.outputProvider(for: output)
+            try reader.start()
+            let sample = try #require(try await provider.next())
+            let image = sample.withUnsafeSampleBuffer { buffer -> CIImage? in
+                CMSampleBufferGetImageBuffer(buffer).map { CIImage(cvPixelBuffer: $0) }
+            }
+            return try (#require(image), fullRange)
         }
-        return try (#require(image), fullRange)
     }
 
     /// The HLG signal of the centre pixel of each patch of `image`, as the composition's HLG
