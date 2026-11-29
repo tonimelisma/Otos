@@ -25,7 +25,7 @@ struct EditPanelView: View {
     let isOriginalUnreadable: Bool
     let recipe: EditRecipe
     let histogram: EditHistogram?
-    let original: EditPanelOriginalState
+    let header: EditPanelHeaderState
     let selectedControl: EditControl?
     let isPickingNeutral: Bool
     let canPickNeutral: Bool
@@ -37,7 +37,7 @@ struct EditPanelView: View {
     let cropActions: EditPanelCropActions
     let setLensCorrection: @MainActor (Bool) -> Void
     let resetControl: @MainActor (EditControl) -> Void
-    let originalActions: EditPanelOriginalActions
+    let headerActions: EditPanelHeaderActions
     /// The RAW+JPEG pair being edited, for the `JPG`/`RAW` switch under the name (DES-117);
     /// nil for any other photo.
     var pair: (stack: PhotoStack, shown: MediaAssetID)?
@@ -71,7 +71,7 @@ struct EditPanelView: View {
                             PairSwitch(pair: pair.stack, shown: pair.shown, onSelect: showPairMember)
                         }
                         EditHistogramView(histogram: histogram, isOriginalUnreadable: isOriginalUnreadable)
-                        originalRow
+                        headerRow
                         if facts?.isVideo == true {
                             logRow
                         }
@@ -97,29 +97,29 @@ struct EditPanelView: View {
     }
 
     /// The edit as a whole: Show Original, a toggle drawn pressed while the loupe shows the
-    /// unedited photo (DES-097's idiom), and Revert to Original.
-    private var originalRow: some View {
+    /// unedited photo (DES-097's idiom), Auto, and Revert to Original.
+    private var headerRow: some View {
         HStack(spacing: 8) {
             Toggle(
-                isOn: Binding(get: { original.isShowingOriginal }, set: { _ in originalActions.toggleShowOriginal() })
+                isOn: Binding(get: { header.isShowingOriginal }, set: { _ in headerActions.toggleShowOriginal() })
             ) {
                 Image(systemName: "square.split.2x1")
             }
             .toggleStyle(.button)
             .controlSize(.small)
-            .disabled(unavailableHelp != nil || !(original.canShowOriginal || original.isShowingOriginal))
+            .disabled(unavailableHelp != nil || !(header.canShowOriginal || header.isShowingOriginal))
             .help(showOriginalHelp)
             .accessibilityLabel("Show Original")
             // iPhone Photos' and Lightroom's Auto: every adjustment but straighten and crop,
             // read from the picture (ADR 0068).
-            Button("Auto", action: originalActions.auto)
+            Button("Auto", action: headerActions.auto)
                 .controlSize(.small)
-                .disabled(unavailableHelp != nil || !original.canAuto)
+                .disabled(unavailableHelp != nil || !header.canAuto)
                 .help(autoHelp)
             Spacer()
-            Button("Revert to Original", action: originalActions.revert)
+            Button("Revert to Original", action: headerActions.revert)
                 .controlSize(.small)
-                .disabled(unavailableHelp != nil || !original.canRevert)
+                .disabled(unavailableHelp != nil || !header.canRevert)
                 .help(unavailableHelp ?? "Remove every edit from this photo")
         }
     }
@@ -167,17 +167,17 @@ struct EditPanelView: View {
         if let unavailableHelp {
             return unavailableHelp
         }
-        return original.isReadingAuto ? "Reading the picture for Auto" : "Set the light and color from the picture"
+        return header.isReadingAuto ? "Reading the picture for Auto" : "Set the light and color from the picture"
     }
 
     private var showOriginalHelp: String {
         if let unavailableHelp {
             return unavailableHelp
         }
-        if original.isShowingOriginal {
+        if header.isShowingOriginal {
             return "Show Edited"
         }
-        return original.canShowOriginal ? "Show Original" : "Open an edited photo in the loupe to show its original"
+        return header.canShowOriginal ? "Show Original" : "Open an edited photo in the loupe to show its original"
     }
 
     /// Why the controls are disabled, or nil when they act.
@@ -726,7 +726,7 @@ private struct EditSliderRow: View {
 }
 
 /// Show Original, Auto and Revert to Original as the panel shows them.
-struct EditPanelOriginalState {
+struct EditPanelHeaderState {
     let isShowingOriginal: Bool
     let canShowOriginal: Bool
     let canRevert: Bool
@@ -735,7 +735,7 @@ struct EditPanelOriginalState {
     var isReadingAuto = false
 }
 
-struct EditPanelOriginalActions {
+struct EditPanelHeaderActions {
     let toggleShowOriginal: @MainActor () -> Void
     let revert: @MainActor () -> Void
     var auto: @MainActor () -> Void = {}

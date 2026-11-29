@@ -67,7 +67,7 @@ nonisolated enum AutoAdjustmentFixtures {
     /// Writes a clip of `frames` frames of `scene(stops:)` at 12 frames a second: HEVC 10-bit
     /// HLG (BT.2020) when `hlg`, else H.264 SDR (BT.709).
     static func writeClip(to url: URL, stops: [Double], hlg: Bool, frames: Int = 12) async throws {
-        let width = 320, height = 200
+        let width = 160, height = 100
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
         let color: [String: String] = hlg
             ? [AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_2020,

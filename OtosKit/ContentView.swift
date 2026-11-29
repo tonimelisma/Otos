@@ -718,7 +718,7 @@ struct InspectorColumn: View {
                 isOriginalUnreadable: viewModel.editSession.isOriginalUnreadable,
                 recipe: viewModel.editSession.editDraft,
                 histogram: viewModel.editSession.editHistogram,
-                original: EditPanelOriginalState(
+                header: EditPanelHeaderState(
                     isShowingOriginal: viewModel.editSession.isShowingOriginal,
                     canShowOriginal: viewModel.editSession.canShowOriginal,
                     canRevert: viewModel.editSession.canRevertToOriginal,
@@ -753,7 +753,7 @@ struct InspectorColumn: View {
                 ),
                 setLensCorrection: viewModel.editSession.setLensCorrection,
                 resetControl: viewModel.editSession.resetEditControl,
-                originalActions: EditPanelOriginalActions(
+                headerActions: EditPanelHeaderActions(
                     toggleShowOriginal: viewModel.editSession.toggleShowOriginal,
                     revert: viewModel.editSession.revertToOriginal,
                     auto: viewModel.editSession.applyAuto

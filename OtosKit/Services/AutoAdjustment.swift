@@ -1,3 +1,4 @@
+import Accelerate
 import CoreImage
 import CoreImage.CIFilterBuiltins
 import Foundation
@@ -631,7 +632,7 @@ nonisolated struct AutoAdjustmentFit {
             .transformed(by: CGAffineTransform(translationX: extent.minX, y: extent.minY))
     }
 
-    func color(_ image: CIImage, _ counter: inout RenderCounter) -> [SIMD3<Float>] {
+    func color(_ image: CIImage, _ counter: inout RenderCounter) -> [Float] {
         counter.renders += 1
         return colors([image])[0]
     }
@@ -641,8 +642,9 @@ nonisolated struct AutoAdjustmentFit {
     /// (measured), so a search's candidates are laid one above another and rendered together.
     /// Each keeps its own extent's pixels; Core Image computes each candidate's filters from
     /// its own input, so neighbors never bleed into one another. Linear and unclipped, so a
-    /// color outside sRGB or above reference white is measured where it is.
-    func colors(_ images: [CIImage]) -> [[SIMD3<Float>]] {
+    /// color outside sRGB or above reference white is measured where it is. Each image's
+    /// coordinates come three to a pixel.
+    func colors(_ images: [CIImage]) -> [[Float]] {
         guard let first = images.first else { return [] }
         let tile = first.extent.integral
         let width = Int(tile.width), height = Int(tile.height)
@@ -664,20 +666,19 @@ nonisolated struct AutoAdjustmentFit {
             colorSpace: Self.linear
         )
         let perImage = width * height
-        let metric = metric
-        return images.indices.map { image in
-            // Rows come top first, so the image laid lowest is last in memory.
-            let offset = (images.count - 1 - image) * perImage * 4
-            return (0 ..< perImage).map { pixel in
-                let index = offset + pixel * 4
-                return metric.coordinates(red: pixels[index], green: pixels[index + 1], blue: pixels[index + 2])
+        return pixels.withUnsafeBufferPointer { rendered in
+            images.indices.map { image in
+                // Rows come top first, so the image laid lowest is last in memory.
+                let offset = (images.count - 1 - image) * perImage * 4
+                return metric.coordinates(UnsafeBufferPointer(rebasing: rendered[offset ..< offset + perImage * 4]))
             }
         }
     }
 
     /// What a search aims at: the target's pixels, and how much each pixel counts.
     struct FitTarget {
-        let colors: [SIMD3<Float>]
+        /// Three coordinates a pixel.
+        let colors: [Float]
         /// Each pixel's weight, averaging 1; nil weighs every pixel alike.
         let weights: [Float]?
     }
@@ -699,10 +700,8 @@ nonisolated struct AutoAdjustmentFit {
         withoutFace.faceBalance = nil
         let balanced = color(apple.applied(to: small), &counter)
         let unbalanced = color(withoutFace.applied(to: small), &counter)
-        return Self.faceWeights(changes: zip(balanced, unbalanced).map { a, b in
-            let difference = a - b
-            return (difference * difference).sum().squareRoot()
-        })
+        guard balanced.count == unbalanced.count else { return nil }
+        return Self.faceWeights(changes: LevenbergMarquardt.lengths(vDSP.subtract(balanced, unbalanced)))
     }
 
     /// Weights from how much the face balance changes each pixel: the `skinFraction` changed
@@ -718,16 +717,10 @@ nonisolated struct AutoAdjustmentFit {
 
     /// The candidate's differences from the target, three per pixel, each pixel's scaled by its
     /// weight so its length counts by it.
-    func residuals(_ candidate: [SIMD3<Float>], _ target: FitTarget) -> [Float] {
-        var out = [Float]()
-        out.reserveCapacity(target.colors.count * 3)
-        for (index, (a, b)) in zip(candidate, target.colors).enumerated() {
-            let difference = (a - b) * (target.weights?[index] ?? 1)
-            out.append(difference.x)
-            out.append(difference.y)
-            out.append(difference.z)
-        }
-        return out
+    func residuals(_ candidate: [Float], _ target: FitTarget) -> [Float] {
+        guard candidate.count == target.colors.count else { return [] }
+        let difference = vDSP.subtract(candidate, target.colors)
+        return target.weights.map { LevenbergMarquardt.weigh(difference, $0) } ?? difference
     }
 
     static let linear = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!
@@ -741,57 +734,104 @@ nonisolated enum ColorMetric: Sendable {
     case cielab
     case ictcp
 
-    func coordinates(red: Float, green: Float, blue: Float) -> SIMD3<Float> {
-        switch self {
-        case .cielab: Self.lab(red: red, green: green, blue: blue)
-        case .ictcp: Self.itp(red: red, green: green, blue: blue)
+    /// The coordinates of `rgba`'s pixels (four floats a pixel, linear extended sRGB), three a
+    /// pixel. Computed a channel at a time with Accelerate.
+    func coordinates(_ rgba: UnsafeBufferPointer<Float>) -> [Float] {
+        let count = rgba.count / 4
+        guard count > 0, let base = rgba.baseAddress else { return [] }
+        func channel(_ offset: Int) -> [Float] {
+            var out = [Float](repeating: 0, count: count)
+            var one: Float = 1
+            out.withUnsafeMutableBufferPointer { out in
+                vDSP_vsmul(base + offset, 4, &one, out.baseAddress!, 1, vDSP_Length(count))
+            }
+            return out
         }
+        let (red, green, blue) = (channel(0), channel(1), channel(2))
+        let (first, second, third) = switch self {
+        case .cielab: Self.lab(red, green, blue)
+        case .ictcp: Self.itp(red, green, blue)
+        }
+        var out = [Float](repeating: 0, count: count * 3)
+        out.withUnsafeMutableBufferPointer { out in
+            for (component, values) in [first, second, third].enumerated() {
+                var one: Float = 1
+                values.withUnsafeBufferPointer { values in
+                    vDSP_vsmul(values.baseAddress!, 1, &one, out.baseAddress! + component, 3, vDSP_Length(count))
+                }
+            }
+        }
+        return out
     }
 
-    static func lab(red: Float, green: Float, blue: Float) -> SIMD3<Float> {
-        func f(_ t: Float) -> Float {
-            t > 0.008856 ? cbrt(t) : 7.787 * t + 16 / 116
+    /// `a·x + b·y + c·z`, element by element.
+    private static func mix(_ x: [Float], _ a: Float, _ y: [Float], _ b: Float, _ z: [Float], _ c: Float) -> [Float] {
+        vDSP.add(vDSP.add(multiplication: (x, a), multiplication: (y, b)), vDSP.multiply(c, z))
+    }
+
+    private static func cubeRoot(_ values: [Float]) -> [Float] {
+        var out = [Float](repeating: 0, count: values.count)
+        var count = Int32(values.count)
+        values.withUnsafeBufferPointer { values in
+            out.withUnsafeMutableBufferPointer { out in
+                vvcbrtf(out.baseAddress!, values.baseAddress!, &count)
+            }
         }
-        let x = (0.4124 * red + 0.3576 * green + 0.1805 * blue) / 0.95047
-        let y = 0.2126 * red + 0.7152 * green + 0.0722 * blue
-        let z = (0.0193 * red + 0.1192 * green + 0.9505 * blue) / 1.08883
-        let fx = f(x), fy = f(y), fz = f(z)
-        return SIMD3(116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz))
+        return out
+    }
+
+    /// CIELAB (D65), CIE 1976.
+    private static func lab(_ red: [Float], _ green: [Float], _ blue: [Float]) -> ([Float], [Float], [Float]) {
+        /// f(t) is ∛t above 0.008856 and 7.787 t + 16/116 below; both meet there, so it is
+        /// ∛max(t, 0.008856) plus 7.787 times how far t falls below it.
+        func f(_ t: [Float]) -> [Float] {
+            let knee: Float = 0.008856
+            let above = cubeRoot(vDSP.threshold(t, to: knee, with: .clampToThreshold))
+            let below = vDSP.multiply(7.787, vDSP.clip(vDSP.add(-knee, t), to: -Float.greatestFiniteMagnitude ... 0))
+            return vDSP.add(above, below)
+        }
+        let fx = f(mix(red, 0.4124 / 0.95047, green, 0.3576 / 0.95047, blue, 0.1805 / 0.95047))
+        let fy = f(mix(red, 0.2126, green, 0.7152, blue, 0.0722))
+        let fz = f(mix(red, 0.0193 / 1.08883, green, 0.1192 / 1.08883, blue, 0.9505 / 1.08883))
+        return (
+            vDSP.add(-16, vDSP.multiply(116, fy)),
+            vDSP.multiply(500, vDSP.subtract(fx, fy)),
+            vDSP.multiply(200, vDSP.subtract(fy, fz))
+        )
     }
 
     /// (720 I, 360 Ct, 720 Cp): sRGB primaries to BT.2020, to absolute light, PQ-encoded LMS
     /// (ITU-R BT.2100), then ICtCp scaled as BT.2124's ΔE_ITP weighs it.
-    static func itp(red: Float, green: Float, blue: Float) -> SIMD3<Float> {
-        let r = max(0, 0.6274 * red + 0.3293 * green + 0.0433 * blue)
-        let g = max(0, 0.0691 * red + 0.9195 * green + 0.0114 * blue)
-        let b = max(0, 0.0164 * red + 0.0880 * green + 0.8956 * blue)
-        let scale: Float = 203 / 10000
-        func pq(_ value: Float) -> Float {
+    private static func itp(_ red: [Float], _ green: [Float], _ blue: [Float]) -> ([Float], [Float], [Float]) {
+        func positive(_ values: [Float]) -> [Float] {
+            vDSP.threshold(values, to: 0, with: .clampToThreshold)
+        }
+        let r = positive(mix(red, 0.6274, green, 0.3293, blue, 0.0433))
+        let g = positive(mix(red, 0.0691, green, 0.9195, blue, 0.0114))
+        let b = positive(mix(red, 0.0164, green, 0.0880, blue, 0.8956))
+        let scale: Float = 203 / 10000 / 4096
+        func pq(_ value: [Float]) -> [Float] {
             let m1: Float = 2610 / 16384, m2: Float = 2523 / 4096 * 128
             let c1: Float = 3424 / 4096, c2: Float = 2413 / 4096 * 32, c3: Float = 2392 / 4096 * 32
-            let power = pow(value * scale, m1)
-            return pow((c1 + c2 * power) / (1 + c3 * power), m2)
+            let power = vForce.pow(bases: vDSP.multiply(scale, value), exponents: [Float](repeating: m1, count: value.count))
+            let ratio = vDSP.divide(vDSP.add(c1, vDSP.multiply(c2, power)), vDSP.add(1, vDSP.multiply(c3, power)))
+            return vForce.pow(bases: ratio, exponents: [Float](repeating: m2, count: value.count))
         }
-        let l = pq((1688 * r + 2146 * g + 262 * b) / 4096)
-        let m = pq((683 * r + 2951 * g + 462 * b) / 4096)
-        let s = pq((99 * r + 309 * g + 3688 * b) / 4096)
-        let intensity = 0.5 * l + 0.5 * m
-        let ct = (6610 * l - 13613 * m + 7003 * s) / 4096
-        let cp = (17933 * l - 17390 * m - 543 * s) / 4096
-        return SIMD3(720 * intensity, 360 * ct, 720 * cp)
+        let l = pq(mix(r, 1688, g, 2146, b, 262))
+        let m = pq(mix(r, 683, g, 2951, b, 462))
+        let s = pq(mix(r, 99, g, 309, b, 3688))
+        return (
+            vDSP.multiply(360, vDSP.add(l, m)),
+            vDSP.multiply(360 / 4096, mix(l, 6610, m, -13613, s, 7003)),
+            vDSP.multiply(720 / 4096, mix(l, 17933, m, -17390, s, -543))
+        )
     }
 }
 
-/// Mean ΔE between two pictures' pixels in one metric's coordinates.
-nonisolated func meanDeltaE(_ a: [SIMD3<Float>], _ b: [SIMD3<Float>]) -> Double {
-    let count = min(a.count, b.count)
-    guard count > 0 else { return .infinity }
-    var total = 0.0
-    for index in 0 ..< count {
-        let difference = a[index] - b[index]
-        total += Double((difference * difference).sum().squareRoot())
-    }
-    return total / Double(count)
+/// Mean ΔE between two pictures' coordinates (three a pixel) in one metric.
+nonisolated func meanDeltaE(_ a: [Float], _ b: [Float]) -> Double {
+    guard a.count == b.count, !a.isEmpty else { return .infinity }
+    return LevenbergMarquardt.meanLength(vDSP.subtract(a, b))
 }
 
 /// Levenberg–Marquardt on residuals that come in batches: every candidate an iteration needs
@@ -870,18 +910,19 @@ nonisolated enum LevenbergMarquardt {
             for span in spans where span.width > 0 {
                 let high = span.up.map { probed[$0] } ?? residual
                 let low = span.down.map { probed[$0] } ?? residual
-                columns[span.index] = zip(high, low).map { ($0 - $1) / span.width }
+                columns[span.index] = vDSP.divide(vDSP.subtract(high, low), span.width)
             }
             // Mean ΔE is a sum of per-pixel lengths, not of squares: each pixel's terms are weighed
             // by one over its current length (iteratively reweighted least squares), so the step
             // aims at the mean rather than letting a few far pixels pull it.
             let weights = pixelWeights(residual)
+            let weighted = columns.map { weigh($0, weights) }
             var normal = [[Double]](repeating: [Double](repeating: 0, count: count), count: count)
             var gradient = [Double](repeating: 0, count: count)
             for row in 0 ..< count {
-                gradient[row] = dot(columns[row], residual, weights)
+                gradient[row] = Double(vDSP.dot(weighted[row], residual))
                 for column in row ..< count {
-                    normal[row][column] = dot(columns[row], columns[column], weights)
+                    normal[row][column] = Double(vDSP.dot(weighted[row], columns[column]))
                     normal[column][row] = normal[row][column]
                 }
             }
@@ -946,38 +987,54 @@ nonisolated enum LevenbergMarquardt {
         let width: Float
     }
 
-    private static func dot(_ a: [Float], _ b: [Float]) -> Double {
-        var total: Float = 0
-        for index in a.indices {
-            total += a[index] * b[index]
-        }
-        return Double(total)
-    }
+    // The vector arithmetic runs through Accelerate: it is most of a search's work after the
+    // renders, and Accelerate's speed does not depend on how the app was compiled (tests build
+    // unoptimized, where the same loops in Swift were forty times slower, measured).
 
-    private static func dot(_ a: [Float], _ b: [Float], _ weights: [Float]) -> Double {
-        var total: Float = 0
-        for index in a.indices {
-            total += a[index] * b[index] * weights[index / 3]
+    /// Each pixel's residual length.
+    static func lengths(_ residual: [Float]) -> [Float] {
+        let pixels = residual.count / 3
+        guard pixels > 0 else { return [] }
+        let squares = vDSP.square(residual)
+        var sums = [Float](repeating: 0, count: pixels)
+        squares.withUnsafeBufferPointer { squares in
+            sums.withUnsafeMutableBufferPointer { sums in
+                guard let base = squares.baseAddress, let out = sums.baseAddress else { return }
+                vDSP_vadd(base, 3, base + 1, 3, out, 1, vDSP_Length(pixels))
+                vDSP_vadd(out, 1, base + 2, 3, out, 1, vDSP_Length(pixels))
+            }
         }
-        return Double(total)
+        return vForce.sqrt(sums)
     }
 
     /// One over each pixel's residual length, floored at a tenth of a ΔE so a pixel already
     /// matched does not dominate.
     private static func pixelWeights(_ residual: [Float]) -> [Float] {
-        stride(from: 0, to: residual.count, by: 3).map { pixel in
-            let x = residual[pixel], y = residual[pixel + 1], z = residual[pixel + 2]
-            return 1 / max((x * x + y * y + z * z).squareRoot(), 0.1)
+        let floored = vDSP.threshold(lengths(residual), to: 0.1, with: .clampToThreshold)
+        return vForce.reciprocal(floored)
+    }
+
+    /// A column with each pixel's three terms multiplied by its weight.
+    static func weigh(_ column: [Float], _ weights: [Float]) -> [Float] {
+        let pixels = weights.count
+        guard column.count == pixels * 3 else { return column }
+        var out = [Float](repeating: 0, count: column.count)
+        column.withUnsafeBufferPointer { column in
+            weights.withUnsafeBufferPointer { weights in
+                out.withUnsafeMutableBufferPointer { out in
+                    guard let source = column.baseAddress, let weight = weights.baseAddress, let target = out.baseAddress else { return }
+                    for component in 0 ..< 3 {
+                        vDSP_vmul(source + component, 3, weight, 1, target + component, 3, vDSP_Length(pixels))
+                    }
+                }
+            }
         }
+        return out
     }
 
     static func meanLength(_ residual: [Float]) -> Double {
-        var total = 0.0
-        for pixel in stride(from: 0, to: residual.count, by: 3) {
-            let x = residual[pixel], y = residual[pixel + 1], z = residual[pixel + 2]
-            total += Double((x * x + y * y + z * z).squareRoot())
-        }
-        return total / Double(max(residual.count / 3, 1))
+        let lengths = lengths(residual)
+        return lengths.isEmpty ? 0 : Double(vDSP.mean(lengths))
     }
 
     /// Solves `matrix · x = vector` by Gaussian elimination with partial pivoting; nil when the
@@ -1045,11 +1102,18 @@ nonisolated enum HDRMatch {
         guard width > 0, height > 0 else { return [] }
         var pixels = [Float](repeating: 0, count: width * height * 4)
         context.render(image, toBitmap: &pixels, rowBytes: width * 16, bounds: extent, format: .RGBAf, colorSpace: AutoAdjustmentFit.linear)
-        var luminance = [Float]()
-        luminance.reserveCapacity(width * height)
-        for index in stride(from: 0, to: pixels.count, by: 4) {
-            luminance.append(max(1e-6, 0.2126 * pixels[index] + 0.7152 * pixels[index + 1] + 0.0722 * pixels[index + 2]))
+        let pixelCount = width * height
+        var luminance = [Float](repeating: 0, count: pixelCount)
+        pixels.withUnsafeBufferPointer { pixels in
+            luminance.withUnsafeMutableBufferPointer { out in
+                guard let base = pixels.baseAddress, let target = out.baseAddress else { return }
+                var red: Float = 0.2126, green: Float = 0.7152, blue: Float = 0.0722
+                vDSP_vsmul(base, 4, &red, target, 1, vDSP_Length(pixelCount))
+                vDSP_vsma(base + 1, 4, &green, target, 1, target, 1, vDSP_Length(pixelCount))
+                vDSP_vsma(base + 2, 4, &blue, target, 1, target, 1, vDSP_Length(pixelCount))
+            }
         }
+        luminance = vDSP.threshold(luminance, to: 1e-6, with: .clampToThreshold)
         luminance.sort()
         return percentiles.map { log2(Double(luminance[min(luminance.count - 1, Int($0 * Double(luminance.count)))])) }
     }
