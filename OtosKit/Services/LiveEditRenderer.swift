@@ -1,8 +1,10 @@
+import AVFoundation
 import CoreImage
 import CoreImage.CIFilterBuiltins
 import Foundation
 import MediaMetadata
 import OSLog
+import UniformTypeIdentifiers
 
 /// Live edit renderer guide
 ///
@@ -53,13 +55,18 @@ actor LiveEditRenderer {
         case raw(CIRAWFilter)
         /// A decoded still and the long edge it was decoded at.
         case image(CIImage, decodedLongEdge: Int)
+        /// A video's frame at `seconds`, upright and as recorded, decoded once at the
+        /// preview's size: the histogram, the white balance picker and the crop tool read it
+        /// as they read a still.
+        case frame(CIImage, seconds: Double)
     }
 
     private struct OpenPhoto {
         let url: URL
         /// The original's bytes, read once when the photo opens; a re-decode or a fresh
-        /// RAW filter develops from them rather than reading the file again.
-        let still: ImageRenderer.StillSource
+        /// RAW filter develops from them rather than reading the file again. Nil for a
+        /// video, whose frames are decoded by AVFoundation.
+        let still: ImageRenderer.StillSource?
         var source: Source
         /// The original's oriented full-resolution size.
         let nativeSize: CGSize
@@ -80,6 +87,34 @@ actor LiveEditRenderer {
     /// upright size.
     func open(_ url: URL) throws -> OpenedEditPhoto {
         let photo = try openPhoto(url)
+        return OpenedEditPhoto(facts: photo.facts, pixelSize: photo.nativeSize)
+    }
+
+    /// Opens the video at `url` at its frame `seconds` in, if that is not the frame open, and
+    /// reports its facts and upright size. The frame is decoded at the preview's size, in
+    /// SDR as Otos shows stills; the video itself plays through its composition.
+    func openVideoFrame(_ url: URL, at seconds: Double) async throws -> OpenedEditPhoto {
+        if let open, open.url == url, case let .frame(_, openSeconds) = open.source, openSeconds == seconds {
+            return OpenedEditPhoto(facts: open.facts, pixelSize: open.nativeSize)
+        }
+        context.clearCaches()
+        let asset = AVURLAsset(url: url)
+        let track = try await VideoTrackFacts.read(asset)
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        let longEdge = ThumbnailStore.previewMaxPixelSize
+        generator.maximumSize = CGSize(width: longEdge, height: longEdge)
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        let frame = try await generator.image(at: CMTime(seconds: seconds, preferredTimescale: 600)).image
+        let photo = OpenPhoto(
+            url: url,
+            still: nil,
+            source: .frame(CIImage(cgImage: frame), seconds: seconds),
+            nativeSize: track.uprightSize,
+            facts: .video
+        )
+        open = photo
         return OpenedEditPhoto(facts: photo.facts, pixelSize: photo.nativeSize)
     }
 
@@ -127,7 +162,7 @@ actor LiveEditRenderer {
                 y: developed.extent.minY + location.y
             )
             return (Double(filter.neutralTemperature), Double(filter.neutralTint))
-        case let .image(image, _):
+        case let .image(image, _), let .frame(image, _):
             let sample = try sampledColor(image, at: location)
             return try relativeWhiteBalanceNeutralizing(sample)
         }
@@ -160,7 +195,12 @@ actor LiveEditRenderer {
         var photo = try openPhoto(url)
         let previewLongEdge = ThumbnailStore.previewMaxPixelSize
         switch photo.source {
+        case let .frame(image, _):
+            return ImageRenderer.applying(recipe, toDevelopedRAW: false, image)
         case let .image(image, decodedLongEdge):
+            guard let still = photo.still else {
+                throw ImageRenderer.RenderError.unreadable
+            }
             let nativeLongEdge = Int(max(photo.nativeSize.width, photo.nativeSize.height))
             let fraction = recipe.cropLongEdgeFraction(ofOriginal: photo.nativeSize)
             let needed = min(nativeLongEdge, Int((Double(previewLongEdge) / fraction).rounded(.up)))
@@ -168,7 +208,7 @@ actor LiveEditRenderer {
                 return ImageRenderer.applying(recipe, toDevelopedRAW: false, image)
             }
             // A crop changed how much of the frame is kept: decode again at the size it needs.
-            let decoded = try ImageRenderer.decodeImage(photo.still, outputLongEdge: previewLongEdge, recipe: recipe)
+            let decoded = try ImageRenderer.decodeImage(still, outputLongEdge: previewLongEdge, recipe: recipe)
             let redecoded = CIImage(cgImage: decoded.image)
             photo.source = .image(redecoded, decodedLongEdge: max(decoded.image.width, decoded.image.height))
             open = photo
@@ -197,7 +237,10 @@ actor LiveEditRenderer {
             guard max(image.extent.width, image.extent.height) < expectedLongEdge * 0.75 else {
                 return image
             }
-            let fresh = try ImageRenderer.openRAW(photo.still, outputLongEdge: previewLongEdge, recipe: recipe).filter
+            guard let still = photo.still else {
+                throw ImageRenderer.RenderError.unreadable
+            }
+            let fresh = try ImageRenderer.openRAW(still, outputLongEdge: previewLongEdge, recipe: recipe).filter
             photo.source = .raw(fresh)
             open = photo
             return try ImageRenderer.developed(fresh, recipe: resolved)
@@ -207,6 +250,10 @@ actor LiveEditRenderer {
     private func openPhoto(_ url: URL) throws -> OpenPhoto {
         if let open, open.url == url {
             return open
+        }
+        // A video opens at a frame (`openVideoFrame`), never by reading its bytes as a still.
+        guard UTType(filenameExtension: url.pathExtension)?.conforms(to: .movie) != true else {
+            throw ImageRenderer.RenderError.unreadable
         }
         context.clearCaches()
         let longEdge = ThumbnailStore.previewMaxPixelSize

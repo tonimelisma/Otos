@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreGraphics
 import Foundation
 @testable import OtosKit
@@ -499,5 +500,56 @@ struct CatalogWindowViewModelEditTests {
             #expect(model.editSession.editTarget == nil)
             #expect(model.editSession.editLivePreview == nil)
         }
+    }
+}
+
+/// A video in the edit panel (issue #7, ADR 0065): it opens as an edit target, its live edit
+/// is drawn by the loupe's player, and letting go saves it and renders its edited poster.
+@Suite(.testScope)
+@MainActor
+struct CatalogWindowViewModelVideoEditTests {
+    private static let clip = SourceTree.mediaFixtures.appending(path: "mov-no-embedded-capture-date.mov")
+
+    // Validates: APP-100
+    @Test func aVideoIsEditedThroughItsPlayer() async throws {
+        try await withEditableLibrary(fileCount: 1, fileExtension: "mov", write: {
+            try FileManager.default.copyItem(at: Self.clip, to: $0)
+        }) { library in
+            let id = library.ids[0]
+            let model = library.makeEditModel()
+            model.toggleInspector(.edit)
+            model.selectAll()
+            model.setViewMode(.loupe)
+            try await waitUntil { model.editSession.editTarget?.id == id && model.editSession.canEdit }
+            #expect(model.editSession.editTarget?.isVideo == true)
+            #expect(model.editSession.editPhotoFacts?.isVideo == true)
+            #expect(EditSection.trim.isAvailable(model.editSession.editPhotoFacts ?? .still))
+            #expect(!EditControl.straighten.isAvailable(model.editSession.editPhotoFacts ?? .still))
+            try await waitUntil { model.loupeVideoState?.id == id }
+
+            model.editSession.setEditDragging(true, control: .exposure)
+            model.editSession.setEditValue(1, for: .exposure)
+            #expect(model.loupeVideoState?.player.currentItem?.videoComposition != nil, "the player draws the draft")
+            #expect(model.editSession.submittedEditCommandCount == 0)
+            try await waitUntil { model.editSession.editLivePreview?.recipe == EditRecipe(exposure: 1) }
+
+            model.editSession.setEditDragging(false, control: .exposure)
+            try await waitUntil { model.editSession.hasSettledEdits }
+            #expect(try await library.store.windowReads.editRecipe(for: id)?.recipe == EditRecipe(exposure: 1))
+            #expect(try await library.store.windowReads.mediaTileDetails(for: [id])[id]?.renderedRevision == 1)
+            #expect(model.undoMenuState.undoTitle == "Undo Exposure")
+
+            model.editSession.toggleShowOriginal()
+            #expect(model.loupeVideoState?.player.currentItem?.videoComposition == nil, "Show Original plays the recording")
+            model.editSession.toggleShowOriginal()
+            #expect(model.loupeVideoState?.player.currentItem?.videoComposition != nil)
+        }
+    }
+
+    // Validates: APP-100
+    @Test func trimTimesReadAsMinutesSecondsAndTenths() {
+        #expect(EditPanelView.formattedTime(0) == "0:00.0")
+        #expect(EditPanelView.formattedTime(7.44) == "0:07.4")
+        #expect(EditPanelView.formattedTime(723.0) == "12:03.0")
     }
 }

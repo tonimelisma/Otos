@@ -241,6 +241,11 @@ struct LoupeVideoState: Equatable {
             let composition = VideoEditComposition.make(for: track, recipe: recipe)
             item.videoComposition = composition
             displaySize = composition?.renderSize ?? recordedSize
+            // A paused player keeps the frame it drew; drawing the same time again shows the
+            // new edit on it. A playing one draws its next frame with it anyway.
+            if hasApplied, player.rate == 0 {
+                player.seek(to: player.currentTime(), toleranceBefore: .zero, toleranceAfter: .zero)
+            }
         }
         // A change of the pixels alone leaves the playhead where it is.
         guard !hasApplied || previous.trimStart != recipe.trimStart || previous.trimEnd != recipe.trimEnd else {
@@ -253,6 +258,12 @@ struct LoupeVideoState: Equatable {
             let time = CMTime(seconds: start, preferredTimescale: 600)
             player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero)
         }
+    }
+
+    /// Where the player is, in seconds; nil before its item knows.
+    var currentSeconds: Double? {
+        let time = player.currentTime()
+        return time.isNumeric ? time.seconds : nil
     }
 
     /// The trimmed range the player's item holds now, as the trim UI left it: nil at an end

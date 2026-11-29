@@ -68,6 +68,8 @@ import OSLog
 nonisolated struct EditTarget: Equatable, Sendable {
     let id: MediaAssetID
     let sourceSize: Int64?
+    /// A video, edited through the loupe's player and its frames (ADR 0065).
+    var isVideo = false
     /// How opening the original has gone so far.
     var open: EditTargetOpen
 }
@@ -117,11 +119,13 @@ nonisolated struct EditLivePreview: Equatable {
 nonisolated enum EditRenderRequest: Sendable {
     /// The panel has a new target: open it, report its facts, and count the histogram of
     /// `recipe` — its saved edit — rendered.
-    case open(id: MediaAssetID, sourceSize: Int64?, recipe: EditRecipe, sequence: UInt64)
+    /// `videoTime` is the frame of a video to open, in seconds; nil for a still.
+    case open(id: MediaAssetID, sourceSize: Int64?, videoTime: Double?, recipe: EditRecipe, sequence: UInt64)
     case render(
         id: MediaAssetID,
         recipe: EditRecipe,
         sourceSize: Int64?,
+        videoTime: Double?,
         sequence: UInt64,
         purpose: EditRenderPurpose,
         requestedAt: ContinuousClock.Instant
@@ -162,7 +166,7 @@ nonisolated enum EditLaneCommand: Sendable {
     case save(EditCommand)
     /// The white balance picker was clicked at `point`, a fraction of the photo as shown
     /// (edited with `shown`) from its top-left corner.
-    case pickNeutral(id: MediaAssetID, point: CGPoint, shown: EditRecipe, sourceSize: Int64?)
+    case pickNeutral(id: MediaAssetID, point: CGPoint, shown: EditRecipe, sourceSize: Int64?, videoTime: Double?)
 }
 
 /// What Auto straighten can do for the photo the panel edits.
@@ -469,7 +473,8 @@ final class EditSession {
             id: target.id,
             point: point,
             shown: shownRecipe,
-            sourceSize: target.sourceSize
+            sourceSize: target.sourceSize,
+            videoTime: videoFrameTime
         ))
         OtosLog.ui.noticeOperation("edit.neutralPicker", phase: "picked", fields: [
             "id": target.id.relativePath.rawValue,
@@ -525,7 +530,7 @@ final class EditSession {
             }
             guard !Task.isCancelled, let self, window.currentTargets() == [id] else { return }
             editTargetTask = nil
-            guard let detail, detail.bestKind == .image || detail.bestKind == .raw else {
+            guard let detail, detail.bestKind == .image || detail.bestKind == .raw || detail.bestKind == .video else {
                 clearEditTarget()
                 return
             }
@@ -541,7 +546,9 @@ final class EditSession {
         editOriginalWatchTask?.cancel()
         editOriginalWatchTask = nil
         editRenderRequested &+= 1
-        editTarget = EditTarget(id: id, sourceSize: detail.byteSize, open: .opening(sequence: editRenderRequested))
+        editTarget = EditTarget(
+            id: id, sourceSize: detail.byteSize, isVideo: detail.bestKind == .video, open: .opening(sequence: editRenderRequested)
+        )
         editPhotoFacts = nil
         editAutoLevel = nil
         editAutoCrop = nil
@@ -554,7 +561,7 @@ final class EditSession {
         editLivePreview = nil
         editHistogram = nil
         editRenderContinuation.yield(.open(
-            id: id, sourceSize: detail.byteSize, recipe: saved, sequence: editRenderRequested
+            id: id, sourceSize: detail.byteSize, videoTime: videoFrameTime, recipe: saved, sequence: editRenderRequested
         ))
         if isCropping {
             requestLiveEditRender()
@@ -760,11 +767,13 @@ final class EditSession {
     func requestLiveEditRender() {
         guard let target = editTarget else { return }
         endShowingOriginal()
+        drawVideoEdit()
         editRenderRequested &+= 1
         editRenderContinuation.yield(.render(
             id: target.id,
             recipe: shownRecipe,
             sourceSize: target.sourceSize,
+            videoTime: videoFrameTime,
             sequence: editRenderRequested,
             purpose: isCropping ? .cropBase : .edited,
             requestedAt: .now
@@ -774,15 +783,38 @@ final class EditSession {
     /// Renders the open photo without its edit, for Show Original.
     func requestOriginalRender() {
         guard let target = editTarget else { return }
+        drawVideoEdit()
         editRenderRequested &+= 1
         editRenderContinuation.yield(.render(
             id: target.id,
             recipe: .neutral,
             sourceSize: target.sourceSize,
+            videoTime: videoFrameTime,
             sequence: editRenderRequested,
             purpose: .original,
             requestedAt: .now
         ))
+    }
+
+    /// Where a video target is, in seconds: the loupe's player's time while it shows the
+    /// video, else the start of its trimmed range. Nil for a still.
+    var videoFrameTime: Double? {
+        guard let target = editTarget, target.isVideo else { return nil }
+        if let video = window.loupeVideoState(), video.id == target.id, let seconds = video.currentSeconds {
+            return seconds
+        }
+        return editDraft.trimStart ?? 0
+    }
+
+    /// The loupe's player draws the video target as the panel shows it: the draft, or with
+    /// Show Original its recording within the draft's trim (ADR 0065).
+    func drawVideoEdit() {
+        guard let target = editTarget, target.isVideo, window.loupeVideoState()?.id == target.id else { return }
+        var recipe = shownRecipe
+        if isShowingOriginal {
+            recipe = EditRecipe(trimStart: recipe.trimStart, trimEnd: recipe.trimEnd)
+        }
+        window.updateLoupeVideoState { $0.apply(recipe) }
     }
 
     // MARK: - Lanes
@@ -818,7 +850,8 @@ final class EditSession {
     /// Asks for a reading of the photo as saved, unless the same one was already asked for.
     /// The crop is read for the saved frame; the level once per photo.
     func requestEditAnalysis() {
-        guard let target = editTarget, editPhotoFacts != nil else { return }
+        // A video is not read for a level or a suggested crop (issue #7).
+        guard let target = editTarget, !target.isVideo, editPhotoFacts != nil else { return }
         let request = EditAnalysisRequest(
             id: target.id,
             frame: editSavedRecipe.uncropped,
@@ -856,9 +889,9 @@ final class EditSession {
                 switch request {
                 case .close:
                     await pipeline.renderer.close()
-                case let .open(id, sourceSize, recipe, sequence):
+                case let .open(id, sourceSize, videoTime, recipe, sequence):
                     let opened: OpenedEditPhoto
-                    switch await pipeline.open(id, sourceSize: sourceSize) {
+                    switch await pipeline.open(id, sourceSize: sourceSize, videoTime: videoTime) {
                     case let .success(photo):
                         opened = photo
                     case let .failure(failure):
@@ -866,14 +899,14 @@ final class EditSession {
                         continue
                     }
                     self?.publishOpenedPhoto(id: id, opened)
-                    let rendered = await pipeline.liveImage(id, recipe: recipe, sourceSize: sourceSize)
+                    let rendered = await pipeline.liveImage(id, recipe: recipe, sourceSize: sourceSize, videoTime: videoTime)
                     guard case let .success(live) = rendered else { continue }
                     let histogram = await EditHistogram.count(live.image.cgImage)
                     self?.publishHistogram(id: id, histogram, sequence: sequence)
-                case let .render(id, recipe, sourceSize, sequence, purpose, requestedAt):
+                case let .render(id, recipe, sourceSize, videoTime, sequence, purpose, requestedAt):
                     let startedAt = ContinuousClock.now
                     let live: (image: DisplayImage, opened: OpenedEditPhoto)
-                    switch await pipeline.liveImage(id, recipe: recipe, sourceSize: sourceSize) {
+                    switch await pipeline.liveImage(id, recipe: recipe, sourceSize: sourceSize, videoTime: videoTime) {
                     case let .success(rendered):
                         live = rendered
                     case let .failure(failure):
@@ -916,9 +949,9 @@ final class EditSession {
                 guard !Task.isCancelled else { break }
                 let command: EditCommand
                 switch laneCommand {
-                case let .pickNeutral(id, point, shown, sourceSize):
+                case let .pickNeutral(id, point, shown, sourceSize, videoTime):
                     if let whiteBalance = await pipeline.neutralWhiteBalance(
-                        id, at: point, shown: shown, sourceSize: sourceSize
+                        id, at: point, shown: shown, sourceSize: sourceSize, videoTime: videoTime
                     ) {
                         self?.applyPickedWhiteBalance(id: id, whiteBalance)
                     }
@@ -1131,13 +1164,16 @@ nonisolated struct EditPipeline: Sendable {
     /// Opens the photo — downloading it first when it is cloud-only — and reports its
     /// facts and upright size, or why it cannot be read.
     @concurrent
-    func open(_ id: MediaAssetID, sourceSize: Int64?) async -> Result<OpenedEditPhoto, EditOpenFailure> {
+    func open(_ id: MediaAssetID, sourceSize: Int64?, videoTime: Double?) async -> Result<OpenedEditPhoto, EditOpenFailure> {
         guard await materialization.ensureLocal(.init(
-            id: id, sourceSize: sourceSize, isVideo: false, priority: .interactive
+            id: id, sourceSize: sourceSize, isVideo: videoTime != nil, priority: .interactive
         )).isLocal else {
             return .failure(.notLocal)
         }
         do {
+            if let videoTime {
+                return try await .success(renderer.openVideoFrame(id.fileURL, at: videoTime))
+            }
             return try await .success(renderer.open(id.fileURL))
         } catch {
             OtosLog.rendering.errorOperation("render.liveEdit", phase: "openFailed", fields: [
@@ -1153,16 +1189,23 @@ nonisolated struct EditPipeline: Sendable {
     func liveImage(
         _ id: MediaAssetID,
         recipe: EditRecipe,
-        sourceSize: Int64?
+        sourceSize: Int64?,
+        videoTime: Double?
     ) async -> Result<(image: DisplayImage, opened: OpenedEditPhoto), EditOpenFailure> {
         guard await materialization.ensureLocal(.init(
-            id: id, sourceSize: sourceSize, isVideo: false, priority: .interactive
+            id: id, sourceSize: sourceSize, isVideo: videoTime != nil, priority: .interactive
         )).isLocal else {
             return .failure(.notLocal)
         }
         do {
+            // A video's frame at `videoTime` is what its histogram, crop tool and picker read.
+            let opened = if let videoTime {
+                try await renderer.openVideoFrame(id.fileURL, at: videoTime)
+            } else {
+                try await renderer.open(id.fileURL)
+            }
             let image = try await renderer.render(id.fileURL, recipe: recipe)
-            return try await .success((image, renderer.open(id.fileURL)))
+            return .success((image, opened))
         } catch {
             OtosLog.rendering.errorOperation("render.liveEdit", phase: "failed", fields: [
                 "id": id.relativePath.rawValue, "error": String(describing: error),
@@ -1233,14 +1276,18 @@ nonisolated struct EditPipeline: Sendable {
         _ id: MediaAssetID,
         at point: CGPoint,
         shown: EditRecipe,
-        sourceSize: Int64?
+        sourceSize: Int64?,
+        videoTime: Double?
     ) async -> (temperature: Double, tint: Double)? {
         guard await materialization.ensureLocal(.init(
-            id: id, sourceSize: sourceSize, isVideo: false, priority: .interactive
+            id: id, sourceSize: sourceSize, isVideo: videoTime != nil, priority: .interactive
         )).isLocal else {
             return nil
         }
         do {
+            if let videoTime {
+                _ = try await renderer.openVideoFrame(id.fileURL, at: videoTime)
+            }
             return try await renderer.neutralWhiteBalance(id.fileURL, at: point, shown: shown)
         } catch {
             OtosLog.rendering.errorOperation("render.neutralPick", phase: "failed", fields: [

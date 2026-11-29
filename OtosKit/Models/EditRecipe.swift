@@ -501,7 +501,12 @@ nonisolated struct EditPhotoFacts: Equatable, Sendable {
     /// camera without a level sensor). Level ▸ Camera is available only with one.
     var cameraLevel: Double?
 
+    /// A video: edited through its frames, white balance relative like any still that is
+    /// not a RAW; no straightening, level reading or suggested crop (issue #7).
+    var isVideo = false
+
     static let still = EditPhotoFacts(isRAW: false, asShotTemperature: nil, asShotTint: nil)
+    static let video = EditPhotoFacts(isRAW: false, asShotTemperature: nil, asShotTint: nil, isVideo: true)
 }
 
 /// What opening a photo for editing reports, all from the one decode its edits render
@@ -574,6 +579,8 @@ nonisolated struct RenderedEditProducts: Equatable, Sendable {
 
 /// The panel's sections, in Lightroom desktop's order (ADR 0036).
 nonisolated enum EditSection: String, CaseIterable, Identifiable, Sendable {
+    /// A video's trimmed range, first as Photos puts a video's trim above its adjustments.
+    case trim
     /// The crop tool, above the sections as in Lightroom desktop: crop, straighten,
     /// quarter turns and flips.
     case crop
@@ -589,6 +596,7 @@ nonisolated enum EditSection: String, CaseIterable, Identifiable, Sendable {
 
     var title: String {
         switch self {
+        case .trim: "Trim"
         case .crop: "Crop"
         case .light: "Light"
         case .color: "Color"
@@ -601,6 +609,7 @@ nonisolated enum EditSection: String, CaseIterable, Identifiable, Sendable {
     /// The SF Symbol beside the heading, as Photos marks each of its Adjust sections.
     var symbol: String {
         switch self {
+        case .trim: "timeline.selection"
         case .crop: "crop"
         case .light: "sun.max"
         case .color: "paintpalette"
@@ -619,10 +628,12 @@ nonisolated enum EditSection: String, CaseIterable, Identifiable, Sendable {
         "Reset \(title)"
     }
 
-    /// Whether this photo has anything to adjust here: Optics only for a RAW with a lens
-    /// profile, Detail for any still whose decoder offers a Detail control.
+    /// Whether this photo has anything to adjust here: Trim only for a video, Optics only
+    /// for a RAW with a lens profile, Detail for any still whose decoder offers a Detail
+    /// control.
     func isAvailable(_ facts: EditPhotoFacts) -> Bool {
         switch self {
+        case .trim: facts.isVideo
         case .optics: facts.lensCorrectionDefault != nil
         default: controls.isEmpty || controls.contains { $0.isAvailable(facts) }
         }
@@ -632,6 +643,9 @@ nonisolated enum EditSection: String, CaseIterable, Identifiable, Sendable {
     func reset(_ recipe: EditRecipe) -> EditRecipe {
         var reset = recipe
         switch self {
+        case .trim:
+            reset.trimStart = nil
+            reset.trimEnd = nil
         case .crop:
             reset.quarterTurns = 0
             reset.flipHorizontal = false
@@ -706,14 +720,14 @@ nonisolated enum EditControl: String, CaseIterable, Identifiable, Sendable {
         case .contrast: "Contrast"
         case .highlights: "Highlights"
         case .shadows: "Shadows"
-        case .temperature: "Temperature"
+        case .temperature: "Warmth"
         case .tint: "Tint"
         case .vibrance: "Vibrance"
         case .saturation: "Saturation"
         case .vignette: "Vignette"
         case .vignetteMidpoint: "Midpoint"
         case .vignetteFeather: "Feather"
-        case .sharpening: "Sharpening"
+        case .sharpening: "Sharpness"
         case .noiseReduction: "Noise Reduction"
         case .colorNoiseReduction: "Color Noise"
         case .detail: "Detail"
@@ -739,6 +753,9 @@ nonisolated enum EditControl: String, CaseIterable, Identifiable, Sendable {
             !facts.isRAW || facts.rawDetail[self] != nil
         case .colorNoiseReduction, .detail, .moireReduction:
             facts.isRAW && facts.rawDetail[self] != nil
+        case .straighten:
+            // A video is turned, flipped and cropped, never straightened (issue #7).
+            !facts.isVideo
         default:
             true
         }
