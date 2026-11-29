@@ -52,6 +52,8 @@ struct EditPanelView: View {
     /// shows it (Photo ▸ Trim Video…, ⌘T).
     var canTrim = false
     var trim: @MainActor () -> Void = {}
+    /// A video's Log line: how its recording is read (ADR 0066). Nil is Automatic.
+    var setLogEncoding: @MainActor (LogEncodingChoice?) -> Void = { _ in }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -70,6 +72,9 @@ struct EditPanelView: View {
                         }
                         EditHistogramView(histogram: histogram, isOriginalUnreadable: isOriginalUnreadable)
                         originalRow
+                        if facts?.isVideo == true {
+                            logRow
+                        }
                     }
                     // A section the photo has nothing to adjust in is left out (ADR 0036): Optics
                     // without a lens profile, the RAW8-only Detail controls on other photos.
@@ -110,6 +115,45 @@ struct EditPanelView: View {
                 .controlSize(.small)
                 .disabled(unavailableHelp != nil || !original.canRevert)
                 .help(unavailableHelp ?? "Remove every edit from this photo")
+        }
+    }
+
+    /// A video's Log line (DES-054): `Log`, then a pop-up of how the recording is read —
+    /// Automatic (what the file records), each encoding by maker, or None — titled with the
+    /// encoding in use. It sits with the edit as a whole because the conversion is below
+    /// every adjustment, not one of them.
+    private var logRow: some View {
+        HStack(spacing: 7) {
+            Text("Log")
+                .font(.body)
+            Spacer(minLength: 0)
+            Picker(
+                "Log",
+                selection: Binding(
+                    get: { LogEncodingMenuSelection(recipe.logEncoding) },
+                    set: { setLogEncoding($0.choice) }
+                )
+            ) {
+                Section("Automatic") {
+                    Text(LogEncodingPresentation.automaticName(recorded: facts?.recordedLogEncoding))
+                        .tag(LogEncodingMenuSelection.automatic)
+                }
+                ForEach(LogEncodingPresentation.makers) { maker in
+                    Section(maker.name) {
+                        ForEach(maker.encodings, id: \.self) { encoding in
+                            Text(LogEncodingPresentation.name(encoding)).tag(LogEncodingMenuSelection.encoding(encoding))
+                        }
+                    }
+                }
+                Divider()
+                Text("None").tag(LogEncodingMenuSelection.asRecorded)
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .controlSize(.small)
+            .fixedSize(horizontal: false, vertical: true)
+            .disabled(unavailableHelp != nil)
+            .help(unavailableHelp ?? "How the camera recorded the video: a log recording is converted to HDR")
         }
     }
 

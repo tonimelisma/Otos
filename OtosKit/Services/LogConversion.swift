@@ -41,6 +41,23 @@ nonisolated struct LogConversion: Equatable, Sendable {
         self.gamut = gamut
     }
 
+    /// The conversion a video's frames go through: the person's choice when there is one
+    /// (`EditRecipe.logEncoding`), else what its file records; nil for a clip shown as
+    /// recorded.
+    init?(recorded: LogEncoding?, choice: LogEncodingChoice?) {
+        switch choice {
+        case .asRecorded?:
+            return nil
+        case let .encoding(chosen)?:
+            self.init(chosen)
+        case nil:
+            guard let recorded else {
+                return nil
+            }
+            self.init(recorded)
+        }
+    }
+
     /// The frame as HLG. `frame` is the decoded frame as Core Image makes it from the pixel
     /// buffer — tagged with whatever colour space the file's tags imply (sRGB when, as for
     /// every log clip, they name no transfer function), or, made with a `nil` colour space,
