@@ -395,7 +395,9 @@ struct DolbyVisionExportTests {
 }
 
 /// AVFoundation's view of an exported file: whether its format carries Dolby Vision, how
-/// many frames decode, and each frame's RPU in presentation order.
+/// many frames decode, and each frame's RPU in presentation order. The decode runs on a queue
+/// of its own: the reader blocks its thread inside every `next()`, and on the cooperative pool
+/// parallel decodes held all of a three-core runner's threads (docs/lessons.md).
 nonisolated enum DecodedDolbyVision {
     static func read(_ url: URL) async throws -> (hasConfiguration: Bool, frames: Int, rpus: [Data]) {
         let asset = AVURLAsset(url: url)
@@ -403,6 +405,13 @@ nonisolated enum DecodedDolbyVision {
         let format = try #require(try await track.load(.formatDescriptions).first)
         let extensions = CMFormatDescriptionGetExtensions(format) as? [String: Any] ?? [:]
         let atoms = extensions[kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms as String] as? [String: Any] ?? [:]
+        let decoded = try await withTaskExecutorPreference(DispatchQueue(label: "net.melisma.OtosTests.decode", qos: .utility)) {
+            try await decode(asset: asset, track: track)
+        }
+        return (atoms["dvvC"] != nil, decoded.frames, decoded.rpus)
+    }
+
+    private static func decode(asset: AVURLAsset, track: AVAssetTrack) async throws -> (frames: Int, rpus: [Data]) {
         let reader = try AVAssetReader(asset: asset)
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
@@ -422,6 +431,6 @@ nonisolated enum DecodedDolbyVision {
                 rpus.append((sample.presentationTimeStamp.seconds, rpu))
             }
         }
-        return (atoms["dvvC"] != nil, frames, rpus.sorted { $0.time < $1.time }.map(\.rpu))
+        return (frames, rpus.sorted { $0.time < $1.time }.map(\.rpu))
     }
 }
