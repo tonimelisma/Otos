@@ -185,6 +185,25 @@ struct ExportTests {
         #expect(CatalogWindowViewModel.exportReport(requested: 1, exported: one, failed: 0, stop: nil, folder: folder) == nil)
     }
 
+    // Validates: MED-005
+    /// While an item takes long work, the bar names it under its title with its seconds,
+    /// and fills through the item by them; between items it counts whole items.
+    @Test func theBarFillsThroughAVideosDolbyVisionBySeconds() {
+        let counting = ExportProgress(completed: 1, total: 3, generation: 1)
+        #expect(counting.detail == nil)
+        #expect(counting.value == 1)
+        let working = ExportProgress(
+            completed: 1, total: 3, generation: 1, item: ExportItemProgress(processedSeconds: 12, durationSeconds: 48)
+        )
+        #expect(working.title == "Exporting 3 photos")
+        #expect(working.detail == "Adding Dolby Vision: 0:12 of 0:48")
+        #expect(working.value == 1.25)
+        let done = ExportProgress(
+            completed: 2, total: 3, generation: 1, item: ExportItemProgress(processedSeconds: 50, durationSeconds: 48)
+        )
+        #expect(done.value == 3)
+    }
+
     // Validates: APP-052
     @Test func settingsAreRememberedAndKeptInRange() {
         let domain = PreferencesDomain.suite(UUID().uuidString)

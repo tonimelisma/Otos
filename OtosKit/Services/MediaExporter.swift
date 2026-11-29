@@ -13,15 +13,19 @@ import Foundation
 ///    leaves nothing half-written or hidden in the person's folder:
 ///    - a photo as JPEG or HEIC: rendered with its edit, scaled down to the long edge when
 ///      one is set, through `MediaFileWriter` (the same writer a hand-off uses);
-///    - a photo as Original, or an untrimmed video: the original's bytes;
-///    - a trimmed video, or one whose location is removed: its range, without re-encoding.
-///    Each write first checks the floor on the destination's volume.
+///    - a photo as Original, or a video as Original: the original's bytes;
+///    - a trimmed video, or one whose location is removed: its range, without re-encoding;
+///    - any other video: an HLG HEVC original with Dolby Vision 8.4 added
+///      (`DolbyVisionExport`), and every other video as the original's bytes.
+///    Each write first checks the floor on the destination's volume, and re-checks that
+///    the original is still local right before reading it.
 /// 3. It is published under the original's name with the new extension. A name already
 ///    taken gets `_001`, `_002`… (`ImportNaming.suffixToken`, as import names them), and
 ///    `ExclusivePublication` makes the move, so an existing file is never overwritten.
 ///
 /// Stateless: every function takes its inputs as values, and the blocking work runs in
-/// `@concurrent` functions off any actor.
+/// `@concurrent` functions off any actor. Cancelling the calling task stops the item where
+/// it is; its scratch folder goes with it, so nothing partial reaches the folder.
 nonisolated enum ExportOutcome: Equatable, Sendable {
     case exported(URL)
     case failed
@@ -32,6 +36,15 @@ nonisolated enum ExportOutcome: Equatable, Sendable {
     /// A write was refused because its volume is out of space; the job stops, because
     /// every later write would be refused too.
     case outOfSpace
+    /// The task was cancelled while the item was written; nothing was published.
+    case cancelled
+}
+
+/// How far an item that takes long work has come, for the status bar: the seconds of a
+/// video Dolby Vision metadata has been generated for.
+nonisolated struct ExportItemProgress: Equatable, Sendable {
+    let processedSeconds: Double
+    let durationSeconds: Double
 }
 
 nonisolated enum MediaExporter {
@@ -58,7 +71,8 @@ nonisolated enum MediaExporter {
         settings: ExportSettings,
         to folder: URL,
         materialization: any MaterializationRequesting,
-        volumeCapacity: VolumeCapacityReader
+        volumeCapacity: VolumeCapacityReader,
+        progress: @escaping @Sendable (ExportItemProgress) -> Void = { _ in }
     ) async -> ExportOutcome {
         let start = ContinuousClock.now
         let original = item.id.fileURL
@@ -79,8 +93,9 @@ nonisolated enum MediaExporter {
             )
             defer { removeScratch(scratch) }
             let (staged, fileExtension) = try await write(
-                item, settings: settings, into: scratch, folder: folder, volumeCapacity: volumeCapacity
+                item, settings: settings, into: scratch, folder: folder, volumeCapacity: volumeCapacity, progress: progress
             )
+            try Task.checkCancellation()
             let published = try publish(
                 staged, stem: original.deletingPathExtension().lastPathComponent, fileExtension: fileExtension, in: folder
             )
@@ -91,6 +106,12 @@ nonisolated enum MediaExporter {
                 "elapsedMs": "\(DiagnosticsTiming.milliseconds(since: start))",
             ])
             return .exported(published)
+        } catch is CancellationError {
+            OtosLog.mediaIO.noticeOperation("export.item", phase: "cancelled", fields: [
+                "id": item.id.relativePath.rawValue,
+                "elapsedMs": "\(DiagnosticsTiming.milliseconds(since: start))",
+            ])
+            return .cancelled
         } catch ExportError.belowFloor {
             OtosLog.mediaIO.noticeOperation("export.item", phase: "belowFloor", fields: [
                 "id": item.id.relativePath.rawValue,
@@ -121,9 +142,13 @@ nonisolated enum MediaExporter {
         settings: ExportSettings,
         into scratch: URL,
         folder: URL,
-        volumeCapacity: VolumeCapacityReader
+        volumeCapacity: VolumeCapacityReader,
+        progress: @escaping @Sendable (ExportItemProgress) -> Void
     ) async throws -> (URL, String) {
         let original = item.id.fileURL
+        guard FileMaterialization.status(of: original) != .dataless else {
+            throw ExportError.originalUnavailable
+        }
         if item.isVideo {
             let trimmed = item.recipe.trimStart != nil || item.recipe.trimEnd != nil
             if settings.shapesRenderedFile, trimmed || settings.removesLocation {
@@ -134,6 +159,18 @@ nonisolated enum MediaExporter {
                     original, recipe: item.recipe, removingLocation: settings.removesLocation, to: staged
                 )
                 return (staged, "mov")
+            }
+            if settings.shapesRenderedFile {
+                let staged = scratch.appending(path: "export.\(original.pathExtension)")
+                let outcome = try await DolbyVisionExport.write(
+                    original,
+                    to: staged,
+                    requireRoom: { try requireRoom($0, onVolumeOf: folder, volumeCapacity) },
+                    progress: progress
+                )
+                if case .written = outcome {
+                    return (staged, original.pathExtension)
+                }
             }
         } else if let rendered = settings.format.renderedType {
             let image = try await ImageRenderer.background.render(

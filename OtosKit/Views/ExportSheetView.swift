@@ -29,7 +29,7 @@ struct ExportSheetView: View {
 
     private var footnote: String {
         settings.shapesRenderedFile
-            ? "Photos are exported with their edits. Videos are exported as movies, trimmed as edited."
+            ? "Photos are exported with their edits. Videos are exported as movies, trimmed as edited, and HLG videos with Dolby Vision."
             : "Each file is exported as it is on disk, without its edit."
     }
 
