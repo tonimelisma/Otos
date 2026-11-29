@@ -125,10 +125,14 @@ nonisolated enum MediaExporter {
     ) async throws -> (URL, String) {
         let original = item.id.fileURL
         if item.isVideo {
-            let trimmed = item.recipe.trimStart != nil || item.recipe.trimEnd != nil
-            if settings.shapesRenderedFile, trimmed || settings.removesLocation {
-                // A range copied without re-encoding is never larger than the original.
-                try requireRoom(item.sourceSize ?? fileSize(original), onVolumeOf: folder, volumeCapacity)
+            if settings.shapesRenderedFile, !item.recipe.isNeutral || settings.removesLocation {
+                // A range copied without re-encoding is never larger than the original; a
+                // re-encode is as large as AVFoundation estimates.
+                let originalBytes = try item.sourceSize ?? fileSize(original)
+                try await requireRoom(
+                    MediaFileWriter.estimatedVideoBytes(original, recipe: item.recipe, originalBytes: originalBytes),
+                    onVolumeOf: folder, volumeCapacity
+                )
                 let staged = scratch.appending(path: "export.mov")
                 try await MediaFileWriter.writeVideo(
                     original, recipe: item.recipe, removingLocation: settings.removesLocation, to: staged
