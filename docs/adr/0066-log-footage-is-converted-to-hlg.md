@@ -108,6 +108,9 @@ The details the makers' documents settle:
   composition that applies a recipe.
 - A clip that is not log, or one whose encoding is unknown and the user has not picked, is shown
   as recorded.
+- The person's choice is the recipe's `logEncoding` (`LogEncodingChoice`: an encoding, or as
+  recorded), nil for Automatic; it decides the conversion over what the file records, is not
+  an edit of the pixels, and is set from the Edit pane's Log line (APP-104).
 - Adding a maker is a curve in the kernel, a `LogCurve` in MediaMetadata, primaries if it brings
   a gamut, and its detection in MediaMetadata once a file shows where the camera records it.
 

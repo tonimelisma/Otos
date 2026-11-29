@@ -764,7 +764,8 @@ struct InspectorColumn: View {
                 sectionsOff: viewModel.editSession.sectionsTurnedOff,
                 toggleSection: viewModel.editSession.toggleEditSection,
                 canTrim: viewModel.editSession.canTrimVideo,
-                trim: viewModel.editSession.trimVideo
+                trim: viewModel.editSession.trimVideo,
+                setLogEncoding: viewModel.editSession.setLogEncoding
             )
         }
     }

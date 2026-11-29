@@ -56,9 +56,10 @@ actor LiveEditRenderer {
         /// A decoded still and the long edge it was decoded at.
         case image(CIImage, decodedLongEdge: Int)
         /// A video's frame at `seconds`, upright and as recorded — a log clip's converted, as
-        /// the player draws it (ADR 0066) — decoded once at the preview's size: the
-        /// histogram, the white balance picker and the crop tool read it as they read a still.
-        case frame(CIImage, seconds: Double)
+        /// the player draws it, by the log choice it was decoded with (ADR 0066) — decoded once
+        /// at the preview's size: the histogram, the white balance picker and the crop tool
+        /// read it as they read a still.
+        case frame(CIImage, seconds: Double, logChoice: LogEncodingChoice?)
     }
 
     private struct OpenPhoto {
@@ -93,8 +94,10 @@ actor LiveEditRenderer {
     /// Opens the video at `url` at its frame `seconds` in, if that is not the frame open, and
     /// reports its facts and upright size. The frame is decoded at the preview's size, in
     /// SDR as Otos shows stills; the video itself plays through its composition.
-    func openVideoFrame(_ url: URL, at seconds: Double) async throws -> OpenedEditPhoto {
-        if let open, open.url == url, case let .frame(_, openSeconds) = open.source, openSeconds == seconds {
+    func openVideoFrame(_ url: URL, at seconds: Double, logChoice: LogEncodingChoice? = nil) async throws -> OpenedEditPhoto {
+        if let open, open.url == url, case let .frame(_, openSeconds, openChoice) = open.source,
+           openSeconds == seconds, openChoice == logChoice
+        {
             return OpenedEditPhoto(facts: open.facts, pixelSize: open.nativeSize)
         }
         context.clearCaches()
@@ -104,7 +107,7 @@ actor LiveEditRenderer {
         generator.appliesPreferredTrackTransform = true
         // The edit acts on a log clip's converted picture: its neutral composition is the
         // conversion alone, and nil for any other clip.
-        generator.videoComposition = VideoEditComposition.make(for: track, recipe: .neutral)
+        generator.videoComposition = VideoEditComposition.make(for: track, recipe: EditRecipe(logEncoding: logChoice))
         let longEdge = ThumbnailStore.previewMaxPixelSize
         generator.maximumSize = CGSize(width: longEdge, height: longEdge)
         generator.requestedTimeToleranceBefore = .zero
@@ -113,9 +116,9 @@ actor LiveEditRenderer {
         let photo = OpenPhoto(
             url: url,
             still: nil,
-            source: .frame(CIImage(cgImage: frame), seconds: seconds),
+            source: .frame(CIImage(cgImage: frame), seconds: seconds, logChoice: logChoice),
             nativeSize: track.uprightSize,
-            facts: .video
+            facts: .video(recordedLogEncoding: track.logEncoding)
         )
         open = photo
         return OpenedEditPhoto(facts: photo.facts, pixelSize: photo.nativeSize)
@@ -165,7 +168,7 @@ actor LiveEditRenderer {
                 y: developed.extent.minY + location.y
             )
             return (Double(filter.neutralTemperature), Double(filter.neutralTint))
-        case let .image(image, _), let .frame(image, _):
+        case let .image(image, _), let .frame(image, _, _):
             let sample = try sampledColor(image, at: location)
             return try relativeWhiteBalanceNeutralizing(sample)
         }
@@ -198,7 +201,7 @@ actor LiveEditRenderer {
         var photo = try openPhoto(url)
         let previewLongEdge = ThumbnailStore.previewMaxPixelSize
         switch photo.source {
-        case let .frame(image, _):
+        case let .frame(image, _, _):
             return ImageRenderer.applying(recipe, toDevelopedRAW: false, image)
         case let .image(image, decodedLongEdge):
             guard let still = photo.still else {

@@ -4309,19 +4309,37 @@ extension CatalogStore {
     /// Hands a photo whose saved edit the edit panel could not render to enrichment, which
     /// renders thumbnails and previews with the current recipe (ADR 0036). A photo whose
     /// products already carry its edit is left alone.
+    ///
+    /// Clearing the rendering stamp is an image change of the row (`StoredThumbnailSQL`), as
+    /// `requestEnrichmentDownload`'s is: it names the row to what reads a thumbnail's
+    /// identity, a face's tile and Duplicates when they hold it.
     func handUnrenderedEditToEnrichment(_ id: MediaAssetID) async throws {
         guard let rootID = roots.rowIDSnapshot()[id.libraryRootPath] else {
             return
         }
-        let released = try await database().write { db in
-            try Self.releaseUnrenderedEdits(db: db, rootID: rootID, relativePath: id.relativePath)
+        let relativePath = id.relativePath
+        let (released, facts) = try await database().write { db -> (Bool, CatalogChangedFacts) in
+            let heldBefore = try DuplicatesHoldSQL.holds(libraryRootID: rootID, relativePath: relativePath.rawValue, db: db)
+            guard try Self.releaseUnrenderedEdits(db: db, rootID: rootID, relativePath: relativePath) else {
+                return (false, [])
+            }
+            var facts: CatalogChangedFacts = [.detail, .images]
+            if try DuplicatesHoldSQL.changesDuplicates(
+                .images, heldBefore: heldBefore, libraryRootID: rootID, relativePath: relativePath.rawValue, db: db
+            ) {
+                facts.insert(.duplicateFacts)
+            }
+            if try Self.holdsFace(libraryRootID: rootID, relativePath: relativePath, db: db) {
+                facts.insert(.faceTiles)
+            }
+            return (true, facts)
         }
         OtosLog.catalog.noticeOperation("catalog.editProducts", phase: "handedToEnrichment", fields: [
-            "relativePath": id.relativePath.rawValue,
+            "relativePath": relativePath.rawValue,
             "released": "\(released)",
         ])
         if released {
-            notifyCatalogChanged(.changed(.detail))
+            notifyCatalogChanged(.changed(facts, rows: .rows([id])))
         }
     }
 
@@ -4348,11 +4366,12 @@ extension CatalogStore {
     /// The recipe as `edit_recipe_json` stores it: sorted-key JSON, so one recipe always
     /// encodes to the same text.
     /// Whether a video's products — its thumbnail and preview — stay current across an
-    /// edit: they show the recorded frame, so they do while neither edit changes a pixel
-    /// (a trim, or none); otherwise enrichment would download the video again for nothing.
-    /// A still's products always carry its edit.
+    /// edit: they show the recorded frame, or a log clip's converted first frame, so they do
+    /// while neither edit changes a pixel (a trim, or none) and the log choice stays
+    /// (ADR 0066); otherwise enrichment would download the video again for nothing. A
+    /// still's products always carry its edit.
     nonisolated static func videoProductsStayCurrent(isVideo: Bool, previous: EditRecipe, next: EditRecipe) -> Bool {
-        isVideo && !previous.editsPixels && !next.editsPixels
+        isVideo && !previous.editsPixels && !next.editsPixels && previous.logEncoding == next.logEncoding
     }
 
     /// Saves `json` (nil: no edit) as a photo's edit under the given revision, marking its
