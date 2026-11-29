@@ -209,4 +209,42 @@ struct ImmichMirrorHoldTests {
         #expect(server.requestedDetails == ["a"])
         await fixture.store.shutdown()
     }
+
+    // Validates: APP-081
+    /// A library file that lands after the asset its path names was listed — the server read
+    /// the file before this Mac's synced folder had it — is paired in the write that records
+    /// it, with the prefix known: All Media shows the two library files alone as soon as the
+    /// file is in the catalog, with no pass and no mirror walk.
+    @Test func aFileThatLandsAfterItsAssetIsPairedInTheWriteThatRecordsIt() async throws {
+        let fixture = try await fixture()
+        let library = fixture.file.id.libraryRootPath
+        try await fixture.store.recordMirror(account: fixture.account, library: library, serverPrefix: Self.serverPrefix)
+        let first = try Self.listing("a", named: "IMG_1.JPG", of: fixture.file, at: Self.serverPrefix + "2024/IMG_1.JPG")
+        let second = try Self.listing("b", named: "IMG_2.JPG", of: fixture.file, at: Self.serverPrefix + "2024/IMG_2.JPG")
+        let server = Server([first.events + second.events + [Self.complete]], details: [:])
+        let sync = ImmichCatalogSync(rootPath: fixture.account, source: server, store: fixture.store, volumeCapacity: ampleVolumeCapacity)
+        #expect(await sync.pass() == .synced(listed: 2, deleted: 0, full: false))
+        #expect(try await allMedia(fixture.store) == 2)
+        let walked = Self.mirrorReads(fixture.store)
+
+        let landed = fixture.folder.appending(path: "2024/IMG_2.JPG")
+        try writeCatalogStoreFile(landed, contents: "same")
+        let modified = try #require(fixture.file.contentModifiedAt)
+        try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: landed.path(percentEncoded: false))
+        fixture.emit(FilesystemEvent(
+            path: landed.path(percentEncoded: false),
+            flags: UInt32(kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemIsFile)
+        ))
+        _ = try await waitForCatalogStoreState(fixture.store) { snapshot in
+            !snapshot.isScanning && snapshot.testAssets.map(\.relativePath.rawValue).contains("2024/IMG_2.JPG")
+        }
+
+        let paths = await CatalogWindowPolicy.availablePaths(from: fixture.store.currentLibraries())
+        let shown = try await fixture.store.windowReads.orderedAssetIDs(
+            for: CatalogQueryDescriptor(scope: .allMedia), availableLibraryPaths: paths
+        ).ids.map(\.libraryRootPath)
+        #expect(shown == [library, library])
+        #expect(Self.mirrorReads(fixture.store) == walked)
+        await fixture.store.shutdown()
+    }
 }
