@@ -356,8 +356,8 @@ struct ReferenceShapedCatalog {
     /// pairs are under `Reference.serverPrefixes[0]`, the rest under the second, and each paired
     /// asset's checksum is that of its prefix and its file's relative path, so the account's
     /// walk finds every pair standing. A paired asset is listed with its file's size and
-    /// modification time, and its own products were read at those, so it stays current and the
-    /// pair's versions agree: the catalog's triggers give both rows one copy key, as the
+    /// modification time, and its own products were read at those, so it stays current, and the
+    /// pair is one photo: the catalog's triggers give both rows one copy key, as the
     /// account's walk would. Written before the backlog and the derived rows, which then hold
     /// for the facts written here.
     private static func writeMirrorPairs(_ db: Database, scale: Double, shape: inout Shape) throws {

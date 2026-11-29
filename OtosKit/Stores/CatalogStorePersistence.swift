@@ -661,6 +661,11 @@ extension CatalogStore {
                 try db.execute(sql: statement)
             }
         }
+        register(CatalogSchema.mirrorPairOnePhotoMigrationIdentifier) { db in
+            for statement in CatalogSchema.mirrorPairOnePhotoStatements {
+                try db.execute(sql: statement)
+            }
+        }
         return migrator
     }
 

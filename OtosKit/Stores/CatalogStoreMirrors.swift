@@ -12,10 +12,10 @@ import GRDB
 /// checksum of one of the prefixes plus the file's relative path, in either Unicode normal
 /// form (`ImmichPathChecksum.everyForm`). That is the pair (`immich_mirror_pair`), a fact
 /// read from the listing alone: no byte of either file is read and nothing is downloaded.
-/// The catalog's triggers make the pair's two rows one photo while its versions agree
-/// (`media_asset.copy_key`, schema v79 and v80). A pair is made in the write that brings its
-/// second row — the listing of the asset, or the scan of the file — when the library's prefix
-/// is known (`pairListedAsset`, `pairArrivedFile`); the walk (`owedPairs`, `writePairs`)
+/// The catalog's triggers make the pair's two rows one photo unless both have read digests
+/// that differ (`media_asset.copy_key`, schema v79, v80 and v85). A pair is made in the write
+/// that brings its second row — the listing of the asset, or the scan of the file — when the
+/// library's prefix is known (`pairListedAsset`, `pairArrivedFile`); the walk (`owedPairs`, `writePairs`)
 /// reconciles the rest: unpairing, renames, and what a newly learned prefix explains.
 nonisolated enum MirrorGateway {
     /// A library file no prefix pairs that may be one of the account's assets: an external

@@ -307,21 +307,56 @@ struct ImmichMirrorTests {
     }
 
     // Validates: APP-081
-    /// An asset at the file's path but listed with another modification time is another
-    /// version: the file was changed and the server has not read it again. The pair stands,
-    /// by path, but the two are two photos until their versions agree.
-    @Test func aPairWhoseVersionsDifferIsTwoPhotos() async throws {
-        let fixture = try await fixture(digested: true)
-        let modified = try #require(fixture.file.contentModifiedAt).addingTimeInterval(60)
+    /// An asset at the file's path listed with another modification time is still the file's
+    /// mirror: two copies of one cloud file carry the times their own clients wrote, which
+    /// disagree for a file both copied unchanged (seen 3 times among a reference library's
+    /// 11,643 pairs, each the same SHA-1 once read). So the pair is one photo, shown from the
+    /// library, whose image is Otos's own, never a second, blank tile from the account.
+    @Test func aPairListedWithAnotherModificationTimeIsOnePhoto() async throws {
+        let fixture = try await fixture(digested: true, secondCopy: true)
+        let modified = try #require(fixture.file.contentModifiedAt).addingTimeInterval(-14100)
         let listing = try Self.listing("a", of: fixture.file, at: Self.serverPrefix + "2024/IMG_1.JPG", modified: modified)
-        let server = MirrorServer([listing.events + [Self.complete]], details: ["a": listing.detail])
+        // The library's other file, listed at its own time, teaches the mirror's prefix, as the
+        // rest of a library does: the probe asks about an asset of a file's size and time.
+        let other = try #require(await fixture.store.windowReads.planningMedia(for: fixture.library)?.first {
+            $0.id.relativePath.rawValue == "2024/IMG_1 copy.JPG"
+        })
+        let read = try Self.listing("b", of: other, at: Self.serverPrefix + "2024/IMG_1 copy.JPG")
+        let server = MirrorServer(
+            [read.events + listing.events + [Self.complete]], details: ["a": listing.detail, "b": read.detail]
+        )
         let sync = ImmichCatalogSync(
             rootPath: fixture.account, source: server, store: fixture.store, volumeCapacity: ampleVolumeCapacity
         )
 
-        #expect(await sync.pass() == .synced(listed: 1, deleted: 0, full: false))
+        #expect(await sync.pass() == .synced(listed: 2, deleted: 0, full: false))
         #expect(try await asset(fixture.asset, fixture.store)?.contentHash == nil)
-        #expect(try await ids(.allMedia, fixture.store).count == 2)
+        #expect(try await ids(.allMedia, fixture.store) == [fixture.file.id, other.id], "each asset is its file's photo")
+        await fixture.store.shutdown()
+    }
+
+    // Validates: APP-081
+    /// A pair whose two rows have read digests that differ holds two different files at one
+    /// path — the file edited on one side and not yet copied to the other — and is two photos
+    /// until a read makes them agree.
+    @Test func aPairWhoseBytesDifferIsTwoPhotos() async throws {
+        let fixture = try await fixture(digested: true)
+        let listing = try Self.listing("a", of: fixture.file, at: Self.serverPrefix + "2024/IMG_1.JPG")
+        let server = MirrorServer([listing.events + [Self.complete]], details: ["a": listing.detail])
+        let sync = ImmichCatalogSync(
+            rootPath: fixture.account, source: server, store: fixture.store, volumeCapacity: ampleVolumeCapacity
+        )
+        #expect(await sync.pass() == .synced(listed: 1, deleted: 0, full: false))
+        #expect(try await ids(.allMedia, fixture.store) == [fixture.file.id])
+
+        let mirror = try #require(await asset(fixture.asset, fixture.store))
+        _ = try await fixture.store.applyContentHash(ContentHashResult(
+            id: fixture.asset,
+            contentHash: #require(ContentDigest(bytes: Array(Insecure.SHA1.hash(data: Data("edited".utf8))))),
+            sourceSize: mirror.byteSize,
+            sourceMTimeSeconds: mirror.contentModifiedAt.map { Int($0.timeIntervalSince1970.rounded(.down)) }
+        ))
+        #expect(try await ids(.allMedia, fixture.store) == [fixture.file.id, fixture.asset])
         await fixture.store.shutdown()
     }
 
@@ -370,9 +405,8 @@ struct ImmichMirrorTests {
 
     // Validates: APP-081
     /// An asset the server has not read, listed with another modification time than the file's,
-    /// is another version: with no size to compare, the time alone tells them apart, so a Like
-    /// on the file is not the asset's.
-    @Test func anAssetTheServerHasNotReadOfAnotherVersionIsTwoPhotos() async throws {
+    /// is still the file's mirror and one photo with it, so a Like on the file is the asset's.
+    @Test func anAssetTheServerHasNotReadListedWithAnotherTimeIsOnePhoto() async throws {
         let fixture = try await fixture(digested: true, secondCopy: true)
         let modified = try #require(fixture.file.contentModifiedAt).addingTimeInterval(60)
         let listing = try Self.listing("a", of: fixture.file, at: Self.serverPrefix + "2024/IMG_1.JPG", modified: modified)
@@ -396,7 +430,7 @@ struct ImmichMirrorTests {
 
         #expect(await sync.pass() == .synced(listed: 2, deleted: 0, full: false))
         _ = try await fixture.store.setMediaChoice(.liked, for: [fixture.file.id])
-        #expect(try await asset(fixture.asset, fixture.store)?.mediaChoice != .liked)
+        #expect(try await asset(fixture.asset, fixture.store)?.mediaChoice == .liked, "one photo, so one choice")
         await fixture.store.shutdown()
     }
 

@@ -17,15 +17,12 @@ import Testing
 @Suite(.testScope, .serialized)
 struct CatalogMigrationCostTests {
     /// The newest migration, and the statements that put a catalog it migrated back to the
-    /// schema before it: its index dropped, what the source hides put back to its trash alone,
-    /// its column dropped, and its record removed.
-    static let newest = CatalogSchema.sourceUnreadHiddenMigrationIdentifier
+    /// schema before it: v83's copy triggers made again, which rekeys every pair by v83's rule,
+    /// and its record removed.
+    static let newest = CatalogSchema.mirrorPairOnePhotoMigrationIdentifier
 
     static func schemaBeforeNewest() throws -> [String] {
-        [
-            "DROP INDEX \(AssetRowSQL.unreadIndexName)",
-            "UPDATE media_asset SET hidden_by_source = source_deleted WHERE source_item_id IS NOT NULL",
-            "ALTER TABLE media_asset DROP COLUMN source_deleted",
+        CatalogSchema.pairTimeWhileSizeUnknownStatements + [
             "DELETE FROM grdb_migrations WHERE identifier = '\(newest)'",
         ]
     }
