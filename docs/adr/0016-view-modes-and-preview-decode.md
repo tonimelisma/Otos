@@ -1,9 +1,9 @@
-# ADR 0016: View Modes And Preview Decode
+# 0016. View Modes And Preview Decode
 
-- Status: Accepted
+- Status: accepted
 - Date: 2026-07-10
 
-## Context
+## Context and problem
 
 Otos has loupe and compare browser modes (APP-020, APP-021). Loupe needs a full-size (display
 long-edge) decode of the focused original. The catalog already has a 256 px
@@ -12,7 +12,7 @@ thumbnail overlay produced by `EnrichmentCoordinator` / `MediaEnricher`
 gate on `FileMaterialization.status` (ADR 0008); accidental faulting of dataless
 cloud placeholders is forbidden.
 
-## MECE Decision Scope
+### MECE Decision Scope
 
 This ADR owns:
 
@@ -31,6 +31,52 @@ This ADR references, but does not own:
   until persistence or a second owner appears).
 - Compare's active pane is a transient positional keyboard-command target only;
   it is not a Select/Candidate role and never owns a curation value.
+
+## Decision drivers
+
+- Byte reads gate on `FileMaterialization.status` (ADR 0008); accidental faulting of dataless
+  cloud placeholders is forbidden.
+- No media I/O or decode on the MainActor.
+- User-initiated viewing has its own lifetime and cancellation, apart from background
+  whole-library enrichment.
+- The loupe never goes blank and never regresses to a placeholder (APP-015).
+- Memory held is sized by what a pane can come back to.
+
+## Considered options
+
+### A dedicated `PreviewImageLoader` actor as the only full-size decode path (chosen)
+
+- Good: one dataless gate, one coalescing point and one cache policy for loupe and Compare,
+  sharing the `MaterializationCoordinator` and the `ImageRenderer` with enrichment.
+- Bad: viewing a dataless original accepts its download cost.
+- Failure modes: same-session file-content staleness (original bytes change while a cache
+  entry remains) is an accepted limitation.
+
+### Enrichment-side pregenerated large previews on disk
+
+- Good: opening a photo reads a stored file, with no download first.
+- Bad: rejected here before measurement; reversed by ADR 0035 once 92% of the library's RAWs
+  measured cloud-only, so opening a photo meant a download first. The loader now decodes the
+  stored preview for every request short of full resolution.
+- Failure modes: disk spent on previews (owned by ADR 0035).
+
+### SwiftUI `AsyncImage` / direct `NSImage(contentsOf:)`
+
+- Good: no code of Otos's own.
+- Bad: no dataless gate, no coalescing.
+- Failure modes: main-thread decode risk, and accidental materialization.
+
+### Extend `EnrichmentCoordinator` to also serve loupe
+
+- Good: one image pipeline.
+- Bad: mixes background whole-library enrichment with user-initiated viewing.
+- Failure modes: different lifetime and cancellation in one owner.
+
+### Decode on MainActor inside the loupe view
+
+- Good: the simplest code.
+- Bad: violates the MainActor media-I/O rule.
+- Failure modes: a hang for every decode.
 
 ## Decision
 
@@ -113,15 +159,6 @@ The 256 px enrichment thumbnail paints immediately in loupe; the full decode
 replaces it when ready (APP-015 monotonic rule — never blank, never regress to
 placeholder).
 
-## Rejected Alternatives
-
-| Alternative | Why rejected |
-| --- | --- |
-| Enrichment-side pregenerated large previews on disk | Rejected here before measurement; reversed by ADR 0035 once 92% of the library's RAWs measured cloud-only, so opening a photo meant a download first. The loader now decodes the stored preview for every request short of full resolution |
-| SwiftUI `AsyncImage` / direct `NSImage(contentsOf:)` | No dataless gate, no coalescing, main-thread decode risk |
-| Extend `EnrichmentCoordinator` to also serve loupe | Mixes background whole-library enrichment with user-initiated viewing; different lifetime and cancellation |
-| Decode on MainActor inside the loupe view | Violates MainActor media-I/O rule |
-
 ## Consequences
 
 - `PreviewImageLoader` remains the sole full-size decode owner, while
@@ -165,3 +202,27 @@ placeholder).
 - Instrumentation: `MediaIO` signposts + `op=preview.decode` notice logs with
   `decodeMs`, `source` (storedPreview / render-<decoder> / quicklook), and materialization
   outcome.
+
+## Confirmation
+
+- APP-020, APP-021, APP-022, APP-023 and APP-040 tests: `PreviewImageLoaderTests`,
+  `PreviewImageLoaderSizeTests`, `MaterializationCoordinatorTests`, `FileMaterializationTests`,
+  `ImageMemoryTests`, `PanePresentationTests`, `VideoPreviewLoaderTests`,
+  `LoupeVideoPreparationTests`, `ComparePairPolicyTests`, `CatalogWindowViewModelViewModeTests`,
+  `CatalogWindowViewModelLoupeZoomTests` and `MediaGridStripInputTests`; `DisplayImageTests`
+  for the drawn surface; APP-015's `MediaGridPaintInvariantTests` for never-blank.
+- Review rule: a full-size decode outside `PreviewImageLoader`, or a byte read without the
+  `FileMaterialization.status` re-check, contradicts this ADR.
+
+## Retirement proof
+
+A platform or provider in which reading a dataless original can no longer fault it by
+accident, or a product change that drops loupe and Compare, shown in a superseding ADR; or a
+measurement that a second decode owner removes a cost the user feels.
+
+## Reversal plan
+
+Folding preview decode into another owner means moving `PreviewImageLoader`'s gate,
+coalescing and cache into it, re-pointing loupe and Compare, and keeping APP-023's tests
+green against the new owner. No schema change; `DisplayImage` stays as the one type a layer
+is handed.

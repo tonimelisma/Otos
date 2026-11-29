@@ -21,12 +21,6 @@ published release without publishing anything CI has not passed (ADR 0059).
 
 ## Considered options
 
-### Keep the release after CI, and make CI faster
-
-- Good: no change in what triggers the release.
-- Bad: the release's 6-minute build still starts only after CI; the floor is CI plus 6 minutes.
-- Failure modes: none new.
-
 ### Start the release on the push and publish after `CI gate` (chosen)
 
 - Good: the release's build, packaging and launch check run beside CI; it waits only for the
@@ -41,6 +35,12 @@ published release without publishing anything CI has not passed (ADR 0059).
 - Bad: relies on pull requests being up to date with main when they merge.
 - Failure modes: a merge whose tree differs from its head (a stale branch, a direct push the
   ruleset would refuse) is detected by the tree hash and runs every shard.
+
+### Keep the release after CI, and make CI faster
+
+- Good: no change in what triggers the release.
+- Bad: the release's 6-minute build still starts only after CI; the floor is CI plus 6 minutes.
+- Failure modes: none new.
 
 ## Decision
 
@@ -61,7 +61,15 @@ published release without publishing anything CI has not passed (ADR 0059).
    the release restores. CI's shards only restore.
 5. The disk image is compressed with LZFSE (`ULFO`) instead of zlib at level 9.
 
-## Measurements
+## Consequences
+
+- Merge to release is bounded by the release job itself (its build, about three minutes)
+  instead of CI plus the release.
+- A merge's own CI on `main` no longer proves the merge again; the pull request's run is the
+  proof, and the weekly run re-runs everything on `main`.
+- A pull request that falls behind `main` must be updated and re-verified before it merges.
+
+### Measurements
 
 | | Merge → release published | CI on main | Release job |
 | --- | --- | --- | --- |
@@ -75,14 +83,6 @@ start: prepare 5, build 309, package 351, launch check 401, `CI gate` already gr
 published 444. Later releases restore the packages. The disk image with LZFSE is 497.9 MB
 against 492.5 MB with zlib at level 9 (1.1 % larger); packaging (archive, symbols, image,
 signature) took 42 s against about 60 s.
-
-## Consequences
-
-- Merge to release is bounded by the release job itself (its build, about three minutes)
-  instead of CI plus the release.
-- A merge's own CI on `main` no longer proves the merge again; the pull request's run is the
-  proof, and the weekly run re-runs everything on `main`.
-- A pull request that falls behind `main` must be updated and re-verified before it merges.
 
 ## Confirmation
 

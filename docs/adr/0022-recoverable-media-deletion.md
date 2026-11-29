@@ -1,17 +1,177 @@
-# ADR 0022: Recoverable Media Deletion Through System Trash
+# 0022. Recoverable Media Deletion Through System Trash
 
-- Status: Accepted
+- Status: accepted
 - Date: 2026-08-13
 
-## Context
+## Context and problem
 
-Otos normally leaves user media untouched. The product now needs an explicit
+Otos normally leaves user media untouched. The product needs an explicit
 Move to Trash action that is separate from Disliked and remains recoverable by
 the system. A catalog row may also own an inventoried `.xmp` or `.srt` member,
 but filename heuristics cannot safely decide what belongs to a media item.
 Import publication and library reorganization already have filesystem/catalog
 race boundaries, so Trash must share their root exclusion rather than invent a
 second lease.
+
+## Decision drivers
+
+- Recoverable by the system: permanent deletion only behind an explicit per-occurrence user
+  answer.
+- The intent survives quit and relaunch, and no lease is held across a download.
+- Membership is what the catalog inventoried, never a filename heuristic.
+- An item in the system Trash is not proven deleted (ADR 0008): its overlay stays.
+- Share the existing root exclusion with import and reorganization rather than a second lease.
+- The act's result is visible within 100 ms; one command stays one command.
+
+## Considered options
+
+How a Move to Trash runs:
+
+### A durable intent on the asset row, drained by a queue into the system Trash (chosen)
+
+- Good: survives relaunch; downloads run without the root lease; every root has one recoverable
+  path.
+- Bad: trashing a dataless member downloads it first, and its local-disk cost lands in the
+  system Trash until it is emptied.
+- Failure modes: a definitive download refusal or the free-space floor asks the user whether
+  to delete the items immediately; transient outcomes retry with backoff.
+
+### Automatic permanent deletion or a silent `removeItem` fallback
+
+- Good: no download for a dataless placeholder.
+- Bad: violates recoverability; permanent deletion exists only behind an explicit
+  per-occurrence user answer.
+- Failure modes: a user's photo gone with no way back.
+
+### Trash as one blocking serial command (the previous design)
+
+- Good: no queue or pending state.
+- Bad: holds the lease and the user's command across arbitrarily long downloads, and loses the
+  intent on quit.
+- Failure modes: a stuck command and a root no one else can mutate.
+
+### An in-memory pending set or a separate pending table
+
+- Good: leaves the asset row alone.
+- Bad: loses the intent on quit, or adds a second identity for a fact that belongs to the
+  asset row.
+- Failure modes: hidden items that reappear after a relaunch, or two records that disagree.
+
+### Delete a dataless placeholder in place through the provider (its cloud recycle bin)
+
+- Good: no download.
+- Bad: not recoverable from this Mac's Trash, and provider-specific; materializing first keeps
+  one recoverable path for every root.
+- Failure modes: recovery depends on each provider's own recycle bin.
+
+### Refuse dataless members with an explanatory message
+
+- Good: no download and no permanent deletion.
+- Bad: most library media is dataless, so Move to Trash would fail for most items.
+- Failure modes: the command fails for most of the library.
+
+What belongs to an item:
+
+### The cataloged primary plus its cataloged useful companions (chosen)
+
+- Good: only what the catalog inventoried moves.
+- Bad: an uninventoried file beside the item stays.
+- Failure modes: none that touch an unrelated file.
+
+### Delete every same-basename sidecar
+
+- Good: catches uninventoried sidecars.
+- Bad: invents physical membership and can destroy an unrelated user file.
+- Failure modes: a user's unrelated file in the Trash.
+
+### Change Disliked into deletion or hiding
+
+- Good: one fewer action.
+- Bad: curation state and filesystem mutation answer different user questions.
+- Failure modes: a Dislike that moves files.
+
+What happens after a partial failure or a crash:
+
+### Independent per-path results, with the next complete scan as recovery (chosen)
+
+- Good: the catalog stays truthful about what moved; no speculative journal.
+- Bad: a partial move is reported, not undone.
+- Failure modes: a crash mid-command is reconciled by the next complete reachable scan.
+
+### Rollback after a partial move
+
+- Good: all-or-nothing on the surface.
+- Bad: System Trash has already changed filesystem truth; pretending rollback succeeded would be
+  false.
+- Failure modes: a reported rollback that did not happen.
+
+### Durable deletion journal
+
+- Good: explicit crash recovery.
+- Bad: a complete next scan already reconciles the exact path truth; add durable state only
+  after fault-injection proves it insufficient.
+- Failure modes: a second truth beside the filesystem.
+
+What the catalog keeps for a trashed file:
+
+### Keep the row, hidden, with the Trash path (chosen)
+
+- Good: Finder's Put Back, in this run or after a relaunch, returns the item with its overlay,
+  because path is identity.
+- Bad: rows stay until a scan finds the Trash no longer holds the file.
+- Failure modes: none beyond a row kept until the next scan.
+
+### Purge the row once the file is in the Trash, snapshotting overlay for undo
+
+- Good: the catalog holds only files at their own paths.
+- Bad: loses the overlay for good after a relaunch, though the file is recoverable; the item
+  is not proven deleted.
+- Failure modes: a Put Back after relaunch returns a file with no curation, edit or thumbnail.
+
+### A separate trashed-items table re-matched on Put Back
+
+- Good: the asset table holds only live files.
+- Bad: a second record of the same asset; the kept row already is that record, and Put Back
+  returns the file to the row's own path.
+- Failure modes: a re-match that misses.
+
+When the large-download question is read:
+
+### Read when the targets change, kept in memory (chosen)
+
+- Good: the command asks or hides in the step that applies it.
+- Bad: the reading can be seconds or minutes old.
+- Failure modes: a file evicted since moves without the question, and the queue still
+  downloads it under the free-space floor; a file downloaded since is still asked about.
+
+### Size the large-download question when the command arrives
+
+- Good: the reading is fresh.
+- Bad: waits one actor hop and an `lstat` per target before anything is hidden, a wait with no
+  bound on a starved cooperative pool.
+- Failure modes: an act whose result waits without bound.
+
+### Hide the targets known local and ask about the rest
+
+- Good: the local items hide at once.
+- Bad: splits one command into two: what is hidden, what Undo covers and what the question
+  names stop being the command the user gave.
+- Failure modes: an Undo that covers part of what the user did.
+
+How long Undo lasts:
+
+### Undo records in memory, like every undo entry (chosen)
+
+- Good: the macOS idiom; Finder's Put Back covers a relaunch.
+- Bad: no Otos undo after a relaunch.
+- Failure modes: none; the kept row makes Put Back complete.
+
+### Persist the undo stack across launches
+
+- Good: Undo after a relaunch.
+- Bad: not a macOS idiom; Finder's Put Back is the system's way back, and the kept row makes it
+  complete.
+- Failure modes: a stored undo that no longer matches the filesystem.
 
 ## Decision
 
@@ -85,25 +245,6 @@ mark the root dirty and reconcile after release. Import publication acquires
 the same lease before exclusive publication, preventing it from starting
 against a root currently being trashed or reorganized.
 
-## Rejected alternatives
-
-| Alternative | Why rejected |
-| --- | --- |
-| Automatic permanent deletion or a silent `removeItem` fallback | Violates recoverability; permanent deletion exists only behind an explicit per-occurrence user answer. |
-| Trash as one blocking serial command (the previous design) | Holds the lease and the user's command across arbitrarily long downloads, and loses the intent on quit. |
-| An in-memory pending set or a separate pending table | Loses the intent on quit, or adds a second identity for a fact that belongs to the asset row. |
-| Delete a dataless placeholder in place through the provider (its cloud recycle bin) | Not recoverable from this Mac's Trash, and provider-specific; materializing first keeps one recoverable path for every root. |
-| Refuse dataless members with an explanatory message | Most library media is dataless, so Move to Trash would fail for most items. |
-| Delete every same-basename sidecar | Invents physical membership and can destroy an unrelated user file. |
-| Change Disliked into deletion or hiding | Curation state and filesystem mutation answer different user questions. |
-| Rollback after a partial move | System Trash has already changed filesystem truth; pretending rollback succeeded would be false. |
-| Durable deletion journal | A complete next scan already reconciles the exact path truth; add durable state only after fault-injection proves it insufficient. |
-| Purge the row once the file is in the Trash, snapshotting overlay for undo | Loses the overlay for good after a relaunch, though the file is recoverable; the item is not proven deleted. |
-| A separate trashed-items table re-matched on Put Back | A second record of the same asset; the kept row already is that record, and Put Back returns the file to the row's own path. |
-| Size the large-download question when the command arrives | Waits one actor hop and an `lstat` per target before anything is hidden, a wait with no bound on a starved cooperative pool. |
-| Hide the targets known local and ask about the rest | Splits one command into two: what is hidden, what Undo covers and what the question names stop being the command the user gave. |
-| Persist the undo stack across launches | Not a macOS idiom; Finder's Put Back is the system's way back, and the kept row makes it complete. |
-
 ## Consequences
 
 Move to Trash is registered on the window's one undo stack (APP-039). The queue
@@ -131,3 +272,26 @@ back when no undo entry remains (DES-089). Items already in the Trash stay there
 - Partial failures retain truthful catalog rows and selected failed identities and expose Show in Finder/Dismiss with bounded counts and no raw paths.
 - Device/MTP media remains outside this filesystem mutation path.
 - Trashing a dataless member downloads it first; the local-disk cost lands in the system Trash until it is emptied. A slow provider holds the root lease and the serial trash command for the duration of the download.
+
+## Confirmation
+
+- ARC-058, APP-039, APP-045 and APP-085 tests: `MediaTrashCoordinatorTests`,
+  `MediaTrashCoordinatorOwnershipTests`, `CatalogWindowViewModelTrashTests`,
+  `CatalogWindowViewModelUndoTests`, `TrashStatusPresentationTests`,
+  `CatalogStoreTrashPutBackTests` (kept rows and Put Back) and `WindowStateApplyTests`.
+- `script/guard-no-writes-into-media.sh` keeps filesystem mutation of media to its owners.
+- Review rule: `FileManager.removeItem` on media is reached only from the user's `Delete`
+  answer.
+
+## Retirement proof
+
+A platform Trash that accepts a dataless placeholder without a download, shown by a probe like
+`docs/research/trash-dataless-placeholders.md`, would retire the download step; a product
+change that removes Move to Trash would retire the rest.
+
+## Reversal plan
+
+Removing Move to Trash means dropping `MediaTrashCoordinator`, its typed lease owner, the
+`pending_trash_batch_unix_ms` and `trash_path` columns in a schema migration (pending items
+shown again first), the trash status bar and the undo registration, and changing ARC-058,
+APP-039, APP-045 and APP-085.

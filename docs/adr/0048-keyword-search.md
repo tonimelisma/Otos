@@ -1,13 +1,9 @@
-# ADR 0048: Keyword search with SigLIP 2 and on-device translation
+# 0048. Keyword search with SigLIP 2 and on-device translation
 
-## Status
+- Status: accepted
+- Date: 2026-11-10
 
-Accepted, 2026-11-10. Measured on the reference library with the shipped code
-(`docs/research/2026-11-09-keyword-search.md` §7–8): the app as built finds 82% of the
-findable relevant photos in its top 10 for English queries and 74.4% across 16 other
-languages, every result judged.
-
-## Context
+## Context and problem
 
 The user wants to find photos by typing what is in them, in many languages, not only
 Finnish and English. The reference library holds no keywords or captions, so
@@ -19,6 +15,51 @@ about 500 MB at most, and the eval is what works on the reference library's own 
 top 10 judged. SigLIP 2 B/16-256 with Apple Translation led nine candidates. In English it
 put 85% of the findable relevant photos in its top 10. The best untranslated multilingual
 model reached 68%, and a multilingual text encoder distilled into CLIP's space reached 44%.
+
+Measured on the reference library with the shipped code
+(`docs/research/2026-11-09-keyword-search.md` §7–8): the app as built finds 82% of the
+findable relevant photos in its top 10 for English queries and 74.4% across 16 other
+languages, every result judged.
+
+## Decision drivers
+
+- What works on the reference library's own photos, every result judged.
+- Many languages, not only Finnish and English, with no network for the picture's reading.
+- A model of about 500 MB at most, on the CPU (ADR 0045).
+- No original downloaded: search reads what Otos already stores.
+- The window's publication never waits on Translation or Maps.
+
+## Considered options
+
+### SigLIP 2 B/16-256 with Apple Translation to English (chosen)
+
+- Good: it led nine candidates; in English it put 85% of the findable relevant photos in its
+  top 10, and translated queries scored 77 across 16 languages against 65 as typed.
+- Bad: about 380 MB more app; a language Translation lacks needs a glossary of Otos's own or
+  is read as typed.
+- Failure modes: a pack not installed, or a word read as the wrong language, falls back to the
+  multilingual tower as typed; a query naming a place or a person sends that name to Apple
+  Maps, and offline the name searches the picture instead.
+
+### The best untranslated multilingual model
+
+- Good: one model reads every language, with no translation step.
+- Bad: it reached 68% in the same eval.
+- Failure modes: fewer of the relevant photos found in every language.
+
+### A multilingual text encoder distilled into CLIP's space
+
+- Good: multilingual queries against CLIP's image embeddings.
+- Bad: it reached 44% in the same eval.
+- Failure modes: most relevant photos not found.
+
+### Vision's classifier labels alone
+
+- Good: an Apple API, no model to ship.
+- Bad: no Apple API returns a picture's embedding, and Vision's classifier knows 1,303
+  English labels; the reference library holds no keywords or captions to add to them.
+- Failure modes: a query outside those labels finds nothing. (Its labels serve instead as a
+  second reading that gates a query naming a thing.)
 
 ## Decision
 
@@ -648,3 +689,30 @@ relaunch. Nothing reports when a full disk or a failed Core ML load clears.
   `SearchGlossary-<code>.tsv`.
 - **A new model or preprocessing** bumps `SearchEmbedding.revision`, and every embedding is
   read again from the stored thumbnails. No original is read.
+
+## Confirmation
+
+- The requirements this ADR serves (APP-068, APP-074, ENR-027, ENR-028) are held by their
+  `Validates` tests in the search suites: `SearchModelTests`, `SearchQueryReaderTests`,
+  `SearchQueryFactsTests`, `SearchGlossaryTests`, `SearchLanguagesTests`,
+  `SearchReadingTests`, `SearchTextIndexTests`, `SearchVectorFileTests`,
+  `PhotoSearchIndexTests`, `PhotoSearchIndexStartTests`, `SearchFieldWindowTests`,
+  `SearchPhaseWindowTests` and `SearchIndexLoadMemoryTests` in `OtosTests/`.
+  `script/process-check` keeps tags and requirements in step.
+- `script/guard-no-writes-into-media.sh` allows `OtosKit/Services/SearchVectorFile.swift` to
+  write only the index's vector files in Application Support's SearchIndex folder.
+- Review rule: a new model, preprocessing or query rule is judged on the reference library's
+  photos, as the recorded evals were, before it ships.
+
+## Retirement proof
+
+A superseding ADR whose eval on the reference library's photos, every result judged, shows a
+model or an Apple API that finds more of the findable relevant photos across the user's
+languages within the same size and CPU bounds, or that no longer needs translation.
+
+## Reversal plan
+
+Remove the search field and its owners: a catalog migration drops `search_embedding` and
+`search_text`, the index's vector files in Application Support are deleted, and the two
+towers (about 380 MB) and the glossaries leave the app. Search is overlay only, so nothing in
+the user's files changes; Relevance leaves the Sort menu with it.

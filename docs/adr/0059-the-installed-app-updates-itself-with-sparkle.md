@@ -1,9 +1,9 @@
-# ADR 0059: The installed app updates itself with Sparkle
+# 0059. The installed app updates itself with Sparkle
 
-- Status: Accepted
+- Status: accepted
 - Date: 2026-11-26
 
-## Context
+## Context and problem
 
 The installed app (ADR 0030) was brought up to date by building `main` on the test Mac.
 Work merged from a cloud session, which cannot reach the Mac, reached the installed app only
@@ -11,12 +11,127 @@ when something on the Mac built and installed it. The installed app now updates 
 Sparkle (2026-11-26), signed with its own update key and the maintainer's Apple Development
 certificate; Sparkle does not need notarization.
 
-## MECE Decision Scope
+### MECE Decision Scope
 
 This ADR owns how the installed app learns of, fetches, checks and installs a newer build,
 and how CI makes and publishes that build. It defers what the installed build is (identity,
 Debug at `-O`, symbols, logs) to ADR 0030, the busy predicate to ADR 0020, and the CI jobs that
 prove a commit to `.github/workflows/ci.yml`.
+
+## Decision drivers
+
+- Work merged from a cloud session reaches the installed app without anything built on the
+  Mac.
+- Installing never interrupts work: no update quits Otos in the middle of an import.
+- Nothing runs other people's workflows on the test Mac; the repository is public.
+- The installed build keeps what ADR 0030 makes it (`get-task-allow`, `#if DEBUG`
+  diagnostics).
+- No hand-written code for what a maintained dependency does exactly (ADR 0001).
+
+## Considered options
+
+How the installed app gets a newer build:
+
+### Sparkle 2, pinned, updating from builds CI publishes to GitHub Releases (chosen)
+
+- Good: Sparkle does each step, signature checks and the replace-and-relaunch included, and
+  is maintained for exactly this; CI builds every `main` commit CI passed that changes the
+  app.
+- Bad: a third-party dependency; updates need the update key's public half committed and the
+  four secrets in the vault.
+- Failure modes: a secret the vault does not give fails the release job, which then
+  publishes nothing; a build without the public key never starts Sparkle.
+
+### The Mac's own updater: a launchd agent that pulls `main` and builds it
+
+- Good: no dependency and no published builds.
+- Bad: it needed the Mac's checkout kept clean and on `main`, built on the Mac for every
+  merge, and was replaced before it was set up.
+- Failure modes: a dirty or switched checkout stops updates.
+
+### A self-hosted Actions runner on the Mac
+
+- Good: CI's own builds land on the Mac that runs them.
+- Bad: the repository is public and takes pull requests from anyone.
+- Failure modes: their workflows would run on the test Mac.
+
+### Hand-written update code (download, verify, swap)
+
+- Good: no dependency.
+- Bad: Sparkle does each step, signature checks and the replace-and-relaunch included, and
+  is maintained for exactly this.
+- Failure modes: a hand-written signature check or swap that is wrong.
+
+How builds are signed and built:
+
+### Otos's own update key and the Apple Development certificate, the Debug build at `-O` (chosen)
+
+- Good: these installs and updates need no notarization, and the build keeps
+  `get-task-allow` and its diagnostics (ADR 0030).
+- Bad: the signer's name and team ID are in every published build's signature.
+- Failure modes: none recorded.
+
+### Developer ID signing and notarization
+
+- Good: Gatekeeper's path for apps others download.
+- Bad: these installs and updates need neither.
+- Failure modes: notarization refuses `get-task-allow`, which ADR 0030 keeps.
+
+### A Release build
+
+- Good: the configuration apps usually ship in.
+- Bad: drops `get-task-allow` and `#if DEBUG` diagnostics (ADR 0030).
+- Failure modes: the installed build loses what ADR 0030 makes it.
+
+When an update installs:
+
+### When no import or reorganization is in flight (chosen)
+
+- Good: installing never interrupts work.
+- Bad: an update waits while work runs.
+- Failure modes: none recorded.
+
+### Installing on Sparkle's schedule
+
+- Good: Sparkle's default.
+- Bad: Sparkle, not Otos, would decide when Otos quits.
+- Failure modes: it would quit Otos in the middle of an import.
+
+How a release is versioned:
+
+### Semantic versions from the published tags, the commit count for Sparkle (chosen)
+
+- Good: the published tags already say which version is newest; a maintainer decides a new
+  series by changing `MARKETING_VERSION`.
+- Bad: none recorded.
+- Failure modes: none recorded.
+
+### A version file bumped by each release
+
+- Good: the version is in the repository.
+- Bad: it needs a commit on `main` per release.
+- Failure modes: the release would then build that commit again.
+
+### The version from commit messages (feat → minor, fix → patch)
+
+- Good: no one decides the version.
+- Bad: it makes every merge's title decide what users see.
+- Failure modes: a mistitled merge changes the version users see.
+
+Where the feed is served:
+
+### The latest release's URL (chosen)
+
+- Good: a release already holds the archive; its latest-release URL serves the feed with no
+  second place to publish to.
+- Bad: none recorded.
+- Failure modes: none recorded.
+
+### GitHub Pages for the feed
+
+- Good: a stable site for the feed.
+- Bad: a second place to publish to.
+- Failure modes: the feed and the release disagree.
 
 ## Decision
 
@@ -97,27 +212,6 @@ prove a commit to `.github/workflows/ci.yml`.
    phase=failed reason=launchCheck`), and the installed app keeps the build it has. The
    captures are kept as the run's artifact `release-captures-<run>` (ADR 0061).
 
-## Rejected alternatives
-
-- **The Mac's own updater: a launchd agent that pulls `main` and builds it.** It needed the
-  Mac's checkout kept clean and on `main`, built on the Mac for every merge, and was replaced
-  before it was set up.
-- **Developer ID signing and notarization.** Gatekeeper's path for apps others download; these
-  installs and updates need neither, and notarization refuses `get-task-allow`, which
-  ADR 0030 keeps.
-- **A Release build.** Drops `get-task-allow` and `#if DEBUG` diagnostics (ADR 0030).
-- **A self-hosted Actions runner on the Mac.** The repository is public and takes pull
-  requests from anyone; their workflows would run on the test Mac.
-- **Hand-written update code (download, verify, swap).** Sparkle does each step, signature
-  checks and the replace-and-relaunch included, and is maintained for exactly this.
-- **Installing on Sparkle's schedule.** It would quit Otos in the middle of an import.
-- **A version file bumped by each release.** It needs a commit on `main` per release, which the
-  release would then build again; the published tags already say which version is newest.
-- **The version from commit messages (feat → minor, fix → patch).** It makes every merge's title
-  decide what users see; a maintainer decides a new series by changing `MARKETING_VERSION`.
-- **GitHub Pages for the feed.** A release already holds the archive; its latest-release URL
-  serves the feed with no second place to publish to.
-
 ## Consequences
 
 - Updates need the update key's public half committed as `OTOS_SPARKLE_PUBLIC_ED_KEY` and the
@@ -130,6 +224,30 @@ prove a commit to `.github/workflows/ci.yml`.
   install from the Mac did.
 - The signer's name and team ID are in every published build's signature.
 
-## Defers
+### Defers
 
 - What the installed build is, its symbols and logs — ADR 0030. The busy predicate — ADR 0020.
+
+## Confirmation
+
+- APP-097 (the installed app updates itself) is validated by
+  `OtosTests/AppUpdatesTests.swift`.
+- `script/release-test.sh` (run by `script/check.sh` and CI's `ci.yml`) holds the feed
+  `script/appcast.sh` writes, the inputs it refuses, the version `script/release-version.sh`
+  gives, and that the advisory check asks about the pinned Sparkle.
+- `script/sparkle-advisories.sh` fails the release when the pinned Sparkle has known
+  advisories; `script/release.sh`'s launch check publishes nothing for a build that does not
+  report its first grid (`op=release phase=failed reason=launchCheck`).
+
+## Retirement proof
+
+Retired only by a superseding ADR that shows a better path for the installed build (for
+example the App Store or a platform updater that keeps ADR 0030's build), or that Sparkle is
+no longer maintained or carries an advisory with no fixed version.
+
+## Reversal plan
+
+Remove the Sparkle package and `AppUpdater`, the release workflow `.github/workflows/release.yml`
+and `script/release.sh`, `script/appcast.sh`, `script/release-version.sh` and
+`script/sparkle-advisories.sh`; the installed app is then built on the Mac
+(`script/install.sh`). Retire APP-097. Installed builds stop updating until reinstalled.

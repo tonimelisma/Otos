@@ -1,9 +1,9 @@
-# ADR 0055: Background owners start after the first grid, and heavy loads take turns
+# 0055. Background owners start after the first grid, and heavy loads take turns
 
-- Status: Accepted
+- Status: accepted
 - Date: 2026-11-16
 
-## Context
+## Context and problem
 
 Every background owner started the moment the catalog's load returned, beside the window's
 first read, and its tasks inherited `.userInitiated` from a task the window model started on
@@ -22,13 +22,190 @@ load at 17 s while People's pass ran, and People applied at 39.7 s. On a 16 GB M
 100 MB free before Otos starts, two such loads at once push the catalog's pages out of
 memory, and every later read is paid from disk.
 
-## MECE Decision Scope
+### MECE Decision Scope
 
 This ADR owns when the window starts its background owners, which of their loads are
 admitted one at a time, in what order, and the priority their tasks run at. It defers each
 owner's own work and its request counters to its ADR (0009 enrichment, 0042 duplicates, 0046
 Immich, 0047 People, 0048 search), owner state across suspensions to ADR 0032, and
 publication to ADR 0005.
+
+## Decision drivers
+
+- The first grid is not slowed by background work.
+- No two heavy loads overlap: two at once push the catalog's pages out of memory on a 16 GB
+  Mac.
+- The load the current view needs is never stuck behind another.
+- Owners start on a fact the window reports, never on a timer (ADR 0033).
+- Decisions in one step per event, with no suspension between a release and the next grant.
+
+## Considered options
+
+When the owners start:
+
+### When the window applies the catalog's first state (`op=launch.firstGrid`) (chosen)
+
+- Good: the first grid paints without the owners' loads beside it.
+- Bad: background work starts later after launch.
+- Failure modes: none recorded beyond the later start.
+
+### The moment the catalog's load returns, beside the window's first read
+
+- Good: background work starts as early as possible.
+- Bad: the tours measured 2,760 ms to the first grid and a 3,804 MB peak with all owners
+  running, against 2,200 ms and 336 MB with none (Context).
+- Failure modes: the first grid waits for the owners' loads.
+
+### A delay after launch before the owners start
+
+- Good: no signal to wait for.
+- Bad: time standing in for a fact the window reports (ADR 0033).
+- Failure modes: too short overlaps the first read; too long starts work late.
+
+How heavy loads are admitted:
+
+### One at a time, by `LoadAdmission`, a pure machine behind a lock (chosen)
+
+- Good: the machine decides in the step that delivers each event; the footprint's peak moves
+  toward the largest single load's.
+- Bad: a People pass or duplicates build asked for while another load runs waits for it.
+- Failure modes: a user's People act waits at most one running load longer.
+
+### A doorbell loop for the admission
+
+- Good: the owner-state rules' usual shape (ADR 0032).
+- Bad: every caller would hop to it (the window model by a task per query or an extra
+  stream, the deinit not at all). The machine decides in the step that delivers each event.
+- Failure modes: a release and the next grant would be two steps with a suspension between
+  them.
+
+### A cap of more than one heavy load
+
+- Good: more work done at once.
+- Bad: two loads at once is the overlap measured above.
+- Failure modes: the catalog's pages pushed out of memory.
+
+### Admitting the walks page by page
+
+- Good: the walks would take turns too.
+- Bad: each page is bounded already; the memory and the cold reads the tours measured are
+  the bounded loads', and a description request's, which is admitted on its own
+  (decision 7).
+- Failure modes: none recorded; it would admit what is bounded already.
+
+What the view's load waits for:
+
+### The view's load goes first, and starts beside a description (chosen)
+
+- Good: a click on People, Duplicates or a search never waits up to 11 s behind the model.
+- Bad: the view's load and a description can run at once; the model's memory is the model
+  service's.
+- Failure modes: none recorded beyond that overlap.
+
+### Preempting the running load for the view's
+
+- Good: the view's load starts at once.
+- Bad: it throws away work already paid for; the longest bounded load waited out is one
+  pass.
+- Failure modes: a cancelled pass publishes nothing.
+
+How descriptions are admitted:
+
+### A request takes a turn, held only by the room (chosen)
+
+- Good: descriptions run on a Mac that sits at 45–53 % available; the pressure a request
+  raises is charged to no load.
+- Bad: descriptions per minute fall while People works.
+- Failure modes: while descriptions keep the machine at warning, background heavy loads wait
+  in the room until it reads normal.
+
+### Re-admitting a load that raised the pressure once the share exceeds the one it was granted at (#941)
+
+- Good: a load held only as long as the pressure lasts.
+- Bad: the bar did not cover what a request costs.
+- Failure modes: on installed b1429daa, from 45 % available at launch, a description was
+  granted at 30–54 % thirteen times and twelve warnings followed one within about 5 s,
+  128.4 s at warning in 617 s: each re-admission a few points higher fell back below the
+  line.
+
+### A cost floor for descriptions (67 % available) with a per-session ratchet (#941, #943)
+
+- Good: it stopped the dips.
+- Bad: the direction of 2026-11-18 replaces it (decision 8).
+- Failure modes: it stopped every description on the test Mac, which never reached 67 %.
+
+### Holding descriptions at memory-pressure warning
+
+- Good: no request loads the model at warning.
+- Bad: a description is held only at critical (ADR 0057).
+- Failure modes: before #943 a request held at warning loaded the model, raised the level,
+  was held, and was let start again at the return to normal: 13 dips in 128 s.
+
+### Taking descriptions out of the turn
+
+- Good: descriptions never wait for a heavy load.
+- Bad: a background People pass would run beside a cold request again, the overlap of
+  decision 7.
+- Failure modes: the pressure the request raised would be charged to the People pass
+  (decision 8), holding it for the session.
+
+### A size for each load read from the model
+
+- Good: an exact cost instead of a measured one.
+- Bad: the model's resident size and whether it is loaded are not readable by a process; the
+  line and the costs are what the kernel reported.
+- Failure modes: none; it cannot be built.
+
+### Lowering the requirement after a clean run
+
+- Good: a warm request costs a few points.
+- Bad: the next one may be cold.
+- Failure modes: a requirement that falls re-admits the request into the room it ran out of.
+
+How a load that raised the pressure is ordered:
+
+### It ratchets its requirement and waits behind every other load; the room reopens on one load (chosen)
+
+- Good: the same grant is never repeated into the same room, and each load is seen alone.
+- Bad: a heavy load that raised the pressure starts in the background only with the room it
+  took, for the session.
+- Failure modes: an unread share admits a load: an error is not a fact.
+
+### Only ordering a load that raised the pressure behind the others
+
+- Good: no requirement to keep.
+- Bad: with one heavy load, there is nothing to order it behind.
+- Failure modes: in a sandbox tour of a library with no faces, People passes took
+  milliseconds and the description request was the only heavy load; every reopen re-granted
+  it at once and the machine went back to warning within 3–4 s, three times in 40 s
+  (`docs/research/2026-11-17-launch-pressure-dips.md`).
+
+### Re-granting the held loads in their old order at a reopen
+
+- Good: no reordering.
+- Bad: the load that was running when the level rose starts again first.
+- Failure modes: it raises the level again: four dips in one minute on a934ef17.
+
+The owners' priority:
+
+### `.medium`, below the window (chosen)
+
+- Good: below the window and keeps the walks that make visible thumbnails prompt.
+- Bad: owners still compete with other apps' work at that priority.
+- Failure modes: none recorded.
+
+### `.userInitiated`, inherited from the window model's task
+
+- Good: nothing to set.
+- Bad: the owners run at the window's priority, beside its reads.
+- Failure modes: background work competes with the first grid.
+
+### `.utility` or lower for the owners
+
+- Good: the owners yield further to everything else.
+- Bad: the walks that make visible thumbnails would run late whenever the window is busy;
+  `.medium` is below the window and keeps them prompt.
+- Failure modes: visible thumbnails arrive late.
 
 ## Decision
 
@@ -104,7 +281,7 @@ publication to ADR 0005.
    a description holds the turn, the load the current view needs (decision 3) is granted beside
    it in the step it is wanted or asked (`LoadAdmissionMachine.beside`), so a click on People,
    Duplicates or a search never waits up to 11 s behind the model. Its memory is the model
-   service's, not Otos's footprint, so this is not the two-loads-at-once overlap rejected below;
+   service's, not Otos's footprint, so this is not the two-loads-at-once overlap rejected under Considered options;
    nothing else is granted until both end.
 8. **A heavy load that raised the pressure is admitted against the room it was seen to take;
    a description never waits for headroom.** Descriptions run while the app is in front, and
@@ -147,49 +324,6 @@ index's embedding drain are not admitted; descriptions' walk is not, its request
 runs for as long as its backlog lasts, up to hours: an exclusive turn held for that long would
 starve every bounded load behind it.
 
-## Rejected alternatives
-
-- **A delay after launch before the owners start.** Time standing in for a fact the window
-  reports (ADR 0033).
-- **A doorbell loop for the admission.** Every caller would hop to it (the window model by a
-  task per query or an extra stream, the deinit not at all), and a release and the next grant
-  would be two steps with a suspension between them. The machine decides in the step that
-  delivers each event.
-- **A cap of more than one heavy load.** Two loads at once is the overlap measured above.
-- **Preempting the running load for the view's.** It throws away work already paid for, and
-  a cancelled pass publishes nothing; the longest bounded load waited out is one pass.
-- **Admitting the walks page by page.** Each page is bounded already; the memory and the cold
-  reads the tours measured are the bounded loads', and a description request's, which is
-  admitted on its own (decision 7).
-- **Re-admitting a load that raised the pressure once the share exceeds the one it was
-  granted at** (#941). On installed b1429daa, from 45 % available at launch, a description was
-  granted at 30–54 % thirteen times and twelve warnings followed one within about 5 s, 128.4 s
-  at warning in 617 s: each re-admission a few points higher fell back below the line, since
-  the bar did not cover what a request costs.
-- **A cost floor for descriptions (67 % available) with a per-session ratchet** (#941, #943).
-  It stopped the dips, and with them every description on the test Mac, which never
-  reached 67 %; the direction of 2026-11-18 replaces it (decision 8).
-- **Holding descriptions at memory-pressure warning.** Before #943 a request held at warning
-  loaded the model, raised the level, was held, and was let start again at the return to
-  normal: 13 dips in 128 s. A description is held only at critical (ADR 0057).
-- **Taking descriptions out of the turn.** A background People pass would run beside a cold
-  request again, the overlap of decision 7, and the pressure the request raised would be
-  charged to the People pass (decision 8), holding it for the session.
-- **A size for each load read from the model.** The model's resident size and whether it is
-  loaded are not readable by a process; the line and the costs are what the kernel reported.
-- **Lowering the requirement after a clean run.** A warm request costs a few points, but the
-  next one may be cold; a requirement that falls re-admits the request into the room it ran
-  out of.
-- **Only ordering a load that raised the pressure behind the others.** In a sandbox tour of a
-  library with no faces, People passes took milliseconds and the description request was the
-  only heavy load; every reopen re-granted it at once and the machine went back to warning
-  within 3–4 s, three times in 40 s (`docs/research/2026-11-17-launch-pressure-dips.md`).
-- **Re-granting the held loads in their old order at a reopen.** The load that was running
-  when the level rose starts again first and raises it again: four dips in one minute on
-  a934ef17.
-- **`.utility` or lower for the owners.** The walks that make visible thumbnails would run
-  late whenever the window is busy; `.medium` is below the window and keeps them prompt.
-
 ## Consequences
 
 - Launch to first grid moves toward the 2,200 ms measured with no owner running, and the
@@ -211,3 +345,27 @@ starve every bounded load behind it.
   pressure starts in the background only with the room it took, for the session.
 - A test that makes an owner alone gets an open admission of its own; the window's owners
   share the window's.
+
+## Confirmation
+
+- ARC-065 (staged launch and load admission) is validated by
+  `OtosTests/LoadAdmissionTests.swift`, `OtosTests/BackgroundRoomTests.swift`,
+  `OtosTests/PeopleStoreTests.swift`, `OtosTests/PeopleViewModelTests.swift`,
+  `OtosTests/PhotoSearchIndexTests.swift` and `OtosTests/SearchQueryReaderTests.swift`.
+- The room's look carries a `time:` tag, checked by `script/time-guard.sh` (ADR 0033).
+- `op=load.admission` lines (`granted`, `released`, `pressureRaised`, `memoryHold`) let a
+  tour and the scorecard read every turn (ADR 0015).
+
+## Retirement proof
+
+Retired only by a superseding ADR with tours on the reference library that show two heavy
+loads at once no longer push the catalog out of memory (for example loads that hold far less,
+or a minimum supported Mac with far more memory), or that the kernel reports a load's cost or
+a rise in available memory directly.
+
+## Reversal plan
+
+Start the owners when the catalog's load returns, drop `LoadAdmission`,
+`LoadAdmissionMachine` and each owner's `run(_:)` turn, and let the owners' tasks inherit the
+window's priority. One change to the window model and the owners; ARC-065 is retired, and the
+measurements in Context say what returns.

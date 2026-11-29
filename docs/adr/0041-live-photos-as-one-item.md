@@ -1,6 +1,9 @@
-# ADR 0041: A Live Photo is one item
+# 0041. A Live Photo is one item
 
-## Context
+- Status: accepted
+- Date: 2026-10-31
+
+## Context and problem
 
 An iPhone Live Photo is two files on disk: a still (`IMG_0002.HEIC` or `.JPG`) and a
 motion movie (`IMG_0002.MOV`, or `.MP4` after a Google Takeout). Otos catalogs every image
@@ -15,6 +18,52 @@ A file name does not link them. A Google Takeout folder of the reference library
 `IMG_0002.MP4`, one Live Photo sharing identifier `66E9019A-…`, beside an unrelated
 `IMG_0002.JPG` from an iPad. Read with 0.8.2, the HEIC and MP4 report the identifier and the
 JPG reports none.
+
+## Decision drivers
+
+- A Live Photo shows, curates, trashes and hands off as one item (APP-059).
+- Otos never pairs on a name, a date or a guess; only proven evidence pairs (MED-002).
+- The pair is current by construction, with nothing for every write to maintain.
+- A cloud-only original is downloaded once, for every product, when the pair needs its bytes.
+
+## Considered options
+
+### A pair rule over the stored content identifier, evaluated where it is used (chosen)
+
+- Good: one SQL expression in `LivePhotoSQL`, current by construction and one indexed lookup
+  per movie; the still is the item and the movie its member.
+- Bad: a Live Photo shows as two tiles until both halves have been read; backfilling an
+  iPhone library downloads its cloud-only Apple stills and movies once.
+- Failure modes: a pair a rename splits across folders, or a third file sharing the
+  identifier, shows as separate items again.
+
+### Pairing by stem, as companions do (ARC-045)
+
+- Good: needs no bytes.
+- Bad: proven wrong on the reference library's data above, and it would fabricate a domain
+  fact (MED-002).
+- Failure modes: an unrelated iPad JPEG paired with an iPhone movie of the same name.
+
+### A stored `paired_still` column
+
+- Good: a plain column read.
+- Bad: it answers the same question as the facts it is derived from, and every rename, move
+  witness and reorganization settlement would have to maintain it.
+- Failure modes: a stale link after a write that forgot it.
+
+### Making the movie a companion (`media_companion`)
+
+- Good: reuses the companion inventory.
+- Bad: companions are found without bytes and never enter media queries; a movie is media
+  until its identifier is read, and is enriched, thumbnailed and played as media.
+- Failure modes: a movie with no thumbnail, enrichment or playback.
+
+### Exporting or handing off both files
+
+- Good: the receiver gets the motion too.
+- Bad: a Live Photo is one photo to every app Otos hands it to; its original files stay where
+  they are, in the user's folders.
+- Failure modes: two files where the person chose one photo.
 
 ## Decision
 
@@ -71,15 +120,21 @@ cloud-only record is still not downloaded for a parser fix (ADR 0039).
 - A pair that a rename splits across folders, or a third file sharing the identifier,
   shows as separate items again, because the evidence no longer proves one Live Photo.
 
-## Rejected
+## Confirmation
 
-- **Pairing by stem**, as companions do (ARC-045). Proven wrong on the reference library's data
-  above, and it would fabricate a domain fact (MED-002).
-- **A stored `paired_still` column.** It answers the same question as the facts it is
-  derived from, and every rename, move witness and reorganization settlement would have to
-  maintain it.
-- **Making the movie a companion** (`media_companion`). Companions are found without bytes
-  and never enter media queries; a movie is media until its identifier is read, and is
-  enriched, thumbnailed and played as media.
-- **Exporting or handing off both files.** A Live Photo is one photo to every app Otos
-  hands it to; its original files stay where they are, in the user's folders.
+APP-059, ARC-060 (the pair rule in `LivePhotoSQL`) and ENR-019 are validated by
+`OtosTests/LivePhotoTests.swift`; the v9 migration (ENR-019) also by
+`OtosTests/CatalogStoreSchemaMigrationTests.swift`. Review rule: a pairing on a name or a
+date, or a stored link, contradicts this ADR.
+
+## Retirement proof
+
+Retired only if Apple's content identifier stops linking the two halves, or if Otos stops
+cataloging motion movies as media; either needs APP-059 and ARC-060 changed.
+
+## Reversal plan
+
+Remove the pair clause from the shared scope clause and the bundle handling in Trash, import
+and reorganization; every movie shows as its own tile again and Move to Trash on a still
+leaves its movie. `content_identifier` and its index can stay (additive). APP-059 and ARC-060
+are retired.

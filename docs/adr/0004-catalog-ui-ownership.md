@@ -1,14 +1,13 @@
-# ADR 0004: Catalog UI Ownership
+# 0004. Catalog UI Ownership
 
-- Status: Accepted
+- Status: accepted
 - Date: 2026-06-15
-- Last updated: 2026-06-22
 
-## Context
+## Context and problem
 
-Otos has one catalog browser surface and exactly one main window. The earlier
-catalog UI architecture is therefore intentionally centered on one window model,
-not a session/window graph for multiple browsers.
+Otos has one catalog browser surface and exactly one main window. The catalog UI
+architecture is therefore intentionally centered on one window model, not a
+session/window graph for multiple browsers.
 
 The app still needs strict ownership:
 
@@ -21,7 +20,7 @@ The app still needs strict ownership:
 - Settings must receive only the projected library rows and add/remove intents it
   needs.
 
-## Decision Area This ADR Owns
+### Decision Area This ADR Owns
 
 This ADR owns:
 
@@ -35,7 +34,7 @@ This ADR owns:
 - The scene choice for the main window: singleton SwiftUI `Window`, not
   `WindowGroup`.
 
-## Related Decisions This ADR Does Not Own
+### Related Decisions This ADR Does Not Own
 
 This ADR references but does not own:
 
@@ -53,6 +52,100 @@ This ADR references but does not own:
 This ADR intentionally does not leave a future multi-main-window decision open.
 Otos has exactly one main window as a permanent product and architecture
 invariant.
+
+## Decision drivers
+
+- Exactly one main window is a permanent product and architecture invariant (ARC-014).
+- Store truth, SQLite and scans stay out of SwiftUI views; views are passive (ARC-015).
+- Sorting, filtering and selection policy stay off the MainActor.
+- Settings receives only the projected library rows and add/remove intents it needs (ARC-011).
+- Simple ownership over speculative flexibility: one owner per state.
+
+## Considered options
+
+Two questions: who owns the catalog UI state, and how user intents reach the Store.
+
+Ownership:
+
+### Single-Window Catalog ViewModel (chosen)
+
+Use `CatalogWindowViewModel` as the only MainActor adapter for the one main
+window, while preserving `CatalogStore` and `CatalogProjection`.
+
+- Good: matches Otos's permanent one-main-window product rule.
+- Good: removes a speculative layer without merging persistence and UI work.
+- Good: keeps Views passive and keeps projection work off the MainActor.
+- Good: keeps Settings narrow.
+- Bad: the ViewModel has a central role and needs tests/comments to prevent it
+  becoming catalog truth.
+- Failure modes: developers could add store or projection work to the MainActor ViewModel
+  unless source hygiene and comments guard the boundary.
+
+### Projection In `CatalogStore`
+
+Let the store produce UI-ready window state.
+
+- Good: fewer moving parts.
+- Good: one catalog actor can see all in-memory data.
+- Bad: mixes persistence/scanning with view-specific selection, titles, and sorting.
+- Bad: makes store tests depend on presentation behavior.
+- Failure modes: `CatalogStore` becomes an application model and accumulates UI concerns.
+
+### Split Shared Session And Browser State
+
+Keep a session/browser split and make views thinner.
+
+- Good: clearer separation for a true multi-window app.
+- Good: lower rename churn.
+- Bad: Otos is not a multi-window app.
+- Bad: leaves a layer whose main justification is a future that is explicitly out of
+  product scope.
+- Bad: keeps more task and state owners than needed.
+- Failure modes: agents continue asking about or designing for multiple main windows.
+
+### View-Orchestrated Projection
+
+Let `ContentView` subscribe to catalog changes and call projection when catalog
+state or sidebar selection changes.
+
+- Good: locally visible data flow in the view file.
+- Good: fewer model methods.
+- Bad: views become orchestration owners.
+- Bad: SwiftUI `.task` and synchronous setup can inherit MainActor isolation.
+- Bad: cancellation and publication details leak into view code.
+- Failure modes: sorting/filtering, notification subscription, or snapshot construction
+  drifts into view updates.
+
+Intent delivery:
+
+### A Newest-Value Selection Stream And A Lossless Serial Mutation Stream (chosen)
+
+Sidebar selection uses a newest-value stream; add/remove commands use a separate lossless
+serial stream, both owned by the ViewModel.
+
+- Good: an obsolete selection never queues, and accepted mutations reach Store serially in
+  user order.
+- Bad: two streams and two forwarding tasks instead of one.
+- Failure modes: none the ADR records; a mutation that fails does not stop the ones queued
+  behind it (failure continuation, under Confirmation).
+
+### Independent Task Per Catalog Mutation
+
+Create an unstructured task for every add/remove action.
+
+- Good: minimal forwarding code.
+- Bad: the ViewModel cannot cancel or order the tasks.
+- Bad: Store actor reentrancy permits operations to overlap at suspension points.
+- Failure modes: completion order differs from user submission order.
+
+### One Stream For Selection And Mutations
+
+Send every user intent through one stream and forwarding task.
+
+- Good: one producer/consumer pair.
+- Bad: selection and mutations require incompatible buffering semantics.
+- Bad: database work can delay sidebar responsiveness.
+- Failure modes: either obsolete selections accumulate or accepted mutations drop.
 
 ## Decision
 
@@ -220,125 +313,19 @@ read already in flight); writing the choice into the tile store alone (a read fr
 write lands puts the old value back); a People overlay that retires at the Store's answer (the
 gallery would revert until the next build).
 
-## Alternatives Considered
+### Performance And Simplicity
 
-### Alternative A: Single-Window Catalog ViewModel
-
-Use `CatalogWindowViewModel` as the only MainActor adapter for the one main
-window, while preserving `CatalogStore` and `CatalogProjection`.
-
-Pros:
-
-- Matches Otos's permanent one-main-window product rule.
-- Removes a speculative layer without merging persistence and UI work.
-- Keeps Views passive and keeps projection work off the MainActor.
-- Keeps Settings narrow.
-
-Cons:
-
-- The ViewModel has a central role and needs tests/comments to prevent it
-  becoming catalog truth.
-
-Failure modes:
-
-- Developers could add store or projection work to the MainActor ViewModel unless
-  source hygiene and comments guard the boundary.
-
-### Alternative B: Projection In `CatalogStore`
-
-Let the store produce UI-ready window state.
-
-Pros:
-
-- Fewer moving parts.
-- One catalog actor can see all in-memory data.
-
-Cons:
-
-- Mixes persistence/scanning with view-specific selection, titles, and sorting.
-- Makes store tests depend on presentation behavior.
-
-Failure modes:
-
-- `CatalogStore` becomes an application model and accumulates UI concerns.
-
-### Alternative C: Split Shared Session And Browser State
-
-Keep the previous session/browser split and make views thinner.
-
-Pros:
-
-- Clearer separation for a true multi-window app.
-- Lower rename churn.
-
-Cons:
-
-- Otos is not a multi-window app.
-- Leaves a layer whose main justification is a future that is explicitly out of
-  product scope.
-- Keeps more task and state owners than needed.
-
-Failure modes:
-
-- Agents continue asking about or designing for multiple main windows.
-
-### Alternative D: View-Orchestrated Projection
-
-Let `ContentView` subscribe to catalog changes and call projection when catalog
-state or sidebar selection changes.
-
-Pros:
-
-- Locally visible data flow in the view file.
-- Fewer model methods.
-
-Cons:
-
-- Views become orchestration owners.
-- SwiftUI `.task` and synchronous setup can inherit MainActor isolation.
-- Cancellation and publication details leak into view code.
-
-Failure modes:
-
-- Sorting/filtering, notification subscription, or snapshot construction drifts
-  into view updates.
-
-### Alternative E: Independent Task Per Catalog Mutation
-
-Create an unstructured task for every add/remove action.
-
-Pros:
-
-- Minimal forwarding code.
-
-Cons:
-
-- The ViewModel cannot cancel or order the tasks.
-- Store actor reentrancy permits operations to overlap at suspension points.
-
-Failure mode: completion order differs from user submission order.
-
-### Alternative F: One Stream For Selection And Mutations
-
-Send every user intent through one stream and forwarding task.
-
-Pros:
-
-- One producer/consumer pair.
-
-Cons:
-
-- Selection and mutations require incompatible buffering semantics.
-- Database work can delay sidebar responsiveness.
-
-Failure mode: either obsolete selections accumulate or accepted mutations drop.
+This decision prioritizes simple ownership over speculative flexibility. It does
+not add caches, database pools, query observations, worker queues, or a
+multi-window state graph. Projection remains off the MainActor because that is a
+current responsiveness requirement, not speculative scale work.
 
 ## Consequences
 
 Positive:
 
-- The architecture now says what the app actually is: one main catalog window.
-- `ContentView` becomes passive composition.
+- The architecture says what the app actually is: one main catalog window.
+- `ContentView` is passive composition.
 - MainActor work remains limited to UI state assignment and user intents.
 - Settings receives only the state it needs.
 - There is one explicit MainActor adapter instead of overlapping UI-state owners.
@@ -350,14 +337,7 @@ Negative:
 - `CatalogWindowViewModel` is a central UI adapter and must remain disciplined.
 - Tests need explicit hygiene checks for retired names and `WindowGroup`.
 
-## Performance And Simplicity
-
-This decision prioritizes simple ownership over speculative flexibility. It does
-not add caches, database pools, query observations, worker queues, or a
-multi-window state graph. Projection remains off the MainActor because that is a
-current responsiveness requirement, not speculative scale work.
-
-## Verification
+## Confirmation
 
 - Source hygiene rejects multiple main-window construction and retired parallel
   UI-state owners.
@@ -372,3 +352,33 @@ current responsiveness requirement, not speculative scale work.
   lossless ordered add/remove delivery, failure continuation, and queued-command
   cancellation.
 - Local verification runs through `script/verify.sh`.
+
+Today these are:
+
+- `script/guard-single-main-window.sh` (`Validates: ARC-001, ARC-014`) fails unless the app
+  declares one `Window` and no `WindowGroup`.
+- `script/guard-view-passivity.sh` (`Validates: ARC-011, ARC-015`) fails when a view outside
+  its allowlist orchestrates catalog streams or projection work. Both guards and their
+  self-tests run in `script/verify.sh`.
+- `CatalogProjectionTests` cover Projection's ownership of sorting, filtering and selection
+  policy, and the hide (APP-085).
+- `CatalogWindowViewModelTests` and `CatalogWindowViewModelQueryIntentTests` (ARC-016) cover
+  the ViewModel as intent and task owner only.
+- `WindowStateApplyTests` and `ScopeWaitingWindowTests` (ARC-064, APP-084, APP-085) cover a
+  publication's apply costing in what changed, and the waiting pane; the `window.apply.*`
+  benchmarks in `OtosTests/BenchmarkTests.swift` measure it.
+
+## Retirement proof
+
+A product decision to support more than one main window, recorded in a superseding ADR,
+would retire the single-window model; that change contradicts ARC-014, which says it is a
+permanent invariant, so ARC-014 changes first. Moving one of the boundaries (for example
+projection back onto the MainActor) takes a measurement showing the responsiveness
+requirement it serves is met without it.
+
+## Reversal plan
+
+Reintroduce a session/browser split: a per-window model beside a shared session, a
+`WindowGroup` scene, and per-window projection state. The cost is ARC-014 and its guard,
+every `CatalogWindowViewModel` owner and test that assumes one window, and Settings' inputs,
+which would need to say which window they act for.

@@ -1,9 +1,9 @@
-# ADR 0053: Photo descriptions and On This Day titles, written by Apple's on-device model
+# 0053. Photo descriptions and On This Day titles, written by Apple's on-device model
 
-- Status: Accepted
+- Status: accepted
 - Date: 2026-11-14
 
-## Context
+## Context and problem
 
 A survey of what foundation models could do with Otos's photos
 (`docs/research/2026-11-14-foundation-models-for-media.md`) chose two uses (2026-11-14):
@@ -30,13 +30,70 @@ cost to the developer under 2 million downloads, a **daily per-user quota counte
 user's iCloud account** (higher with iCloud+), needs an internet connection, and is applied
 for on the developer website. An unsigned probe got `ModelManagerError 1046`.
 
-## MECE Decision Scope
+### MECE Decision Scope
 
 This ADR owns: what a description is written from, when it is written again, how it is stored
 and shown in the Info pane, and how On This Day's titles are written and shown. It references
 but does not own: the stored preview (ADR 0035); faces and people (ADR 0047); the text and
 scene labels read for search (ADR 0048); place names (ADR 0051); the Info pane (ADR 0050);
 On This Day (ADR 0049); the owner-state rules (ADR 0032, ADR 0033).
+
+## Decision drivers
+
+- The model knows which name is which face, so the description names the right person.
+- When any fact a description was written from changes, it is written again; no writer of
+  those facts knows descriptions exist.
+- No per-user quota spent: a library of ~19,000 photos is described without stopping.
+- Nothing to ship or download: the system model costs nothing.
+- Whom a failure is about is read from the framework's typed errors, never guessed.
+
+## Considered options
+
+### The on-device model, told the names, writing again on a changed fact (chosen)
+
+- Good: unlimited, offline and free; a sentence written with the names in reads better than
+  one patched afterwards.
+- Bad: a first pass over the reference library takes hours in the background, and
+  descriptions are English whatever the Mac's language.
+- Failure modes: an unavailable model stops the drain for 15 minutes and a busy one for a
+  minute; macOS updates change the model, and descriptions already written stay until a fact
+  changes.
+
+### Visual descriptions with face slots, names filled in when read
+
+- Good: no re-description on a rename.
+- Bad: re-description is the rule, and a sentence written with the names in reads better
+  than one patched afterwards.
+- Failure modes: patched sentences that read badly.
+
+### A run of failures across different stills read as the model failing
+
+- Good: no need to classify each error.
+- Bad: rejected: the framework's typed errors say whom a failure is about, so counting
+  failures would guess at a fact the error states.
+- Failure modes: it would hold the whole drain for a run of stills whose requests each
+  failed over their own photo.
+
+### Private Cloud Compute for descriptions
+
+- Good: a larger model and context.
+- Bad: rejected for the quota (above); it stays an option for a few requests, such as
+  titles, if the on-device model's quality proves short.
+- Failure modes: describing the library spends days of the user's quota and then stops.
+
+### A third-party captioner (LFM2.5-VL-450M)
+
+- Good: faster on the CPU.
+- Bad: a download, an ADR of its own and no better English; the system model costs nothing
+  to ship.
+- Failure modes: none recorded beyond the download.
+
+### Persisted titles
+
+- Good: titles shown without a request at launch.
+- Bad: their lifecycle is the day's, not an item's; a handful a launch is cheaper than a
+  table.
+- Failure modes: a table of titles that outlive their day.
 
 ## Decision
 
@@ -195,22 +252,6 @@ its revision, the facts or the model is measured on such a sample before it ship
 at a time. It never runs in `script/check.sh`: the photos never enter the repository, and the
 model's answers can change with the system model.
 
-## Alternatives Considered
-
-- **Visual descriptions with face slots, names filled in when read.** No re-description on a
-  rename, but re-description is the rule, and a sentence written with the names
-  in reads better than one patched afterwards.
-- **A run of failures across different stills read as the model failing.** Rejected: the
-  framework's typed errors say whom a failure is about, so counting failures would guess at a
-  fact the error states, and would hold the whole drain for a run of stills whose requests each
-  failed over their own photo.
-- **Private Cloud Compute for descriptions.** Rejected for the quota (above); it stays an
-  option for a few requests, such as titles, if the on-device model's quality proves short.
-- **A third-party captioner (LFM2.5-VL-450M).** Faster on the CPU, but a download, an ADR of its
-  own and no better English; the system model costs nothing to ship.
-- **Persisted titles.** Their lifecycle is the day's, not an item's; a handful a launch is
-  cheaper than a table.
-
 ## Consequences
 
 - A first pass over the reference library takes hours in the background; each change to a person
@@ -218,8 +259,33 @@ model's answers can change with the system model.
 - macOS updates change the model; descriptions already written stay until a fact changes.
 - Descriptions are English whatever the Mac's language.
 
-## Living Documentation Impact
+### Living Documentation Impact
 
 `docs/requirements.md` ENR-032, APP-077, APP-078 and APP-041; `docs/design/info-pane.md`,
 `docs/design/on-this-day.md`, DES-088 and DES-112; `docs/architecture.md`;
 `docs/research/2026-11-14-foundation-models-for-media.md` §7.
+
+## Confirmation
+
+- ENR-032 (descriptions) is validated by `OtosTests/PhotoDescriptionTests.swift`,
+  `OtosTests/CandidateWalkTests.swift` and `OtosTests/CatalogStoreQueryPlanTests.swift`.
+- APP-077 (Description in the Info pane) by `OtosTests/PhotoDescriptionTests.swift` and
+  `OtosTests/PhotoInfoTests.swift`; APP-078 (On This Day titles) by
+  `OtosTests/PhotoDescriptionTests.swift` and `OtosTests/OnThisDayPolicyTests.swift`.
+- The backoffs carry `time: backoff`, checked by `script/time-guard.sh` (ADR 0033).
+- What the model writes is measured by the eval (Decision), never in `script/check.sh`.
+  Review rule: a change to the prompt, its revision, the facts or the model is measured on
+  such a sample before it ships.
+
+## Retirement proof
+
+Retired only by a superseding ADR that shows a better writer (for example the on-device
+model's quality measured short on the eval, which reopens Private Cloud Compute for a few
+requests), or a product change that drops descriptions or titles.
+
+## Reversal plan
+
+Drop `PhotoDescriptionWriter` and `AnniversaryTitleWriter`, the `photo_description` table
+in a schema migration, the Info pane's Description section and the cards' title line; retire
+ENR-032, APP-077 and APP-078 and update DES-088 and DES-112. Descriptions are rebuildable
+overlay, so nothing the user made is lost; nothing else reads them.

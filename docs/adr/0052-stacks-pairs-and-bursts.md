@@ -1,9 +1,9 @@
-# ADR 0052: A RAW+JPEG pair and a burst are stacks, one photo until expanded
+# 0052. A RAW+JPEG pair and a burst are stacks, one photo until expanded
 
-- Status: Accepted
+- Status: accepted
 - Date: 2026-11-13
 
-## Context
+## Context and problem
 
 A camera set to RAW+JPEG writes each shot twice: `DSC01234.ARW` and `DSC01234.JPG` side by
 side. Otos catalogs every image as its own row, so the grid, On This Day, People, Places and
@@ -33,7 +33,7 @@ Decided on 2026-11-13:
 ADR 0041 already makes a Live Photo one item: the motion movie is hidden by an SQL rule
 evaluated where it is used, and Move to Trash takes both files.
 
-## MECE Decision Scope
+### MECE Decision Scope
 
 This ADR owns: what makes a stack; the key member and the stored choice of it; collapsing and
 expanding; which member each action uses; how a stack counts; and the stem key.
@@ -42,6 +42,109 @@ It references but does not own: Live Photos (ADR 0041), which stay one item that
 expands, because the movie is not a photo to choose; duplicates (ADR 0042), which group copies
 and never stacks; the overlay lifecycle (ADR 0008); the tile and loupe surfaces
 (`docs/design/design-system.md`).
+
+## Decision drivers
+
+- A stack is derived from facts, never authored: no second source of truth that drifts
+  from the files (ADR 0008).
+- One path per action: expanding in place, never a second browser.
+- A wrong stack hides photos, so a stack forms only from a fact that names it.
+- Expanding never re-queries and never clears the selection.
+- One owner of the stem key, following the volume's case and normalization (ARC-056).
+
+## Considered options
+
+How stacks are formed and hidden:
+
+### Derive stacks in Swift from read candidates, collapse them in projection (chosen)
+
+- Good: nothing about a stack is stored; expanding re-collapses the order already read, so
+  it never re-queries and never clears the selection; the rule applies the volume's own stem
+  equality.
+- Bad: every count reads stacks, so a consumer that counts asset IDs directly changes to
+  count stack keys; the Store reads every candidate still with the order.
+- Failure modes: stacking every import batch costs hundreds of milliseconds a pass, so only
+  the batches the window shows are counted.
+
+### Hide members in the scope SQL, as Live Photos are
+
+- Good: counts would be right for free.
+- Bad: expanding would need a new query and a scope change.
+- Failure modes: expanding clears the selection.
+
+### Store stacks as rows
+
+- Good: a stack read once, not derived on each read.
+- Bad: a stack is a fact of file names and capture metadata; storing it would make a second
+  source of truth.
+- Failure modes: stored stacks drift from the files.
+
+### Evaluate the pair rule in SQL, as `LivePhotoSQL` is
+
+- Good: the pairs decided where they are read.
+- Bad: SQLite's `lower()` folds ASCII only, so SQL could not apply the volume's own stem
+  equality; the rule runs in Swift over candidates SQL reads, cutting each candidate's
+  stored name key (ARC-056).
+- Failure modes: names that differ only beyond ASCII case would not pair.
+
+Which file of a pair is shown, and what the choice is called:
+
+### The camera JPEG by default, with Make Key Photo (chosen)
+
+- Good: Otos shows the camera JPEG, as Apple Photos does, and switching to the RAW is
+  prominent.
+- Bad: a Lightroom Classic user sees the JPEG first.
+- Failure modes: when the chosen member is gone, the default applies again.
+
+### Show the RAW by default, as Lightroom Classic does
+
+- Good: familiar from Lightroom Classic.
+- Bad: Otos shows the camera JPEG, as Apple Photos does.
+- Failure modes: none recorded.
+
+### Apple's "Use RAW as Original"
+
+- Good: Apple Photos' own name for the choice.
+- Bad: "Original" already names a photo without its edit in Otos.
+- Failure modes: one word for two things.
+
+Where a burst expands:
+
+### In place in the grid, as in Lightroom Classic (chosen)
+
+- Good: expanding in place keeps one path per action.
+- Bad: an expanded burst's frames take a band of the grid.
+- Failure modes: none recorded.
+
+### A separate burst view (Apple, Google)
+
+- Good: familiar from Apple Photos and Google Photos.
+- Bad: a second browser duplicates every action.
+- Failure modes: two paths per action that disagree.
+
+How camera bursts stack:
+
+### Camera frames do not stack until a fact names the sequence (chosen)
+
+- Good: no stack hides a photo it should not.
+- Bad: a camera's burst shows frame by frame.
+- Failure modes: none beyond the missing stack.
+
+### Group camera bursts by time
+
+- Good: works for any camera.
+- Bad: the reference library shows no gap that separates burst frames from quick single
+  shots: stacking at 0.15 s joins 0.8 % of shots, at 0.5 s 29.4 %. The camera already
+  records what it did.
+- Failure modes: a wrong stack hides photos.
+
+### Bound a camera burst by its file numbers
+
+- Good: no metadata to read.
+- Bad: Otos's import naming removes the camera's counter, and the a6700 records no serial
+  Otos reads (`docs/research/2026-11-13-camera-burst-detection.md`).
+- Failure modes: its `_NNN` suffix or a counter reset makes frames of two bursts satisfy the
+  rule.
 
 ## Decision
 
@@ -138,27 +241,6 @@ first: a stack collapses only when two or more of its units match, and its tile 
 member when that matches, else its first matching member; a single matching member shows as
 an ordinary photo. The duplicates scope never collapses.
 
-## Rejected alternatives
-
-- **Hide members in the scope SQL, as Live Photos are.** Counts would be right for free, but
-  expanding would need a new query and a scope change, which clears the selection.
-- **Store stacks as rows.** A stack is a fact of file names and capture metadata; storing it
-  would make a second source of truth that drifts from the files.
-- **Evaluate the pair rule in SQL, as `LivePhotoSQL` is.** SQLite's `lower()` folds ASCII
-  only, so SQL could not apply the volume's own stem equality; the rule runs in Swift over
-  candidates SQL reads, cutting each candidate's stored name key (ARC-056).
-- **Show the RAW by default, as Lightroom Classic does.** Otos shows the camera JPEG, as
-  Apple Photos does.
-- **A separate burst view (Apple, Google).** A second browser duplicates every action; expanding
-  in place keeps one path per action.
-- **Apple's "Use RAW as Original".** "Original" already names a photo without its edit in Otos.
-- **Group camera bursts by time.** The reference library shows no gap that separates burst frames
-  from quick single shots: stacking at 0.15 s joins 0.8 % of shots, at 0.5 s 29.4 %. A wrong
-  stack hides photos, and the camera already records what it did.
-- **Bound a camera burst by its file numbers.** Otos's import naming removes the camera's
-  counter, and its `_NNN` suffix or a counter reset makes frames of two bursts satisfy the
-  rule; the a6700 records no serial Otos reads (`docs/research/2026-11-13-camera-burst-detection.md`).
-
 ## Consequences
 
 - The grid shows 5 338 fewer tiles on the reference library, and On This Day stops doubling.
@@ -170,3 +252,33 @@ an ordinary photo. The duplicates scope never collapses.
 - A camera's burst shows frame by frame, as before it was read.
 - The stem key change can pair a companion or naming bundle that differs only in Unicode
   normalization on a case-insensitive volume, where Finder already treats the names as equal.
+
+## Confirmation
+
+- APP-094 (stacks) is validated by `OtosTests/PhotoStackTests.swift` and
+  `OtosTests/PhotoStackStoreTests.swift`.
+- ARC-062 (the candidate read and its plans) by `OtosTests/PhotoStackCandidateTests.swift`,
+  `OtosTests/CatalogStoreQueryPlanTests.swift` and
+  `OtosTests/CatalogStoreSchemaMigrationTests.swift`, with the stack suites.
+- ARC-056 (the one stem key) by `OtosTests/CatalogStoreTests.swift`,
+  `OtosTests/ReorganizationPlannerTests.swift`, `OtosTests/MediaTransferPlannerTests.swift`,
+  `OtosTests/LibraryReorganizationRunnerTests.swift` and the migration suite; ARC-045
+  (companions) by `OtosTests/MediaCompanionInventoryTests.swift` and
+  `OtosTests/MediaEligibilityTests.swift`.
+- Review rule: no stack table and no stack stored as rows; camera frames do not stack by
+  time or file number.
+
+## Retirement proof
+
+Retired only by a superseding ADR that shows stacks cannot stay derived (for example a
+measurement where reading every candidate with the order breaks the window's read budget on
+the reference library), or a product change that drops one photo per pair or burst. Camera
+bursts stacking needs a fact the library reads that names a sequence, not a retirement.
+
+## Reversal plan
+
+Turning pairs off is already a setting (`RawPairing.separate`). To remove stacks: drop
+`PhotoStackRule`, the projection's collapse pass and the expand intent, and count asset IDs
+again; drop `stack_key_chosen_at_unix_ms`, `burst_key_chosen_at_unix_ms` and
+`burst_identifier` in a schema migration (the key choices are lost); retire APP-094 and
+ARC-062. The one stem key (ARC-056) stays, since companions and naming bundles use it.

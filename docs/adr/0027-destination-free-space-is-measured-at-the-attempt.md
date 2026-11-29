@@ -1,7 +1,100 @@
-# ADR 0027: Destination Free Space Is Measured Only At The Attempt
+# 0027. Destination Free Space Is Measured Only At The Attempt
 
-- Status: Accepted
+- Status: accepted
 - Date: 2026-09-13
+
+## Context and problem
+
+A user clicked `Import 38 Items` on a card that could not fit and saw nothing:
+the run was refused before any byte by a run-level precheck, and the refusal was
+drawn for 24 ms before a speculative re-plan erased it. Four days later the card
+had grown to 680 items / 54.8 GB against 37.7 GB free — both sides of the
+comparison had moved, and neither move was observable from inside Otos.
+
+The research behind this decision
+(`docs/research/2026-09-09-destination-free-space-and-import-failure-recovery.md`)
+established three platform facts:
+
+1. macOS offers no notification for free space crossing an app-defined threshold.
+   `diskspaced` fires at system thresholds; `NSBundleResourceRequestLowDiskSpace` is
+   On-Demand-Resources-specific; FSEvents carries no capacity. Sampling is the only
+   mechanism that exists.
+2. The capacity figure is not authoritative at the instant it is read: it is
+   CacheDelete's cached calculation, documented reporting 100 GB available while a
+   copy was refused, and macOS returns `ENOSPC` while `deleted` is purging.
+3. Prior art (Lightroom Classic) does not predict; it advises, guards at the
+   attempt, and reports a partial outcome mid-run.
+
+The decision on 2026-09-13 followed: import as much as fits, stop at a
+floor, make the stop a designed and resumable outcome.
+
+## Decision drivers
+
+- The capacity figure is unobservable as it changes and unreliable when read, so nothing may
+  be gated on it.
+- An import does as much as fits and stops in a designed, resumable outcome.
+- The volume keeps a floor of free space, short of where macOS itself starts failing.
+- What landed is a contiguous prefix in plan order, which the bar can count.
+- One constant and one check for every owner that writes.
+
+## Considered options
+
+### Check the floor at each entry's attempt and stop at the first breach (chosen)
+
+- Good: imports as much as fits; the stop is a partial batch the next plan resumes; the
+  figure's unreliability errs only toward stopping early.
+- Bad: no forecast is shown; a stale-low figure stops a little early.
+- Failure modes: a stale-high figure is caught by the `ENOSPC` backstop one entry later; a
+  volume that reports no capacity has `ENOSPC` as its only guard, and its log says so.
+
+### A run-level precheck that refuses when the whole plan does not fit
+
+- Good: the user learns before any byte is copied.
+- Bad: forbidden by the rule, and it could refuse falsely (finding 2) with no override.
+- Failure modes: a refusal drawn for 24 ms and erased by a re-plan, as the user in the context
+  saw.
+
+### Sampling free space on a timer, or a free-space service
+
+- Good: a fresher figure between attempts.
+- Bad: freshness cannot become a guarantee — the disk can change between the last sample and
+  the write — so it buys nothing reliable while adding an owner, a lifetime and a cadence.
+- Failure modes: a write fails for space after a sample said it fit.
+
+### Free space on `MediaOperationPlanTotals`
+
+- Good: the figure travels with the plan the bar already shows.
+- Bad: the plan describes one destination folder and revises on namespace/naming changes;
+  free space is a whole-volume fact with an unrelated change rate.
+- Failure modes: a sample riding the plan cadence is freshest when it does not matter and
+  stalest when it does.
+
+### A blocking "won't fit" Ready variant
+
+- Good: none the ADR records beyond warning before the act.
+- Bad: a gate raised from an unobservable, unreliable number can never be cleared truthfully.
+- Failure modes: the import stays blocked after space was freed.
+
+### Skipping a non-fitting entry and continuing with smaller ones
+
+- Good: more entries land.
+- Bad: produces a size-selected scatter instead of a contiguous prefix in plan order; "the
+  first N were imported" is what the bar counts and what the user can reason about.
+- Failure modes: the user cannot tell which items are still only on the card.
+
+### Stopping only on `ENOSPC`
+
+- Good: no figure to read at all.
+- Bad: leaves the volume at zero, where macOS itself starts failing ordinary operations
+  (~135 MB) and warns the user (~1 GB).
+- Failure modes: the whole machine runs out of space, not just the import.
+
+### Treating the floor stop as a failure (state G)
+
+- Good: none the ADR records beyond reusing the failure UI.
+- Bad: nothing went wrong that `Try Again` could fix; the run did what it was designed to do.
+  Cancel already has the right shape: partial batch, never clean, remainder re-planned.
+- Failure modes: the user retries an import that stops at the same place.
 
 ## Decision
 
@@ -81,53 +174,6 @@ never started. A held download is offered again after the enrichment schedule's 
 recheck (`time: poll`), because macOS reports no free-space change at an app-defined
 threshold.
 
-## Context
-
-A user clicked `Import 38 Items` on a card that could not fit and saw nothing:
-the run was refused before any byte by a run-level precheck, and the refusal was
-drawn for 24 ms before a speculative re-plan erased it. Four days later the card
-had grown to 680 items / 54.8 GB against 37.7 GB free — both sides of the
-comparison had moved, and neither move was observable from inside Otos.
-
-The research behind this decision
-(`docs/research/2026-09-09-destination-free-space-and-import-failure-recovery.md`)
-established three platform facts:
-
-1. macOS offers no notification for free space crossing an app-defined threshold.
-   `diskspaced` fires at system thresholds; `NSBundleResourceRequestLowDiskSpace` is
-   On-Demand-Resources-specific; FSEvents carries no capacity. Sampling is the only
-   mechanism that exists.
-2. The capacity figure is not authoritative at the instant it is read: it is
-   CacheDelete's cached calculation, documented reporting 100 GB available while a
-   copy was refused, and macOS returns `ENOSPC` while `deleted` is purging.
-3. Prior art (Lightroom Classic) does not predict; it advises, guards at the
-   attempt, and reports a partial outcome mid-run.
-
-The decision on 2026-09-13 followed: import as much as fits, stop at a
-floor, make the stop a designed and resumable outcome.
-
-## Rejected alternatives
-
-- **A run-level precheck that refuses when the whole plan does not fit.** Forbidden
-  by the rule, and it could refuse falsely (finding 2) with no override.
-- **Sampling free space on a timer, or a free-space service.** Freshness cannot
-  become a guarantee — the disk can change between the last sample and the write —
-  so it buys nothing reliable while adding an owner, a lifetime and a cadence.
-- **Free space on `MediaOperationPlanTotals`.** The plan describes one destination
-  folder and revises on namespace/naming changes; free space is a whole-volume fact
-  with an unrelated change rate. A sample riding the plan cadence is freshest when
-  it does not matter and stalest when it does.
-- **A blocking "won't fit" Ready variant.** A gate raised from an unobservable,
-  unreliable number can never be cleared truthfully.
-- **Skipping a non-fitting entry and continuing with smaller ones.** Produces a
-  size-selected scatter instead of a contiguous prefix in plan order; "the first N
-  were imported" is what the bar counts and what the user can reason about.
-- **Stopping only on `ENOSPC`.** Leaves the volume at zero, where macOS itself
-  starts failing ordinary operations (~135 MB) and warns the user (~1 GB).
-- **Treating the floor stop as a failure (state G).** Nothing went wrong that
-  `Try Again` could fix; the run did what it was designed to do. Cancel already has
-  the right shape: partial batch, never clean, remainder re-planned.
-
 ## Consequences
 
 - No forecast is ever shown, so partial completion must be honest: the Stopped bar
@@ -157,3 +203,26 @@ floor, make the stop a designed and resumable outcome.
   37.7 GB available` — sampled by the coordinator on each Ready publish with the
   same reader the floor uses. It is two measured values and this rule, not a
   forecast; it gates nothing and the act stays the whole plan.
+
+## Confirmation
+
+ARC-047's floor rule is validated by `OtosTests/MediaImportExecutorTests.swift` and
+`OtosTests/MediaOperationCoordinatorAdversarialTests.swift`; the ledger by
+`OtosTests/FreeSpaceLedgerTests.swift` (APP-029). The other owners' floor checks are covered
+by `OtosTests/MaterializationCoordinatorTests.swift`, `OtosTests/MediaTrashCoordinatorTests.swift`,
+`OtosTests/ExportTests.swift`, `OtosTests/FaceVectorsTests.swift` and
+`OtosTests/PeopleStoreTests.swift`. Every timed read is tagged `time: poll` and checked by
+`script/time-guard.sh` (ADR 0033). Review rule: free space on a plan, a control gated on it,
+or a `VolumeCapacityReader` with a default contradicts this ADR.
+
+## Retirement proof
+
+macOS offering a reliable, observable free-space figure (a notification at an app-defined
+threshold and a capacity that is authoritative when read) would let a forecast be honest; a
+superseding ADR would have to show both.
+
+## Reversal plan
+
+A run-level forecast would add a free-space figure to the plan and a gate to Ready, which the
+research shows can refuse falsely; undoing the per-attempt check removes `FreeSpaceLedger`
+and the `diskFloor` stop reason and changes ARC-047 and every owner listed above.

@@ -1,10 +1,9 @@
-# ADR 0023 — Test architecture: an OtosKit framework, an unhosted bundle, and an in-memory preference store
+# 0023. Test architecture: an OtosKit framework, an unhosted bundle, and an in-memory preference store
 
-## Status
+- Status: accepted
+- Date: 2026-08-17
 
-Accepted.
-
-## Context
+## Context and problem
 
 `OtosTests` was a **hosted** bundle: `TEST_HOST` launched `Otos.app`, so `@main
 struct OtosApp` and a live `NSApplication` run loop existed inside every test
@@ -34,6 +33,83 @@ all traceable to hosting:
 3. **The leak's cause was `PreferencesDomain.suite` minting a real
    `UserDefaults(suiteName:)`.** Every `.suite(<unique>)` domain — one per test
    — wrote a real cfprefsd-backed plist, regardless of hosting.
+
+## Decision drivers
+
+- No test process can reach production data, by construction rather than by policing.
+- Tests that touch no UI state pay no main-actor queueing.
+- A crashed or interrupted run leaves no debris (no cfprefsd plists, no cleanup to skip).
+- Each file belongs to exactly one target, with no membership list to maintain.
+- No `@unchecked Sendable` or `nonisolated(unsafe)` escape (ARC-042).
+
+## Considered options
+
+How the test bundle reaches the code:
+
+### An OtosKit framework that the app and an unhosted test bundle both link (chosen)
+
+- Good: no `NSApplication` or `OtosApp` in a test process; tests run in genuinely parallel
+  processes; production data is out of reach.
+- Bad: one `public` declaration (`OtosApp`) and a framework target to keep; Xcode 27 beta
+  build-system bugs needed workarounds.
+- Failure modes: genuine parallelism made latent test-isolation and window-hosting faults
+  reachable (see Consequences).
+
+### Keep the hosted bundle (the arrangement the Context measures)
+
+- Good: no project restructuring.
+- Bad: the main actor is the bottleneck, and the hosting hazard needs policing scripts and
+  hand-written cleanup.
+- Failure modes: 1,343 leaked preference domains; runs that collapse from ~96 s to 703 s and
+  1534 s.
+
+### Fix the bridging header without unhosting
+
+- Good: keeps the hosted bundle.
+- Bad: Increment 2's own attempt proved this insufficient: the full suite crashed broadly and
+  non-deterministically inside Swift Testing's own runtime (`Runner._applyScopingTraits`) once
+  `OtosKit` existed but the bundle stayed hosted — confirmed by bisection (unhosting alone, as
+  a diagnostic probe, eliminated the crash: 738 pass / 1 fail / 0 crashes unhosted vs. dozens
+  of restart-exhausted crashes hosted). A framework-shaped app and a hosted test bundle are
+  incompatible in this toolchain; increments 2 and 3 landed together for exactly this reason.
+- Failure modes: a suite that crashes non-deterministically.
+
+### Split into `OtosCore` + `OtosUI` now
+
+- Good: `guard-view-passivity.sh`'s grep-based check could become a link-time fact (a view
+  target that never links GRDB cannot call SQLite).
+- Bad: more restructuring than the test problem needs. Explicitly deferred — see Defers below.
+- Failure modes: none recorded; not attempted.
+
+How tests get preferences:
+
+### A `PreferenceStore` protocol with in-memory `.suite` domains (chosen)
+
+- Good: no cfprefsd writes and nothing to clean up; `UserDefaults` conforms with zero extra
+  code.
+- Bad: five type-specific slots, one per concrete type this codebase stores.
+- Failure modes: a value of a new type needs a new slot.
+
+### Real `UserDefaults` suites with better cleanup
+
+- Good: tests exercise the real store.
+- Bad: rather than eliminating cfprefsd writes at the source, it cleans up after them. Rejected
+  on the same grounds ADR 0020 already rejected "clean up after the fact": a crashed or
+  interrupted run skips its own cleanup, and the run that matters most is exactly the one that
+  leaves debris.
+- Failure modes: leaked preference domains.
+
+### A name-keyed `Mutex<[String: Any]>` for the in-memory store
+
+- Good: one slot for every type.
+- Bad: `Sendable` is a marker protocol with no runtime witness table — an already-erased `Any`
+  parameter can never be dynamically cast to `any Sendable` to prove itself safe to cross
+  `Mutex.withLock`'s `sending` closure boundary (the compiler rejects exactly that cast:
+  "marker protocol 'Sendable' cannot be used in a conditional cast"). `ARC-042` (a hard
+  `verify.sh` gate, not a style preference) forbids the `@unchecked Sendable`/
+  `nonisolated(unsafe)` escapes that would otherwise dodge the question. Five type-specific
+  slots, each statically Sendable, sidestep it entirely.
+- Failure modes: does not compile without an unchecked escape.
 
 ## Decision
 
@@ -113,35 +189,6 @@ foreground, since none of them touch `build/DerivedData` or Xcode state.
 `requirements-authority-check.sh self-test` — identical output every run,
 ~15.5 s — only runs when that script itself differs from `origin/main`.
 
-## Rejected alternatives
-
-- **Fix the bridging header without unhosting.** Increment 2's own attempt
-  proved this insufficient: the full suite crashed broadly and
-  non-deterministically inside Swift Testing's own runtime
-  (`Runner._applyScopingTraits`) once `OtosKit` existed but the bundle stayed
-  hosted — confirmed by bisection (unhosting alone, as a diagnostic probe,
-  eliminated the crash: 738 pass / 1 fail / 0 crashes unhosted vs. dozens of
-  restart-exhausted crashes hosted). A framework-shaped app and a hosted test
-  bundle are incompatible in this toolchain; increments 2 and 3 landed
-  together for exactly this reason.
-- **Split into `OtosCore` + `OtosUI` now**, so `guard-view-passivity.sh`'s
-  grep-based check could become a link-time fact (a view target that never
-  links GRDB cannot call SQLite). Explicitly deferred — see Defers below.
-- **Real `UserDefaults` suites with better cleanup**, rather than eliminating
-  cfprefsd writes at the source. Rejected on the same grounds ADR 0020 already
-  rejected "clean up after the fact": a crashed or interrupted run skips its
-  own cleanup, and the run that matters most is exactly the one that leaves
-  debris.
-- **A name-keyed `Mutex<[String: Any]>` for the in-memory store.** `Sendable`
-  is a marker protocol with no runtime witness table — an already-erased
-  `Any` parameter can never be dynamically cast to `any Sendable` to prove
-  itself safe to cross `Mutex.withLock`'s `sending` closure boundary (the
-  compiler rejects exactly that cast: "marker protocol 'Sendable' cannot be
-  used in a conditional cast"). `ARC-042` (a hard `verify.sh` gate, not a
-  style preference) forbids the `@unchecked Sendable`/`nonisolated(unsafe)`
-  escapes that would otherwise dodge the question. Five type-specific slots,
-  each statically Sendable, sidestep it entirely.
-
 ## Consequences
 
 - `Otos.xcodeproj` has three targets: `OtosKit`, `Otos`, `OtosTests`.
@@ -208,7 +255,7 @@ foreground, since none of them touch `build/DerivedData` or Xcode state.
   `isolated deinit` (main-actor, where `NSWindow` requires it); inline windows
   close via `defer`.
 
-## Defers
+### Defers
 
 - **Splitting `OtosKit` into `OtosCore` and `OtosUI`**, so
   `guard-view-passivity.sh`'s grep-based check could become a link-time fact
@@ -223,3 +270,28 @@ foreground, since none of them touch `build/DerivedData` or Xcode state.
 - **Production data locations and the read-only smoke seam** — ADR 0020,
   unchanged in substance; only its Defers entry for test-process isolation
   now points here instead of forward.
+
+## Confirmation
+
+- `script/guard-app-folder.sh`, in `script/check.sh`'s fast gates, fails on any file under
+  `Otos/` other than `main.swift`, `Assets.xcassets/` and `Otos.icon/`.
+- ARC-042: `script/check-no-unchecked-sendable.sh` and its self-test.
+- `PreferencesDomainTests` proves two actors given the same domain by name see each other's
+  writes.
+- Window-hosting suites are nested in the `.serialized` parent `AppKitWindowTests`.
+- Review rule: a second `public` declaration needs its own justification; no test sets
+  `TEST_HOST` or `BUNDLE_LOADER`.
+
+## Retirement proof
+
+A toolchain in which a hosted bundle runs a framework-shaped app without crashing and without
+reaching production data, or a split into `OtosCore` and `OtosUI` (Defers), shown in a
+superseding ADR with measured `script/verify.sh` timings.
+
+## Reversal plan
+
+Re-hosting means setting `TEST_HOST`/`BUNDLE_LOADER` again, `@testable import Otos` in every
+test file, folding `OtosKit/` back into the app target, and restoring the production-data and
+preference-domain policing this ADR made unnecessary. Days of work, and it brings back the
+crash the bridging-header attempt found; not a reversal anyone should make without a new
+toolchain.

@@ -1,10 +1,9 @@
-# ADR 0020 — Production data locations are named at the entry point, and the smoke seam is read-only
+# 0020. Production data locations are named at the entry point, and the smoke seam is read-only
 
-## Status
+- Status: accepted
+- Date: 2026-08-06
 
-Accepted.
-
-## Context
+## Context and problem
 
 Otos is an unsandboxed macOS app whose product data — the SQLite catalog, the
 thumbnail/metadata overlay, and `UserDefaults` — lives at one well-known place per
@@ -29,6 +28,91 @@ the directory and remained visible in the product sidebar.
 
 The shared failure is not "tests were careless." It is that reaching production
 data required *no decision*: it was what happened when nobody said otherwise.
+
+## Decision drivers
+
+- Reaching production data requires a decision someone writes down; it is never what happens
+  when nobody says otherwise.
+- A developer seam may steer what the app looks at, never change what the user configured.
+- Safety holds under automation: a crashed or interrupted run leaves nothing behind.
+- Smoke runs keep their value against the real library at real scale.
+- Busy state that protects an in-flight operation survives log rotation, drops and reboots.
+
+## Considered options
+
+Where production data locations come from:
+
+### Name them once at the entry point, as required parameters everywhere else (chosen)
+
+- Good: a caller cannot reach production data by omitting an argument; the omission is a
+  compile error.
+- Bad: every type that persists data needs its location named at a call site.
+- Failure modes: none at runtime; a missing location does not compile.
+
+### Clean up after the fact in a teardown hook
+
+- Good: deletes stray preference domains and catalog rows after each run.
+- Bad: treats the symptom and leaves the window open: a crashed or interrupted run skips its own
+  cleanup, and the run that matters most — the one that failed — is exactly the one that leaves
+  debris. It also cannot undo a production scan that already happened.
+- Failure modes: the failed run, the one that matters most, leaves debris.
+
+### Detect XCTest at runtime and branch data locations
+
+- Good: no change to construction signatures.
+- Bad: A runtime `am-I-under-test` check as *the mechanism* puts a conditional in the middle of
+  production construction and makes the production path the fallback, which is the same shape as the
+  bug. Otos has no such check: the unhosted test bundle never runs the app's entry point, so nothing
+  in the product asks whether it runs under test.
+- Failure modes: the production path is what a missed check falls back to.
+
+### A dependency-injection container
+
+- Good: one registry of locations.
+- Bad: A registry of locations resolved by key reintroduces defaulting with more ceremony: a caller
+  that asks for a key nobody registered still gets something. Required parameters make the omission
+  a compile error instead.
+- Failure modes: a caller that asks for a key nobody registered still gets something.
+
+What the smoke seam may do:
+
+### A read-only seam that selects an already-registered root (chosen)
+
+- Good: keeps running against the real library and removes the hazard.
+- Bad: a smoke run against a path that is not registered fails, listing the registered roots.
+- Failure modes: none that change the user's configuration.
+
+### Keeping the smoke seam able to add a root, guarded by a confirmation
+
+- Good: a smoke run can point at any folder.
+- Bad: A confirmation a script must answer is a confirmation a script will answer. The seam either
+  can modify the user's configuration or it cannot; making it unable to is the only version that
+  holds under automation.
+- Failure modes: a scratch directory registered as a library in the user's catalog.
+
+### Deleting the smoke seam entirely
+
+- Good: no developer path into the product at all.
+- Bad: Running against the real library is the point — synthetic fixtures do not reproduce
+  cloud-placeholder behavior or 16k-item scroll load. A read-only seam keeps the value and
+  removes the hazard.
+- Failure modes: real-scale behavior goes unexercised.
+
+What tells developer tooling that an operation is in flight:
+
+### The durable operational journal, read through `sqlite3 -readonly` (chosen)
+
+- Good: survives window, drop, and reboot, and already drives import/reorganization recovery.
+- Bad: tooling reads the catalog's tables directly.
+- Failure modes: any `SQLITE_BUSY`, `SQLITE_CORRUPT`, or missing-table error counts as busy.
+
+### Scraping `log show --last 5m` for busy state
+
+- Good: needs no catalog access.
+- Bad: Global last-line-wins, 5-minute truncation, and daemon-drop false-idle could each report idle
+  during a live operation and `kill` the app mid-`copyfile(3)` or mid-move. The journal survives
+  window, drop, and reboot, and already drives import/reorganization recovery.
+- Failure modes: the app killed mid-`copyfile(3)` or mid-move.
 
 ## Decision
 
@@ -130,34 +214,6 @@ single `Otos` process is never `kill`ed while any journal row exists, even for a
 different root — per-root output is diagnostic only. `is_import_active` remains as an
 alias.
 
-## Rejected alternatives
-
-- **Clean up after the fact in a teardown hook.** Deleting stray preference domains
-  and catalog rows after each run treats the symptom and leaves the window open: a
-  crashed or interrupted run skips its own cleanup, and the run that matters most —
-  the one that failed — is exactly the one that leaves debris. It also cannot undo a
-  production scan that already happened.
-- **Detect XCTest at runtime and branch data locations.** A runtime
-  `am-I-under-test` check as *the mechanism* puts a conditional in the middle of
-  production construction and makes the production path the fallback, which is the
-  same shape as the bug. Otos has no such check: the unhosted test bundle never runs
-  the app's entry point, so nothing in the product asks whether it runs under test.
-- **A dependency-injection container.** A registry of locations resolved by key
-  reintroduces defaulting with more ceremony: a caller that asks for a key nobody
-  registered still gets something. Required parameters make the omission a compile
-  error instead.
-- **Keeping the smoke seam able to add a root, guarded by a confirmation.** A
-  confirmation a script must answer is a confirmation a script will answer. The seam
-  either can modify the user's configuration or it cannot; making it unable to is
-  the only version that holds under automation.
-- **Deleting the smoke seam entirely.** Running against the real library is the
-  point — synthetic fixtures do not reproduce cloud-placeholder behavior or 16k-item
-  scroll load. A read-only seam keeps the value and removes the hazard.
-- **Scraping `log show --last 5m` for busy state.** Global last-line-wins, 5-minute
-  truncation, and daemon-drop false-idle could each report idle during a live
-  operation and `kill` the app mid-`copyfile(3)` or mid-move. The journal survives
-  window, drop, and reboot, and already drives import/reorganization recovery.
-
 ## Consequences
 
 - Adding a type that persists data requires naming its location at a call site; there
@@ -176,9 +232,33 @@ alias.
 - A smoke run refuses to `kill` the app while any operational journal row exists, so
   an in-flight import or reorganization is never interrupted by developer tooling.
 
-## Defers
+### Defers
 
 - **Where overlay lives and when it is purged** — ADR 0008.
 - **Test-suite process isolation mechanics** beyond data locations — ADR 0023.
   This ADR owns *where* data lives; ADR 0023 owns whether the test bundle is
   hosted and how a `PreferencesDomain` value resolves to a concrete store.
+
+## Confirmation
+
+- ARC-002A: `script/guard-smoke-run-busy.sh` and its self-test (the journal predicate in
+  `script/lib/operational-busy.sh`).
+- `SmokeLibrarySelectionTests` pin the read-only seam; `PreferencesDomainTests` the
+  session-only store; `SmokeTourTests` the tour.
+- SwiftLint rule `preferences_outside_their_domain` (`.swiftlint.yml`): no code but the domain
+  names `UserDefaults.standard`.
+- Review rule: no type defaults a production data location; only `OtosApp` names one; every
+  smoke and sandbox seam is `#if DEBUG`.
+
+## Retirement proof
+
+A test or smoke harness that cannot reach production data by any path, such as a sandboxed
+app container per install, shown in a superseding ADR.
+
+## Reversal plan
+
+Restoring defaulted locations would mean adding default arguments back across the
+construction chain and is not a reversal anyone should make. Letting the smoke seam register a
+root again means one more intent call in `SmokeLibrarySelection` and a product decision that
+developer tooling may change the user's configuration. Replacing the journal predicate changes
+`script/lib/operational-busy.sh` and its three callers.

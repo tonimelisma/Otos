@@ -1,10 +1,9 @@
-# ADR 0013: Removable And Device Sources
+# 0013. Removable And Device Sources
 
-## Status
+- Status: accepted
+- Date: 2026-07-06
 
-Accepted
-
-## Context
+## Context and problem
 
 Otos already treats the filesystem as the source of truth and stores catalog
 overlay as a subordinate projection. Fixed library roots are normalized
@@ -13,7 +12,7 @@ shape: cards and cameras appear and disappear, should not pollute the fixed
 library view, and still need retained overlay while the source is temporarily
 absent.
 
-Two source families are now implemented:
+Two source families are implemented:
 
 - Removable volumes that mount in the filesystem and can be scanned with the same
   read-only filesystem scanner used for fixed libraries.
@@ -23,7 +22,7 @@ Two source families are now implemented:
 
 This decision supports APP-016 through APP-018 and ENR-011.
 
-## MECE Decision Scope
+### MECE Decision Scope
 
 This ADR owns:
 
@@ -60,6 +59,50 @@ Adjacent decisions requiring separate ADRs or specs:
   folder.
 - A future metadata inspector or preview/original-load path.
 - Provider-specific camera controls beyond ImageCapture catalog/thumbnail/download.
+
+## Decision drivers
+
+- Media identity stays `(root path, relative path)`; Otos invents no durable asset IDs,
+  fingerprints, sidecars or import copies.
+- Overlay survives an expected disconnect, and a returning source shows only what this
+  attachment has read.
+- All Media keeps its meaning as the fixed user library.
+- One owner per fact: platform monitors report events; `CatalogStore` owns persistence,
+  availability, leases and overlay lifecycle.
+- Originals on cards and cameras are never modified, and enrichment of a card costs no full
+  read of it.
+
+## Considered options
+
+### One root table with source metadata, removable roots outside All Media (chosen)
+
+- Good: the schema stays small and direct; scan, projection, enrichment and overlay code
+  serve every source; identity remaps the current path when a volume returns elsewhere.
+- Bad: every All Media query filters on `kind == library`; a camera needs a local staging root
+  because ImageCapture is not a filesystem.
+- Failure modes: a partial ImageCapture snapshot could look like deletions, so deletion
+  reconciliation runs only after a stable snapshot; a path two camera items claim is cataloged
+  for neither and logged.
+
+### Parallel volume and camera tables
+
+- Good: each source family's columns live apart.
+- Bad: a second and third root model beside the library roots, with their own identity, scan
+  and overlay paths.
+- Failure modes: lifecycle rules that drift between the tables.
+
+### Stage removable volumes wholesale to local cache, as MTP cameras are
+
+- Good: enrichment reads local disk only.
+- Bad: a full read of the card at attach, and its disk cost; a removable volume is a real
+  filesystem that can be read in place. This remains an open disk-cost tradeoff (Decision 7).
+- Failure modes: a card's whole size copied to local disk before anything is shown.
+
+### Re-run the whole camera attach flow for every add, remove or rename report
+
+- Good: one code path for attach and change.
+- Bad: re-requests every thumbnail and re-queues every staging seed (Decision 5).
+- Failure modes: a busy camera floods thumbnail and staging work.
 
 ## Decision
 
@@ -210,7 +253,7 @@ Adjacent decisions requiring separate ADRs or specs:
 - Hardware smoke still requires real devices. Unit coverage pins policy, source
   projection, store remap/detach behavior, and staging order.
 
-## Verification
+## Confirmation
 
 - `OtosTests/CatalogStoreRemovableSourceTests.swift`
 - `OtosTests/CatalogStoreRemovablePresenceTests.swift`
@@ -222,3 +265,24 @@ Adjacent decisions requiring separate ADRs or specs:
 - `OtosTests/CatalogStoreMediaEligibilityTests.swift`
 - `OtosTests/FileMaterializationTests.swift`
 - Local `script/verify.sh` evidence is required by the increment report.
+- APP-016, APP-017, APP-018 and ENR-011 tests also include `RemovableVolumeMonitorTests`,
+  `RootRegistryTests`, `ScanLanePriorityTests`, `CameraCatalogSyncTests`,
+  `CameraStagingCompositionTests`, `DeviceStagingRegistryTests`,
+  `ImageCaptureDelegateIsolationTests`, `EnrichmentHoldEndingTests` and
+  `EnrichmentScheduleTests`.
+- Review rule: platform monitors write no SQLite and decide no overlay lifecycle (Decision 10).
+
+## Retirement proof
+
+A durable media identity that survives a path change (so a root row's path no longer has to be
+remapped), or a product decision that removable sources import rather than catalog in place,
+shown in a superseding ADR with a migration for retained removable rows and their overlay.
+
+## Reversal plan
+
+Removing removable sources means dropping the `library_root` source columns (`kind`,
+`device_identity`, `display_name`, `last_seen_at`) in a schema migration, deleting removable
+rows and their overlay, removing `RemovableVolumeMonitor`, `CameraSourceMonitor`, the camera
+staging root and `CameraCatalogSync`, and changing APP-016 to APP-018 and ENR-011. A narrower
+reversal, such as staging removable volumes (Decision 7) or one shared scan lane (Decision 9),
+changes only that rule and its tests.

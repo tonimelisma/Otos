@@ -1,9 +1,9 @@
-# ADR 0039: MediaMetadata is Otos's own library, and owns everything about the bytes
+# 0039. MediaMetadata is Otos's own library, and owns everything about the bytes
 
-- Status: Accepted
-- Last updated: 2026-10-25
+- Status: accepted
+- Date: 2026-10-25
 
-## Context
+## Context and problem
 
 [MediaMetadata](https://github.com/tonimelisma/MediaMetadata) is the byte parser behind
 enrichment and camera reads. Otos's owner also owns it, so it can change in any way Otos
@@ -48,6 +48,76 @@ MediaMetadata 0.7.0 adds what a consumer needs to stop re-deriving:
   a floating time at all.
 - `exposure`, a still's Exif exposure, and the revision it moved for every family that
   reads Exif (0.9.4; ADR 0050).
+
+## Decision drivers
+
+- Every fact read from the bytes, and every rule about what it means, has one owner.
+- Re-reading a cloud-only file downloads it, so a parser fix never pays for bytes.
+- A photo's day is its own, never the viewer's zone.
+- The catalog's likes, edits and import history are never rebuilt from files.
+
+## Considered options
+
+The alternatives answer two questions: where parsing knowledge lives and how a fix reaches the
+catalog, and which clock orders and days the timeline.
+
+### The library owns the bytes; fixes arrive by per-family revision, locally (chosen)
+
+- Good: no parsing knowledge in Otos; a release re-reads only its changed family's local rows,
+  cheaply, with nothing downloaded.
+- Bad: a cloud-only row keeps its older record until its original is local for another reason.
+- Failure modes: a stale record on a cloud-only row (for 0.7.0, Info's W × H for portrait
+  videos and a few EXIF-less HEIFs); nothing displayed is shaped by it.
+
+### Make a lower revision stale for enrichment, as the library's documentation suggests
+
+- Good: every row reaches the newest reading.
+- Bad: enrichment downloads cloud-only stale rows (ENR-008). For 0.7.0 that is ~779 GB,
+  ~713 GB of it downloads, to change, in a differential over every local file, 3 portrait
+  videos' orientation, 11 HEIF sizes and one AVIF's family out of 3,424 files
+  (`docs/research/2026-10-25-mediametadata-0.7.md`).
+- Failure modes: the library downloads for a parser fix.
+
+### A hand-written migration per parser fix (as v5 was)
+
+- Good: targets exactly the rows a fix can change.
+- Bad: it puts the parser's knowledge of what changed into Otos.
+- Failure modes: drift between what Otos thinks changed and what did.
+
+### Delete and rebuild the catalog
+
+- Good: every row read fresh.
+- Bad: the catalog holds likes, edits and import history, which cannot be rebuilt from files.
+- Failure modes: the user's overlay lost.
+
+### Order and day by local capture time, the wall clock read as if UTC (chosen)
+
+- Good: every day's photos stay together; no item moves when the Mac changes zone.
+- Bad: two photos taken minutes apart in different zones order by their wall clocks; this is
+  the trade Lightroom makes.
+- Failure modes: an item with only an absolute time keeps the zone Otos assumed when it
+  recorded that time.
+
+### Order by instant and day by wall clock
+
+- Good: true chronological order across zones.
+- Bad: day sections are runs of the ordered list; when the viewer's zone differs from the
+  capture zone, instant order interleaves the photos of two days.
+- Failure modes: a day appears twice.
+
+### Turn a floating wall clock into an instant in the Mac's zone
+
+- Good: every item gets an instant.
+- Bad: the instant would carry the zone of the moment it was computed.
+- Failure modes: a floating photo leaves its day whenever the Mac's zone differs, the same
+  defect for a different set of photos.
+
+### Read items without a wall clock in the Mac's current zone at every read
+
+- Good: no stored assumption.
+- Bad: that cannot be indexed.
+- Failure modes: a change of zone moves those items between days while everything else stays
+  put.
 
 ## Decision
 
@@ -177,24 +247,24 @@ what those facts mean. That covers:
 - Two photos taken minutes apart in different zones order by their wall clocks. This is
   the trade Lightroom makes; it keeps every day's photos together.
 
-## Rejected
+## Confirmation
 
-- **Order by instant and day by wall clock.** Day sections are runs of the ordered list;
-  when the viewer's zone differs from the capture zone, instant order interleaves the
-  photos of two days, so a day would appear twice.
-- **Turn a floating wall clock into an instant in the Mac's zone.** The instant would
-  carry the zone of the moment it was computed, so a floating photo would leave its day
-  whenever the Mac's zone differs, the same defect as before for a different set of photos.
-- **Read items without a wall clock in the Mac's current zone at every read.** That cannot
-  be indexed, and a change of zone would move those items between days while everything
-  else stayed put.
+The revision refresh is validated by `OtosTests/MetadataRefresherTests.swift` (ENR-005,
+ENR-020); storing what the library reports by `OtosTests/MediaEnricherTests.swift` (ENR-005,
+ENR-016); local capture time by `OtosTests/CaptureLocalTimeTests.swift` and
+`OtosTests/CaptureInstantTests.swift` (ENR-003); the capture-wall naming fact by
+`OtosTests/CatalogStoreSchemaMigrationTests.swift` (ENR-012). `script/guard-no-audio.sh`
+(MED-004), run by `script/verify.sh`, keeps audio out. Review rule: Otos code that re-derives
+a fact or rule the library reports contradicts this ADR (CLAUDE.md, `.claude/rules/media.md`).
 
-- **Make a lower revision stale for enrichment**, as the library's documentation suggests.
-  Enrichment downloads cloud-only stale rows (ENR-008). For 0.7.0 that is ~779 GB, ~713 GB
-  of it downloads, to change, in a differential over every local file, 3 portrait videos'
-  orientation, 11 HEIF sizes and one AVIF's family out of 3,424 files
-  (`docs/research/2026-10-25-mediametadata-0.7.md`).
-- **A hand-written migration per parser fix** (as v5 was). It puts the parser's knowledge
-  of what changed into Otos.
-- **Delete and rebuild the catalog.** The catalog holds likes, edits and import history,
-  which cannot be rebuilt from files.
+## Retirement proof
+
+Retired only if Otos stops owning MediaMetadata (a third-party parser it cannot change),
+which would need a superseding ADR saying where parsing knowledge then lives.
+
+## Reversal plan
+
+Moving parsing rules back into Otos means restating precedence, geometry and kind in Otos and
+writing a migration per parser fix again, the drift this ADR records. Changing the timeline
+clock means a migration of `best_capture_local` and every reader listed in the Decision
+(day sections, Date sort, On This Day, search, People, Info); ENR-003 changes with it.

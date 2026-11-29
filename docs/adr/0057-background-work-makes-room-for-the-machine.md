@@ -1,9 +1,9 @@
-# ADR 0057: Heavy background work starts only when the machine has room for it
+# 0057. Heavy background work starts only when the machine has room for it
 
-- Status: Accepted
+- Status: accepted
 - Date: 2026-11-17
 
-## Context
+## Context and problem
 
 Leaving Otos open made the machine un-quiet: it filled the disk. On the 16 GB test Mac, a
 read-only ten-minute tour of the installed app (f398d5dc,
@@ -24,13 +24,144 @@ what Otos's background work drives in other processes and in the file cache
 No background owner asked whether the machine had room: only the window's targets were
 judged, and they passed.
 
-## MECE Decision Scope
+### MECE Decision Scope
 
 This ADR owns whether heavy background work may start now, from which facts, and how owners
 wait for it. It defers how many units of each kind run at once to each owner (ADR 0009
 enrichment and materialization, ADR 0027 the free-space floor, ADR 0048 text reading, ADR 0053
 descriptions, ADR 0055 heavy loads), owner state across suspensions to ADR 0032, and the
 instruments to ADR 0015.
+
+## Decision drivers
+
+- The machine's conditions, as the platform reports them, decide; time never stands in for
+  them (ADR 0033).
+- What the person waits on is never held.
+- One owner per question: the room answers only "may any start now"; each owner keeps its
+  own caps.
+- Free memory is for the work: Otos's own footprint is never a reason to hold it.
+- What runs is stopped only where it stops safely.
+
+## Considered options
+
+Whether heavy background work asks the machine:
+
+### One `BackgroundRoom` decides per kind of work whether a new unit may start (chosen)
+
+- Good: every owner asks before a unit, and a waiter starts in the step that delivers the
+  conditions that open its kind; the window's own work is never held.
+- Bad: the enrichment backlog drains only while the machine has room; rows hashed per minute
+  are lower on a loaded machine.
+- Failure modes: on a machine that sits at `warning`, the backlog waits.
+
+### No owner asks; only the window's targets are judged
+
+- Good: the backlog drains as fast as each owner's caps allow.
+- Bad: no background owner asked whether the machine had room (Context).
+- Failure modes: a read-only tour took the kernel to warning within 30 s, where it stayed for
+  ten minutes.
+
+### A throttle by time (a pause between units, a nightly window)
+
+- Good: simple to build.
+- Bad: time stands in for facts the platform reports (ADR 0033).
+- Failure modes: it slows the backlog on an idle machine too.
+
+### Moving every cap into the room
+
+- Good: one place holds every limit.
+- Bad: per-root fairness, the decode budget's bytes and the one-at-a-time load turn are each
+  their owner's single answer; a second copy in the room would be two owners of one question.
+  The room answers only "may any start now".
+- Failure modes: two owners of one cap disagree.
+
+Where the memory-pressure level is read:
+
+### The kernel's level at each decision, read again on a 5 s poll while work is held (chosen)
+
+- Good: the hold begins at the first decision after the kernel reaches warning, whatever the
+  source says, and ends at most 5 s after the kernel lowered it.
+- Bad: a poll runs while work is held.
+- Failure modes: none recorded beyond the up to 5 s late resume.
+
+### The dispatch source as the level
+
+- Good: the platform's push notification, with no read.
+- Bad: it reports late or never (Decision, "The two memory-pressure sources").
+- Failure modes: the room believed `normal` while the kernel said warning for minutes.
+
+### Leaving a silent return to normal to the next event
+
+- Good: no poll.
+- Bad: the kernel sends no normal to a process it never warned.
+- Failure modes: held work would wait for an unrelated change (a thermal or active-app
+  report) that may not come in the session.
+
+### Polling the level all the time
+
+- Good: the level always current.
+- Bad: a rise is caught by the next decision's read, so a poll while the level is normal
+  finds nothing a decision would not.
+- Failure modes: none beyond the wasted reads.
+
+When descriptions run:
+
+### While Otos is frontmost and at memory-pressure warning; held only at critical (chosen)
+
+- Good: descriptions are written on a library whose window is in front.
+- Bad: their own pressure can keep the machine at `warning` while they run, holding
+  background downloads, text pages and heavy loads.
+- Failure modes: none recorded; the pressure description writing raises is accepted and
+  reported as the descriptions' (ADR 0015).
+
+### Descriptions only while Otos is not the active app (this ADR's first decision)
+
+- Good: the model's memory never competes with the person's own use of Otos.
+- Bad: rejected on 2026-11-18 (decision 8).
+- Failure modes: on a library whose window is in front, nothing was written.
+
+### A setting for running descriptions in the foreground
+
+- Good: the person decides.
+- Bad: the direction is the behaviour, not a choice for the person to make.
+- Failure modes: none recorded.
+
+What is held, and what is stopped:
+
+### Hold new background downloads, text pages and heavy loads; let renders and work in flight go on (chosen)
+
+- Good: the visible tiles never wait; nothing in flight is torn down where it cannot stop
+  safely.
+- Bad: a download in flight goes on whatever Otos holds.
+- Failure modes: none recorded.
+
+### Cancelling in-flight downloads at `critical`
+
+- Good: it would free the file cache sooner.
+- Bad: Otos holds no handle on the provider's download.
+- Failure modes: cancelling only stops Otos waiting for it.
+
+### Holding renders and the in-process walks (faces, embeddings)
+
+- Good: less work at once in Otos.
+- Bad: they are in Otos's own footprint, bounded by the decode budget (peak 486–609 MB
+  measured on new libraries), and the visible tiles depend on them; the sandbox tour of a
+  new 2,000-photo library kept the machine at normal with them running.
+- Failure modes: visible tiles wait for the room.
+
+How many text-reading helpers run:
+
+### One helper, never more (chosen)
+
+- Good: one copy of the text model.
+- Bad: text pages read one at a time.
+- Failure modes: a cold start costs 3–116 s of compile.
+
+### More than one text-reading helper
+
+- Good: more pages read at once.
+- Bad: each is a process with its own model.
+- Failure modes: none measured; one never waited on another.
 
 ## Decision
 
@@ -161,36 +292,6 @@ the source ever delivers a normal after a warning it never sent was not measured
 (producing pressure on the test Mac is not safe); the kernel's code says it does not,
 which is why the held level is read again on a poll rather than left to the next event.
 
-## Rejected alternatives
-
-- **Descriptions only while Otos is not the active app** (this ADR's first decision). On a
-  library whose window is in front, nothing was written; rejected on 2026-11-18
-  (decision 8).
-- **A setting for running descriptions in the foreground.** The direction is the
-  behaviour, not a choice for the person to make.
-
-- **The dispatch source as the level.** It reports late or never (above); the room believed
-  `normal` while the kernel said warning for minutes.
-- **Leaving a silent return to normal to the next event.** The kernel sends no normal to a
-  process it never warned, so held work would wait for an unrelated change (a thermal or
-  active-app report) that may not come in the session.
-- **Polling the level all the time.** A rise is caught by the next decision's read, so a
-  poll while the level is normal finds nothing a decision would not.
-
-- **A throttle by time** (a pause between units, a nightly window): time stands in for facts
-  the platform reports (ADR 0033), and it slows the backlog on an idle machine too.
-- **Moving every cap into the room.** Per-root fairness, the decode budget's bytes and the
-  one-at-a-time load turn are each their owner's single answer; a second copy in the room
-  would be two owners of one question. The room answers only "may any start now".
-- **Cancelling in-flight downloads at `critical`.** Otos holds no handle on the provider's
-  download; cancelling only stops Otos waiting for it.
-- **More than one text-reading helper.** Each is a process with its own model; one never
-  waited on another.
-- **Holding renders and the in-process walks** (faces, embeddings). They are in Otos's own
-  footprint, bounded by the decode budget (peak 486–609 MB measured on new libraries), and
-  the visible tiles depend on them; the sandbox tour of a new 2,000-photo library kept the
-  machine at normal with them running.
-
 ## Consequences
 
 - Under `warning`, no new text page, background download or background heavy load starts;
@@ -214,3 +315,27 @@ which is why the held level is read again on a poll rather than left to the next
   kernel and its looks (`BackgroundRoom(memory:)` with a scripted `MemoryPressureReader`);
   owners made alone get a roomy room with no reader, so every existing owner test runs as
   before. Only the app's room reads the live kernel.
+
+## Confirmation
+
+- ENR-033 (background work waits for the machine's room) is validated by
+  `OtosTests/BackgroundRoomTests.swift`, `OtosTests/MachineConditionsMonitorTests.swift`,
+  `OtosTests/LoadAdmissionTests.swift`, `OtosTests/MaterializationCoordinatorTests.swift` and
+  `OtosTests/PhotoDescriptionTests.swift`.
+- The room's look carries `time: poll`, checked by `script/time-guard.sh` (ADR 0033).
+- The scorecard's MACHINE section reads `op=system.pressure` and judges
+  `machine.pressureCaused` against `docs/scorecard-targets.json`.
+- Review rule: no owner holds work by Otos's own footprint (decision 9).
+
+## Retirement proof
+
+Retired only by a superseding ADR with tours that show background work no longer drives the
+machine to warning without the room (for example owners whose costs in other processes are
+bounded by the owners themselves), or a platform report of available memory that replaces
+the kernel read and its poll.
+
+## Reversal plan
+
+Drop `BackgroundRoom`, `MachineConditions`, `MachineConditionsMonitor` and every owner's
+`hold(for:)` ask; `LoadAdmission` then admits by its own turn alone (ADR 0055). One change to
+the owners and their tests; ENR-033 is retired, and the tour in Context says what returns.

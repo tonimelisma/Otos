@@ -1,9 +1,9 @@
-# ADR 0050: The Info pane shows everything Otos holds, and looks up one thing
+# 0050. The Info pane shows everything Otos holds, and looks up one thing
 
-- Status: Accepted
+- Status: accepted
 - Date: 2026-11-11
 
-## Context
+## Context and problem
 
 The Info pane (APP-041, DES-088) showed four facts: capture date, pixel size, kind and
 file size. It read only the grid's hot asset row, though the catalog keeps far more for
@@ -19,13 +19,149 @@ Info window (date, then a camera block with the exposure line, then a map), Prev
 inspector (General plus folding Exif, GPS and IPTC sections), Lightroom desktop's Info
 panel and Lightroom Classic's Metadata panel.
 
-## MECE Decision Scope
+### MECE Decision Scope
 
 This ADR owns: what the Info pane shows, which owner reads it, the place-name lookup, and
 how scene labels are named in the Mac's language.
 It references but does not own: the inspector column and its two panes (APP-041,
 DES-088, DES-092); what MediaMetadata reports and how it is stored (ADR 0039); the
 primary location and Places (ADR 0040); confirmed faces (ADR 0047); how search reads scene labels and text (ADR 0048).
+
+## Decision drivers
+
+- Every fact Otos already holds is shown; a fact it lacks reads `Unknown`, and a failed read
+  is never shown as a missing fact.
+- The pane never reads the original's bytes, so a cloud original is never materialized for
+  it; MediaMetadata owns facts read from bytes (ADR 0039).
+- No new overlay with its own lifecycle for a fact that can be looked up for the one item
+  on screen.
+- A wrong name is a wrong fact: only labels, text and translations that pass a test are
+  shown.
+
+## Considered options
+
+Where the exposure is read:
+
+### MediaMetadata reports `exposure`, stored with the metadata record (chosen)
+
+- Good: one owner of facts read from bytes; existing rows get it through
+  `MetadataRefresher`, from local bytes only.
+- Bad: an item enriched before MediaMetadata 0.9.4 shows `Unknown` exposure until its local
+  bytes are re-read.
+- Failure modes: a cloud-only original keeps `Unknown` until it is local.
+
+### Reading exposure in Otos with Image I/O
+
+- Good: no library release needed.
+- Bad: it reads the original's bytes for a pane and re-derives a fact the library owns
+  (ADR 0039).
+- Failure modes: showing the pane materializes cloud originals.
+
+How the place name is found:
+
+### Looked up for the item on screen with `MKReverseGeocodingRequest` (chosen)
+
+- Good: no overlay, no re-lookup policy and no backfill; names come in the Mac's language.
+- Bad: the lookup sends the coordinate to Apple, one per located photo browsed with Info
+  open.
+- Failure modes: MapKit throttles lookups; a throttled or failed one reads `Unknown` and
+  logs `op=photo.info.place phase=lookupFailed`.
+
+### Storing place names as overlay
+
+- Good: a name is shown without a lookup.
+- Bad: a stored name is overlay with a lifecycle, a re-lookup policy when the location
+  changes, and a backfill of the whole library against a rate-limited service. Looking up
+  the one item on screen needs none of that.
+- Failure modes: a stored name goes stale when the location changes.
+
+### `CLGeocoder`
+
+- Good: none the ADR records beyond being the older reverse-geocoding API.
+- Bad: deprecated in macOS 26 in favour of `MKReverseGeocodingRequest`.
+- Failure modes: none recorded beyond depending on a deprecated API.
+
+How the exposure is laid out:
+
+### Exposure rows in a folding section, like the Edit pane (chosen)
+
+- Good: rows keep their place between items of one kind (DES-053), and each fact has one
+  row.
+- Bad: the exposure takes a section's rows rather than one line.
+- Failure modes: none beyond a value reading `Unknown`.
+
+### An exposure summary strip above the sections, as Photos draws
+
+- Good: the exposure at a glance, as in Photos.
+- Bad: its five values would repeat the Exposure rows.
+- Failure modes: a strip of unknowns has no honest empty state.
+
+Which text is shown:
+
+### The accurate level's lines at full confidence (chosen)
+
+- Good: the lines a person reads as the photo's text, without a phone screenshot's status
+  bar.
+- Bad: the text is read after every embedding is made, so labels often arrive first.
+- Failure modes: a reading still owed reads `Not Checked Yet`.
+
+### Showing the fast level's text, or cutting it by confidence
+
+- Good: faster to read.
+- Bad: it reports only 0.3 and 0.5 and misreads texture at both
+  (`docs/research/2026-11-12-text-and-labels-in-the-info-pane.md` §1).
+- Failure modes: no cut separates real lines from noise.
+
+Which labels are shown:
+
+### The labels that pass Vision's high-precision test (chosen)
+
+- Good: Vision's own high-precision test keeps about five, and they are right.
+- Bad: needs the shipped `SceneLabelHierarchy.tsv` to leave out a label that only repeats
+  a more specific one.
+- Failure modes: an ancestor seen in its own right stays beside its descendant.
+
+### Showing every label search's gate reads
+
+- Good: every label search can match.
+- Bad: about 18 a photo from 0.05 confidence, with echoes (a horse beside a wagon at 0.08).
+- Failure modes: wrong labels shown as facts.
+
+How labels are named in the Mac's language:
+
+### A shipped table of names checked by search's own test (chosen)
+
+- Good: names read once, off the main actor, and work on a Mac without the language's
+  Translation pack.
+- Bad: Translation still got some wrong as captions (Finnish "omena", apple, for pear).
+- Failure modes: a name that fails the check reads in English.
+
+### Translating label names while browsing
+
+- Good: no table to ship.
+- Bad: a photo's few labels took seconds under load.
+- Failure modes: a Mac without the language's pack could not name them at all.
+
+### Checking a translated name by SigLIP reading it
+
+- Good: uses the search model Otos already runs.
+- Bad: its Finnish is too weak.
+- Failure modes: it rejected "ihmiset" (people) and "aikuinen" (adult), the commonest
+  labels.
+
+Where photos are found by their text:
+
+### The search field (chosen)
+
+- Good: one way to find photos by their text.
+- Bad: none recorded.
+- Failure modes: none recorded.
+
+### A sidebar row for photos with text
+
+- Good: a fixed place to browse photos with text.
+- Bad: finding photos by their text is the search field's.
+- Failure modes: two ways to one search.
 
 ## Decision
 
@@ -99,29 +235,6 @@ primary location and Places (ADR 0040); confirmed faces (ADR 0047); how search r
   the main actor, and names a photo's labels in `Locale.current`'s language, the one place
   names use.
 
-## Rejected alternatives
-
-- **Reading exposure in Otos with Image I/O.** It reads the original's bytes for a pane,
-  materializing cloud originals, and re-derives a fact the library owns (ADR 0039).
-- **Storing place names as overlay.** A stored name is overlay with a lifecycle, a
-  re-lookup policy when the location changes, and a backfill of the whole library against
-  a rate-limited service. Looking up the one item on screen needs none of that.
-- **`CLGeocoder`.** Deprecated in macOS 26 in favour of `MKReverseGeocodingRequest`.
-- **An exposure summary strip above the sections**, as Photos draws. Its five values would
-  repeat the Exposure rows, and a strip of unknowns has no honest empty state.
-
-- **Showing the fast level's text, or cutting it by confidence.** It reports only 0.3 and 0.5
-  and misreads texture at both, so no cut separates real lines from noise
-  (`docs/research/2026-11-12-text-and-labels-in-the-info-pane.md` §1).
-- **Showing every label search's gate reads.** About 18 a photo from 0.05 confidence, with
-  echoes (a horse beside a wagon at 0.08). Vision's own high-precision test keeps about five,
-  and they are right.
-- **Translating label names while browsing.** A photo's few labels took seconds under load,
-  and a Mac without the language's pack could not name them at all.
-- **Checking a translated name by SigLIP reading it.** Its Finnish is too weak: it rejected
-  "ihmiset" (people) and "aikuinen" (adult), the commonest labels.
-- **A sidebar row for photos with text.** Finding photos by their text is the search field's.
-
 ## Consequences
 
 - Moving search's text reading to the accurate level and storing confident labels (ADR 0048)
@@ -134,3 +247,31 @@ primary location and Places (ADR 0040); confirmed faces (ADR 0047); how search r
   does.
 - Browsing located photos with Info open sends one coordinate per photo to Apple. MapKit
   throttles lookups; a throttled one reads `Unknown`.
+
+## Confirmation
+
+- APP-041 (the Info pane) is validated by `OtosTests/PhotoInfoTests.swift`,
+  `OtosTests/InThisPhotoRefreshTests.swift`, `OtosTests/SceneLabelNamesTests.swift`,
+  `OtosTests/SearchReadingTests.swift`,
+  `OtosTests/CatalogWindowViewModelDetailReadFailureTests.swift`,
+  `OtosTests/CatalogWindowViewModelLoupeZoomTests.swift`,
+  `OtosTests/MaterializationCoordinatorTests.swift`, `OtosTests/MediaEnricherTests.swift`,
+  `OtosTests/PeopleStateTests.swift` and `OtosTests/PeopleViewModelTests.swift`.
+- DES-088 in `docs/design/design-system.md` holds the layout.
+- Review rule: the pane never reads an original's bytes and never stores a place name; a
+  change that does contradicts this ADR.
+
+## Retirement proof
+
+Retired only by a superseding ADR that shows a fact the pane needs cannot come from what Otos
+holds or one lookup for the item on screen (for example place names wanted where no item is
+on screen, as Places would need), or that MapKit's reverse geocoding is no longer
+available.
+
+## Reversal plan
+
+To store place names instead, add an overlay column with its lifecycle, a re-lookup on a
+changed location and a backfill, and drop the lookup from `refreshPhotoInfo`. To drop In This
+Photo, remove its section from `PhotoInfo.make` and its re-read on new readings, and ship no
+`SceneLabelNames.tsv` or `SceneLabelHierarchy.tsv`; search keeps its readings (ADR 0048).
+Each is one change to the pane and its tests, with APP-041 and DES-088 updated.

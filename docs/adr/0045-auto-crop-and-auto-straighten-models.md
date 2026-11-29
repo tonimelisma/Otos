@@ -1,10 +1,10 @@
-# ADR 0045: Auto crop and Auto straighten use two converted models
+# 0045. Auto crop and Auto straighten use two converted models
 
-## Status
+- Status: accepted; supersedes the Vision horizon and saliency parts of
+  [ADR 0036](0036-edit-recipes.md)
+- Date: 2026-11-02
 
-Accepted, 2026-11-02. Supersedes the Vision horizon and saliency parts of ADR 0036.
-
-## Context
+## Context and problem
 
 The edit panel's Crop section offers one-click straightening and cropping. The first versions
 used Apple's Vision framework: the horizon detector for straightening, and saliency boxes placed
@@ -20,6 +20,116 @@ by hand-made rules ("Subject", "Thirds") for cropping. Neither held up when meas
 
 The camera's own gravity reading (MediaMetadata `levelingTurnDegrees`, ADR 0036) is right but
 exists only for iPhone back-camera photos.
+
+## Decision drivers
+
+- Never knowingly wrong: a suggestion that cannot tell its wrong answers from its right ones
+  is not offered.
+- Measured against a reference (calibrated gravity, GAICD, a blind A/B), not assumed.
+- Runs on the Mac, on the CPU, fast enough to read when a photo opens.
+- Licences that allow shipping converted weights, and weights under GitHub's 100 MB limit.
+
+## Considered options
+
+The options answer four questions; the chosen answer leads each group.
+
+How to straighten:
+
+### Gravity, else GeoCalib when confident, else unavailable (chosen)
+
+- Good: of the photos GeoCalib reads, 93% are within 2° of the gravity reading and none is off
+  by more than 5°.
+- Bad: about 40% of photos without gravity get no Auto straighten.
+- Failure modes: a photo with no confident reading shows the button unavailable, with a
+  tooltip saying so (DES-038).
+
+### One Auto that falls back to Vision's horizon
+
+- Good: an answer for more photos.
+- Bad: a fallback that cannot tell its wrong answers from its right ones presents a made-up
+  fix as a correction.
+- Failure modes: Vision's horizon was off by more than 5° on 22 of the 59 photos it answered,
+  each reported at confidence 1.0.
+
+How to crop:
+
+### FocalNet's human-preference crop ranker (chosen)
+
+- Good: identical to its ONNX reference on GAICD's 500 test photos; about 0.1 s per photo; its
+  crops were rated good in a blind A/B.
+- Bad: 18 MB of weights at full precision.
+- Failure modes: a frame it keeps whole leaves the button unavailable.
+
+### FrameLite (Apache-2.0, vision-language model)
+
+- Good: it had the best benchmark scores (FCDB IoU 0.717 against FocalNet's 0.656 and 0.643
+  uncropped).
+- Bad: it needs about 2 GB of weights and 8 s per photo here, which rules it out.
+- Failure modes: a read too slow to finish when a photo opens.
+
+### GAIC (MIT)
+
+- Good: an older ranker for the same job.
+- Bad: its custom region-pooling operations do not convert to Core ML. FocalNet does the same
+  job at 19 MB.
+- Failure modes: it cannot run in Core ML at all.
+
+### ProCrop
+
+- Good: none the ADR records beyond being another crop model.
+- Bad: non-commercial, no-derivatives licence, and its code and weights are unreleased.
+- Failure modes: it cannot be shipped.
+
+### The Human-Centric Cropping model
+
+- Good: none the ADR records beyond being another crop model.
+- Bad: it declares no licence at all.
+- Failure modes: it cannot be shipped.
+
+### The hand-made Subject and Thirds crops from Vision's saliency
+
+- Good: no model to ship.
+- Bad: the weakest class in the literature (Amirshahi et al. 2014; Yee et al. 2021).
+- Failure modes: crops that barely predict what people prefer.
+
+Where the models run:
+
+### Core ML on the CPU (chosen)
+
+- Good: the CPU reads the same values at about the same speed and leaves the GPU to the live
+  render.
+- Bad: CPU time during a read, 0.2–2 s each.
+- Failure modes: queued readings of closed windows; a reading cancelled while it waits never
+  starts.
+
+### The GPU or the Neural Engine
+
+- Good: hardware made for the models.
+- Bad: on the GPU, eight concurrent predictions deadlocked inside MPSGraph, every thread parked
+  on its lock; parallel test runs reach that. The Neural Engine refuses a function name on a
+  multi-function model.
+- Failure modes: a deadlocked read; a GeoCalib function that does not load.
+
+### Core AI
+
+- Good: Apple's newer model framework.
+- Bad: the macOS 27.2 SDK's `CoreAI` module has no public interface yet.
+- Failure modes: none, since it cannot be used.
+
+Where readings live:
+
+### Read again when the photo is next edited (chosen)
+
+- Good: no schema, and nothing to go stale.
+- Bad: each opening reads again (0.1 s crop, about 0.35 s level).
+- Failure modes: none beyond the read's cost.
+
+### Storing the readings in the catalog
+
+- Good: no read when the photo opens again.
+- Bad: nothing else reads them, and both are cheap to read again when the photo is next
+  edited.
+- Failure modes: a stored reading that outlives an edit to the photo.
 
 ## Decision
 
@@ -94,26 +204,6 @@ exists only for iPhone back-camera photos.
   modification under that licence and is stated.
 - The licence texts and the attribution ship in the framework (`OtosKit/Resources/Licenses`).
 
-## Rejected alternatives
-
-- **One Auto that falls back to Vision's horizon:** a fallback that cannot tell its wrong answers
-  from its right ones presents a made-up fix as a correction.
-- **FrameLite** (Apache-2.0, vision-language model): it had the best benchmark scores
-  (FCDB IoU 0.717 against FocalNet's 0.656 and 0.643 uncropped), but it needs about 2 GB of
-  weights and 8 s per photo here, which rules it out.
-- **GAIC** (MIT): an older ranker whose custom region-pooling operations do not convert to Core
-  ML. FocalNet does the same job at 19 MB.
-- **ProCrop:** non-commercial, no-derivatives licence, and its code and weights are unreleased.
-- **The Human-Centric Cropping model:** it declares no licence at all.
-- **Running the models on the GPU or Neural Engine:**
-  - On the GPU, eight concurrent predictions deadlocked inside MPSGraph, every thread parked on
-    its lock; parallel test runs reach that.
-  - The Neural Engine refuses a function name on a multi-function model.
-  - The CPU reads the same values at about the same speed and leaves the GPU to the live render.
-- **Core AI:** the macOS 27.2 SDK's `CoreAI` module has no public interface yet.
-- **Storing the readings in the catalog:** nothing else reads them, and both are cheap to read
-  again when the photo is next edited.
-
 ## Consequences
 
 - **App size:** the app grows by about 79 MB of models.
@@ -123,3 +213,29 @@ exists only for iPhone back-camera photos.
   never knowingly wrong; about 40% of photos without gravity get no Auto straighten, which is
   the honest answer.
 - **Removed:** the Subject and Thirds suggestions and the Vision horizon.
+
+## Confirmation
+
+- `OtosTests/AutoEditModelTests.swift` (`Validates: APP-048`) holds the Swift solver, the
+  confident-or-not rule, the converted shapes, the crop candidates and their choice, and that
+  the bundled models read a photo the same way every time.
+- `OtosTests/EditAnalyzerTests.swift` holds that a reading cancelled while it waits its turn
+  never runs.
+- The requirements under APP-048 in `docs/requirements.md` (`Level ▸ Auto`, `Suggested ▸ Crop`)
+  name ADR 0045, and `script/process-check` keeps their `Validates` tags in step.
+- Review rule: a new suggestion source or compute unit for these models supersedes this ADR,
+  with its measurement.
+
+## Retirement proof
+
+A model or framework measured on the same references that reads more photos without being
+knowingly wrong (against calibrated gravity) or crops as well (GAICD, a blind A/B), at a cost
+that can run when a photo opens, with a licence that allows shipping it.
+
+## Reversal plan
+
+Remove `FocalNet.mlpackage` and `GeoCalib.mlpackage`, `PerspectiveFieldSolver` and
+`EditAnalyzer`, and the `Level ▸ Auto` and `Suggested ▸ Crop` requirements; the app shrinks by
+about 79 MB. An applied suggestion is saved as the recipe's ordinary crop and straighten
+values (`Auto Straighten` and `Auto Crop` are undo step names), so no catalog migration is
+needed.

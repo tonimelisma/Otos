@@ -1,9 +1,9 @@
-# ADR 0060: Diagnostics the user hands over
+# 0060. Diagnostics the user hands over
 
-- Status: Accepted
+- Status: accepted
 - Date: 2026-11-26
 
-## Context
+## Context and problem
 
 Otos is developed from cloud sessions that never reach a user's Mac (ADR 0061): CI's
 runner builds, tests, captures and releases. What the installed app runs into on a user's
@@ -13,11 +13,62 @@ from Xcode's Organizer, which covers App Store and TestFlight apps only, and a t
 crash reporter would send the user's data off the machine
 (`docs/research/2026-11-26-ci-only-macos-development.md`).
 
-## MECE Decision Scope
+### MECE Decision Scope
 
 Owns: Help ▸ Export Diagnostics… and what it writes; keeping MetricKit's diagnostic reports.
 Defers: the log facade and its lines (ADR 0015); where Otos keeps its data (ADR 0020); how
 a file is published into a folder without replacing one (`ExclusivePublication`, ADR 0038).
+
+## Decision drivers
+
+- What the installed app runs into happens only on the user's Mac, where no session can read
+  it.
+- Nothing leaves the Mac by itself: the export holds the user's paths and file names.
+- No third-party dependency where a folder the user hands over meets the need (ADR 0001).
+- The chosen folder never holds a partial export, and nothing in it is replaced.
+
+## Considered options
+
+### A folder the user exports from the Help menu and hands to a session (chosen)
+
+- Good: logs, crash and MetricKit reports and storage in one folder, with no access to the
+  user's Mac and nothing sent anywhere by itself.
+- Bad: a diagnosis waits for the user to export and hand over the folder.
+- Failure modes: an export that cannot be written shows `Couldn’t Export Diagnostics` with
+  why; a log that cannot be read is named in about.json and the rest is written.
+
+### A crash reporter (Sentry and the like)
+
+- Good: crash reports arrive without the user doing anything.
+- Bad: it needs a dependency ADR for a need a folder the user hands over meets.
+- Failure modes: it sends the user's data to a third party.
+
+### Uploading diagnostics to CI or to the repository
+
+- Good: a session reads them without asking the user.
+- Bad: the repository and its artifacts are public.
+- Failure modes: the user's paths and file names are published.
+
+### `OSLogStore.local()`
+
+- Good: the local log store directly.
+- Bad: it needs the `com.apple.logging.local-store` entitlement; the `.system` scope reads
+  the same store for an administrator.
+- Failure modes: none beyond the entitlement.
+
+### MetricKit's `MXMetricManager` subscriber
+
+- Good: MetricKit's older, familiar API.
+- Bad: deprecated in the macOS 27 SDK for `MetricManager`'s asynchronous sequences.
+- Failure modes: none recorded beyond depending on a deprecated API.
+
+### Including debug lines
+
+- Good: the most detail in one export.
+- Bad: the installed app persists them (ADR 0030), and a day of them is far larger than the
+  info-and-above lines a diagnosis starts from; a session that needs them asks for a log
+  taken on the Mac.
+- Failure modes: an export far larger than a diagnosis needs.
 
 ## Decision
 
@@ -56,23 +107,28 @@ a file is published into a folder without replacing one (`ExclusivePublication`,
    upload). It is never uploaded to CI, a public artifact or a third-party service: it
    holds the user's paths and file names.
 
-## Rejected alternatives
-
-- **A crash reporter (Sentry and the like).** It sends the user's data to a third party,
-  and needs a dependency ADR for a need a folder the user hands over meets.
-- **Uploading diagnostics to CI or to the repository.** The repository and its artifacts are
-  public.
-- **`OSLogStore.local()`.** It needs the `com.apple.logging.local-store` entitlement; the
-  `.system` scope reads the same store for an administrator.
-- **MetricKit's `MXMetricManager` subscriber.** Deprecated in the macOS 27 SDK for
-  `MetricManager`'s asynchronous sequences.
-- **Including debug lines.** The installed app persists them (ADR 0030), and a day of them is
-  far larger than the info-and-above lines a diagnosis starts from; a session that needs
-  them asks for a log taken on the Mac.
-
 ## Consequences
 
 - A session diagnosing the installed app asks the user for one folder, and reads its
   `log.ndjson`, reports and payloads with no access to the user's Mac.
 - The export reads no catalog: the store is never opened twice and nothing waits on it.
 - Every report and payload Otos keeps stays until the user removes it.
+
+## Confirmation
+
+- APP-098 (Export Diagnostics) is validated by `OtosTests/DiagnosticsExportTests.swift`.
+- Review rule: nothing uploads diagnostics or sends them off the Mac (decision 5), and no
+  crash-reporting dependency is added.
+
+## Retirement proof
+
+Retired only by a superseding ADR that shows a way to get the installed app's reports that
+keeps the user's data on the Mac until they hand it over (for example a platform crash
+service for directly distributed apps), or a product change that removes the installed
+app.
+
+## Reversal plan
+
+Remove Help ▸ Export Diagnostics…, `DiagnosticsExport`, `DiagnosticsExportController` and
+`MetricKitRecorder`, and retire APP-098. MetricKit reports already kept stay in Application
+Support until the user removes them; nothing else depends on them.

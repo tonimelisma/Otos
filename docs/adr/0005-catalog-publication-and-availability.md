@@ -1,10 +1,9 @@
-# ADR 0005: Catalog Publication, Selection Delivery, And Availability
+# 0005. Catalog Publication, Selection Delivery, And Availability
 
-- Status: Accepted
+- Status: accepted
 - Date: 2026-06-15
-- Last updated: 2026-11-14
 
-## Context
+## Context and problem
 
 Catalog mutation, UI derivation, and MainActor assignment have different owners.
 `CatalogStore` owns SQLite, root runtime catalog state, Store-owned queries, and scans. `CatalogProjection`
@@ -17,7 +16,7 @@ checked during the current process and therefore cannot truthfully be called
 available. A temporarily missing removable or network root must not cause Otos
 to delete catalog rows.
 
-## MECE Decision Scope
+### MECE Decision Scope
 
 This ADR owns:
 
@@ -44,6 +43,118 @@ This ADR references but does not own:
 Metadata, thumbnails, manual scans, sandboxing, bookmarks, durable scan IDs, and
 media-container import are outside this decision. Coarse running-app FSEvents→rescan
 policy is owned by ADR 0002.
+
+## Decision drivers
+
+- One owner per concern: Store owns truth, Projection owns derived publication, the ViewModel
+  owns UI state and explicit intents.
+- Sorting, filtering and scope derivation stay off the MainActor.
+- Newer user input stays authoritative; an older selection never lands after a newer one.
+- The UI states only known facts: a root not checked in this process is not called available.
+- A temporarily missing removable or network root never deletes catalog rows.
+
+## Considered options
+
+Four questions: what the Store publishes, where the window's answer lives, how selection
+reaches Projection, and what availability a loaded root has.
+
+What the Store publishes:
+
+### Cheap typed change signals, and Projection-owned publication (chosen)
+
+- Good: Store owns truth and queries; Projection owns derivation and its cadence, off the
+  MainActor; one publication scheduler.
+- Bad: a remove and same-path add inside one publication interval look unchanged in the final
+  queried state, so a removal carries its typed path through the lossless event stream.
+- Failure modes: a write that announces no change leaves the window stale; every test's Store
+  carries the change-coverage guard (`CatalogChangeCoverage`) to catch it.
+
+### Store Publishes Full Snapshots
+
+- Good: direct mutation-to-snapshot observation.
+- Good: simple Store-only tests.
+- Bad: Store owns a UI-facing cadence without owning UI derivation.
+- Bad: sidebar changes require a second path.
+- Bad: Projection scheduling and stale-result handling move toward MainActor code.
+- Failure modes: Store and ViewModel grow competing publication schedulers.
+
+### Store Publishes UI-Ready State
+
+- Good: one actor performs mutation and publication.
+- Bad: persistence and scanning become coupled to presentation and sidebar state.
+- Bad: Store becomes a general app model.
+- Failure modes: UI rules accumulate inside catalog truth ownership.
+
+Where the window's answer lives. Measured on the reference library and a generated catalog of
+its shape (`docs/research/2026-11-16-plan-0116-due-diligence.md`, P3;
+`docs/research/2026-11-16-performance-baseline.md`), and the second holders rejected:
+
+### The catalog's SQL answers it; Projection reads it (chosen)
+
+- Good: one owner of the sort, scope, copy and stack rules.
+- Bad: every answer is a read; its cost is in the stacks and the filter options.
+- Failure modes: none the ADR records beyond the read's cost, which the benchmarks measure.
+
+### A read model of the window in memory
+
+- Good: answers without a read.
+- Bad: Swift would become a second owner of the sort, scope, copy and stack rules the SQL
+  owns.
+- Failure modes: the two owners disagree and the window shows an order the catalog does not
+  hold.
+
+### A persisted last answer, shown at launch
+
+- Good: something to show at launch before the first read.
+- Bad: a second copy of the catalog's truth, stale after any change made while the app was
+  closed.
+- Failure modes: launch shows rows and counts that are no longer true.
+
+### Painting the grid first and the stacks later
+
+- Good: the grid appears before the stacks are read.
+- Bad: it shows counts that are not true; the counts a scope shows are its stacks' (ADR 0052).
+- Failure modes: counts change under the user as the stacks arrive.
+
+### Reading only part of the order (windowed identity)
+
+- Good: none the ADR records beyond reading fewer identities.
+- Bad: the order read touches no table row (6,160 pages, 0.07 s warm, 0.44 s cold); the cost
+  was in the stacks and the filter options, not the identities.
+- Failure modes: added complexity with no measured gain.
+
+How selection reaches Projection:
+
+### Explicit selection intents on a ViewModel-owned newest-value stream (chosen)
+
+- Good: one cancellation point, newer input authoritative, no unordered tasks.
+- Bad: explicit stream machinery.
+- Failure modes: none the ADR records beyond the consumer retaining its owner, which the weak
+  state-consumer lifetime prevents.
+
+### ViewModel Starts A Task Per Selection Change
+
+- Good: little explicit stream machinery.
+- Bad: rapid input creates unordered unstructured tasks.
+- Bad: cancellation and stale completion require additional MainActor bookkeeping.
+- Failure modes: an older selection arrives after a newer one or task count grows with
+  interaction rate.
+
+What availability a loaded root has:
+
+### Transient unknown, checked as the catalog loads (chosen)
+
+- Good: the UI states only what was checked; cached rows survive removable-disk and network
+  availability changes.
+- Bad: a root added in this process shows `Checking` until its first check.
+- Failure modes: a failed check hides the root's media, but keeps its rows.
+
+### Optimistically Mark Loaded Roots Available
+
+- Good: cached media appears immediately.
+- Bad: fabricates reachability before the filesystem check.
+- Bad: can briefly expose stale rows for an ejected root.
+- Failure modes: the UI states a domain fact that is not known.
 
 ## Decision
 
@@ -530,79 +641,6 @@ to All Media or selected-library grids. Unknown is rendered as `Checking`,
 `Library Unavailable` or `No Available Media` where applicable. A later scan
 opportunity can mark the root available and reconcile normally.
 
-## Alternatives Considered
-
-### A Second Holder Of The Window's Answer
-
-Measured on the reference library and a generated catalog of its shape
-(`docs/research/2026-11-16-plan-0116-due-diligence.md`, P3;
-`docs/research/2026-11-16-performance-baseline.md`), and rejected:
-
-- **A read model of the window in memory.** Swift would become a second owner of the sort,
-  scope, copy and stack rules the SQL owns.
-- **A persisted last answer, shown at launch.** A second copy of the catalog's truth, stale
-  after any change made while the app was closed.
-- **Painting the grid first and the stacks later.** It shows counts that are not true; the
-  counts a scope shows are its stacks' (ADR 0052).
-- **Reading only part of the order (windowed identity).** The order read touches no table
-  row (6,160 pages, 0.07 s warm, 0.44 s cold); the cost was in the stacks and the filter
-  options, not the identities.
-
-### Store Publishes Full Snapshots
-
-Pros:
-
-- direct mutation-to-snapshot observation
-- simple Store-only tests
-
-Cons:
-
-- Store owns a UI-facing cadence without owning UI derivation
-- sidebar changes require a second path
-- Projection scheduling and stale-result handling move toward MainActor code
-
-Failure mode: Store and ViewModel grow competing publication schedulers.
-
-### Store Publishes UI-Ready State
-
-Pros:
-
-- one actor performs mutation and publication
-
-Cons:
-
-- persistence and scanning become coupled to presentation and sidebar state
-- Store becomes a general app model
-
-Failure mode: UI rules accumulate inside catalog truth ownership.
-
-### ViewModel Starts A Task Per Selection Change
-
-Pros:
-
-- little explicit stream machinery
-
-Cons:
-
-- rapid input creates unordered unstructured tasks
-- cancellation and stale completion require additional MainActor bookkeeping
-
-Failure mode: an older selection arrives after a newer one or task count grows
-with interaction rate.
-
-### Optimistically Mark Loaded Roots Available
-
-Pros:
-
-- cached media appears immediately
-
-Cons:
-
-- fabricates reachability before the filesystem check
-- can briefly expose stale rows for an ejected root
-
-Failure mode: the UI states a domain fact that is not known.
-
 ## Consequences
 
 - Store owns truth; Projection owns derived publication; ViewModel owns UI state
@@ -617,7 +655,7 @@ Failure mode: the UI states a domain fact that is not known.
 - Projection tests require controlled clocks to verify background coalescing and
   immediate user-intent publication.
 
-## Living Documentation Impact
+### Living Documentation Impact
 
 Requirements ARC-005, ARC-010, ARC-016, ARC-020, and ARC-021, and comments at
 the Store/Projection/ViewModel
@@ -625,7 +663,7 @@ boundaries must describe explicit selection delivery and unknown availability.
 Retired selection-generation guards, optimistic availability claims, and ViewModel
 selection `didSet` orchestration must not remain in current docs or comments.
 
-## Verification
+## Confirmation
 
 - Store tests cover the load's availability, unknown for a new root, and available/unavailable transitions.
 - Projection tests cover mixed availability filtering and checking empty states.
@@ -636,3 +674,38 @@ selection `didSet` orchestration must not remain in current docs or comments.
 - Source hygiene rejects retired selection guards and implicit `didSet`
   forwarding.
 - `script/verify.sh` supplies the full local gate.
+
+The suites, by requirement:
+
+- Change signals and Store-owned reads (ARC-018): `CatalogStoreTests`, `CatalogRowChangesTests`,
+  `CatalogChangeNamingTests`, `CatalogProjectionLifecycleTests`, among others tagged ARC-018.
+- Projection's publication loop (ARC-019): `CatalogProjectionTests`,
+  `ProjectionEnrichmentCoalescingTests`, `CatalogProjectionEmptyStateTests`,
+  `FilterOptionsReadTests`.
+- Selection delivery and the ViewModel's role (ARC-005, ARC-016): `CatalogWindowViewModelTests`,
+  `SidebarSelectionPolicyTests`, `CatalogWindowViewModelDefaultSelectionTests`,
+  `CatalogWindowViewModelQueryIntentTests`.
+- Availability (ARC-010, ARC-020, ARC-021): `CatalogStoreAvailabilityTests`,
+  `CatalogStoreRemovableSourceTests`, `CatalogProjectionTests`,
+  `CatalogProjectionEmptyStateTests`.
+- A publication's cost in what changed (ARC-064): `WindowStateApplyTests`,
+  `ActPublicationWorkTests`, `GridContentEditTests`, and the benchmarks in
+  `OtosTests/BenchmarkTests.swift`.
+- One copy of an order (ARC-069): `WindowMemoryTests`. The identity table (ARC-070):
+  `MediaAssetIdentityTableTests`, `MediaAssetIdentityTests`, `ProcessResourcesTests`.
+
+## Retirement proof
+
+A superseding ADR that shows another owner of the window's answer keeps it true and costs no
+more: measured on the reference library, a second holder (a read model, a persisted answer,
+or a partial read) would have to stay equal to what the SQL answers after every change,
+including changes made while the app was closed. Persisting availability would take a way to
+know a root's reachability without checking it in this process.
+
+## Reversal plan
+
+Each part reverts on its own. Store-published snapshots: Store builds the window's state and
+Projection, its doorbell and revision counters (ARC-019) go, with ARC-018 and ARC-019 and
+their suites rewritten. Optimistic availability: drop `.unknown` from `LibraryAvailability`
+and its `Checking` states (ARC-010, ARC-020, ARC-021). Neither needs a schema migration,
+because availability is never persisted and the publication is in memory.

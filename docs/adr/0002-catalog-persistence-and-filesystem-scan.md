@@ -1,9 +1,9 @@
-# ADR 0002: Catalog Persistence And Filesystem Reconciliation
+# 0002. Catalog Persistence And Filesystem Reconciliation
 
-- Status: Accepted
-- Last updated: 2026-07-10
+- Status: accepted
+- Date: 2026-07-10
 
-## Context
+## Context and problem
 
 Otos needs an app-owned catalog for user-selected media roots. Originals remain
 read-only on disk, while Otos stores catalog state in Application Support.
@@ -21,8 +21,8 @@ Verified repo facts:
 - File-backed catalog locations use a GRDB `DatabasePool`; `.inMemory` test
   locations use a GRDB `DatabaseQueue`.
 - SQLite is the per-asset working set. The Store keeps root identity,
-  availability, scan lifecycle, and notification state resident, but it no
-  longer keeps a resident per-asset map or publishes raw catalog snapshots.
+  availability, scan lifecycle, and notification state resident, but it keeps
+  no resident per-asset map and publishes no raw catalog snapshots.
 - The current app is a SwiftUI macOS app with an instrumentation facade in
   `OtosKit/Support/Instrumentation.swift`.
 - `docs/requirements.md` is the current implemented-requirements registry only;
@@ -91,7 +91,7 @@ Captured user guidance for verification:
   `creationDate`; do not broaden the schema to every available URL resource
   value.
 
-## MECE Decision Scope
+### MECE Decision Scope
 
 This ADR owns:
 
@@ -140,6 +140,180 @@ Separate ADRs or specs must own:
 - Per-path incremental filesystem-event catalog updates (V2).
 - Scan diagnostics stored in SQLite as product state.
 - Any decision to make filesystem-provided identifiers durable media identity.
+
+## Decision drivers
+
+- Correctness, simplicity and clear ownership first; performance-oriented complexity after.
+- The filesystem is the source of truth for current library and media existence.
+- Store only exactly defined current filesystem facts: no guesses, speculative fields or
+  placeholders.
+- Scans are idempotent reconciliation, not durable entities.
+- No main-actor filesystem traversal or database work.
+
+## Considered options
+
+Five questions: the persistence layer, where the per-asset working set lives, how many
+database files, what identifies a media asset, and what a scan is.
+
+The persistence layer:
+
+### GRDB with app-bundled SQLite (chosen)
+
+- Good: migrations, transaction ergonomics, and explicit database-reader/database-writer
+  boundaries (`DatabasePool` with WAL for files, `DatabaseQueue` for `.inMemory` tests).
+- Bad: a third-party Swift package dependency.
+- Failure modes: GRDB types leak past the catalog owner; views and scanner workers depend on
+  Otos-owned catalog interfaces and values instead (Reversal plan).
+
+### Raw sqlite3
+
+- Good: no third-party Swift package dependency.
+- Good: maximum control over SQLite configuration, statements, and transactions.
+- Bad: high boilerplate for statement preparation, binding, decoding, migrations,
+  transactions, and error handling.
+- Bad: less idiomatic Swift API surface for a SwiftUI macOS app.
+- Failure modes: statement lifetime bugs, missed finalization, accidental main-actor database
+  work, and inconsistent migration behavior.
+
+### SQLite.swift
+
+- Good: Swift wrapper over SQLite with a lightweight query-builder style.
+- Good: easier than raw sqlite3 for simple CRUD.
+- Bad: less complete than GRDB for migrations, transaction ergonomics, and explicit
+  database-reader/database-writer boundaries.
+- Failure modes: later catalog work forces a second local persistence abstraction around the
+  wrapper.
+
+Where the per-asset working set lives:
+
+### SQLite, read through Store-owned queries (chosen)
+
+- Good: one representation of each asset; root runtime state stays resident in Store, while
+  order, visible detail, metadata detail and enrichment candidates are read through
+  Store-owned queries (ADR 0010).
+- Bad: every read is a query, so read cost is the Store's to measure and bound.
+- Failure modes: a window read waits on a background read's connection; ARC-067 forbids it.
+
+### GRDB With Query-Backed SwiftUI State
+
+- Good: SQLite remains the only live catalog state.
+- Good: reduces duplicated in-memory representation.
+- Bad: adds observation/query-projection decisions before the first catalog behavior proves
+  it needs them.
+- Bad: conflicts with the simplicity-first guidance to retain the SQLite catalog in memory
+  until proven otherwise.
+- Failure modes: SwiftUI view code becomes coupled to database query shapes.
+- Failure modes: observation invalidation becomes the first catalog architecture problem.
+
+### GRDB With Full In-Memory Catalog Working Set (superseded by ADR 0010)
+
+- Good: kept SQLite explicit and durable while preserving simple early SwiftUI reads.
+- Good: avoided paging and database-observation complexity before evidence proved the first
+  catalog model insufficient.
+- Bad: created two representations that had to remain synchronized: SQLite durability and
+  the in-memory working set.
+- Bad: full startup load and full-map publication became visible work as catalog rows and
+  enrichment churn grew.
+- Bad: memory pressure became the app's responsibility as catalog columns grew.
+- Failure modes: a write could succeed in memory but fail on disk, or succeed on disk but not
+  update memory.
+- Failure modes: later schema work could add large columns without revisiting the in-memory
+  loading rule in a separate decision.
+
+Superseded by [ADR 0010](0010-store-owned-query-catalog-and-identity-grid.md), which keeps
+SQLite as the per-asset working set and routes order, detail, metadata, and enrichment
+selection through Store-owned queries.
+
+How many database files:
+
+### One catalog file (chosen)
+
+- Good: a commit is atomic; triggers, foreign keys, cascades and renames reach every table,
+  and the window's queries join tables in one file.
+- Bad: derived products grow the one file; narrow tables and a compaction answer the cost.
+- Failure modes: none the ADR records beyond the file's size.
+
+### Derived Data In Separate Database Files
+
+Keep derived products (face vectors, search vectors, descriptions) in their own SQLite files
+beside the catalog, joined by `ATTACH`.
+
+- Good: none the ADR records beyond keeping derived products out of the catalog file.
+- Bad: a trigger cannot name an attached table, a foreign key cannot cross files, and
+  cascades and renames stop following. The window's queries join the tables a split would
+  move (person scopes, Places, On This Day's exclusion).
+- Failure modes: a commit across two WAL files is not atomic: of 150 `kill -9` runs, 60 left
+  the files out of step under one `ATTACH` transaction, and 61 and 88 under two transactions
+  in either order.
+
+Rejected. A split inside the one file, with narrow tables and a compaction, removed the cost
+measured instead (`face_embedding`, v66; `media_asset`'s narrow table, v71; the open's
+compaction). Measured in `docs/research/2026-11-16-plan-0116-due-diligence.md`, P3. A derived
+file outside SQLite is kept only where the catalog stays the side that cannot be wrong (ADR
+0048's search vector file, ADR 0047's face vector file).
+
+What identifies a media asset:
+
+### Library root and root-relative path (chosen)
+
+- Good: matches the filesystem as the source of truth; no app-owned identity to keep in step.
+- Bad: identity across moves and renames is not answered here; move and rename detection
+  belongs to a separate decision.
+- Failure modes: later work treats a stored path as a permanent identity rather than the
+  current location (ADR 0003).
+
+### Durable File IDs As Asset Identity
+
+- Good: could preserve identity across renames when a stable filesystem identifier is
+  available.
+- Good: could help detect hard links, APFS clones, or content-sharing cases in a later
+  feature.
+- Bad: `NSURLFileResourceIdentifierKey` and `NSURLVolumeIdentifierKey` are explicitly not
+  persistent across system restarts.
+- Bad: `URLResourceValues.fileIdentifier` is not globally stable across all file systems or
+  mounts.
+- Bad: `URLResourceValues.fileContentIdentifier` identifies an APFS content data stream, not
+  the file's path identity.
+- Bad: move and rename identity is a separate product behavior, not required for the initial
+  filesystem scan catalog.
+- Failure modes: a filesystem-provided identifier is treated as a permanent media identity
+  when Apple does not define it that way.
+
+### Generated Media UUIDs
+
+- Good: could provide a compact internal handle for future overlays that need stable identity
+  independent of path.
+- Good: could make foreign keys simple if later tables attach to media assets.
+- Bad: adds app-owned identity before a current requirement needs it.
+- Bad: makes the catalog look more authoritative than the filesystem for media existence.
+- Bad: requires behavior decisions for moves, renames, deletes, and reappearing files that are
+  outside this ADR.
+- Failure modes: a stale UUID row survives after the filesystem no longer contains the file.
+- Failure modes: later features depend on UUID stability before the product defines what file
+  identity means across moves or renames.
+
+What a scan is:
+
+### An idempotent reconciliation (chosen)
+
+- Good: rows observed are inserted or updated, rows not observed after a completed scan are
+  deleted, and a cancelled or failed scan preserves the catalog.
+- Bad: no history of when a row was first seen, last seen or went missing.
+- Failure modes: a scan callback acts for a root it no longer owns; callbacks must still own
+  the same root path, private root-row instance and lease generation (Consequences).
+
+### Durable Scan Records
+
+- Good: would support audit history, resumable scans, or detailed diagnostics if Otos treated
+  scans as product entities.
+- Good: would explain when a row was first seen, last seen, or marked missing.
+- Bad: treats an idempotent reconciliation operation as a durable domain entity.
+- Bad: adds scan IDs, scan status, first-seen, last-seen, and missing-since state outside the
+  current product model.
+- Bad: preserves missing-file history when the current desired behavior is to delete missing
+  rows after a completed scan.
+- Failure modes: later work reads scan history as authoritative product state.
+- Failure modes: a cancelled or failed scan accidentally marks files missing.
 
 ## Decision
 
@@ -675,173 +849,6 @@ Alternatives rejected for scan membership:
 Decodability remains enrichment's job. A file with a correct UTType that cannot be
 decoded is still cataloged until enrichment records an unsupported outcome.
 
-## Alternatives Considered
-
-### Derived Data In Separate Database Files
-
-Keep derived products (face vectors, search vectors, descriptions) in their own SQLite files
-beside the catalog, joined by `ATTACH`.
-
-Rejected. A commit across two WAL files is not atomic: of 150 `kill -9` runs, 60 left the
-files out of step under one `ATTACH` transaction, and 61 and 88 under two transactions in
-either order. A trigger cannot name an attached table, a foreign key cannot cross files, and
-cascades and renames stop following. The window's queries join the tables a split would move
-(person scopes, Places, On This Day's exclusion). A split inside the one file, with narrow
-tables and a compaction, removed the cost measured instead (`face_embedding`, v66;
-`media_asset`'s narrow table, v71; the open's compaction). Measured in
-`docs/research/2026-11-16-plan-0116-due-diligence.md`, P3. A derived file outside SQLite is
-kept only where the catalog stays the side that cannot be wrong (ADR 0048's search vector file,
-ADR 0047's face vector file).
-
-### Raw sqlite3
-
-Pros:
-
-- No third-party Swift package dependency.
-- Maximum control over SQLite configuration, statements, and transactions.
-
-Cons:
-
-- High boilerplate for statement preparation, binding, decoding, migrations,
-  transactions, and error handling.
-- Less idiomatic Swift API surface for a SwiftUI macOS app.
-
-Failure modes:
-
-- Statement lifetime bugs, missed finalization, accidental main-actor database
-  work, and inconsistent migration behavior.
-
-### SQLite.swift
-
-Pros:
-
-- Swift wrapper over SQLite with a lightweight query-builder style.
-- Easier than raw sqlite3 for simple CRUD.
-
-Cons:
-
-- Less complete than GRDB for migrations, transaction ergonomics, and explicit
-  database-reader/database-writer boundaries.
-
-Failure modes:
-
-- Later catalog work forces a second local persistence abstraction around the
-  wrapper.
-
-### GRDB With Query-Backed SwiftUI State
-
-Pros:
-
-- SQLite remains the only live catalog state.
-- Reduces duplicated in-memory representation.
-
-Cons:
-
-- Adds observation/query-projection decisions before the first catalog behavior
-  proves it needs them.
-- Conflicts with the simplicity-first guidance to retain the SQLite catalog in
-  memory until proven otherwise.
-
-Failure modes:
-
-- SwiftUI view code becomes coupled to database query shapes.
-- Observation invalidation becomes the first catalog architecture problem.
-
-### Superseded: GRDB With Full In-Memory Catalog Working Set
-
-Pros:
-
-- Kept SQLite explicit and durable while preserving simple early SwiftUI reads.
-- Avoided paging and database-observation complexity before evidence proved the
-  first catalog model insufficient.
-
-Cons:
-
-- Created two representations that had to remain synchronized: SQLite durability
-  and the in-memory working set.
-- Full startup load and full-map publication became visible work as catalog rows
-  and enrichment churn grew.
-- Memory pressure became the app's responsibility as catalog columns grew.
-
-Failure modes:
-
-- A write could succeed in memory but fail on disk, or succeed on disk but not
-  update memory.
-- Later schema work could add large columns without revisiting the in-memory
-  loading rule in a separate decision.
-
-Superseded by ADR 0010, which keeps SQLite as the per-asset working set and
-routes order, detail, metadata, and enrichment selection through Store-owned
-queries.
-
-### Durable File IDs As Asset Identity
-
-Pros:
-
-- Could preserve identity across renames when a stable filesystem identifier is
-  available.
-- Could help detect hard links, APFS clones, or content-sharing cases in a later
-  feature.
-
-Cons:
-
-- `NSURLFileResourceIdentifierKey` and `NSURLVolumeIdentifierKey` are explicitly
-  not persistent across system restarts.
-- `URLResourceValues.fileIdentifier` is not globally stable across all file
-  systems or mounts.
-- `URLResourceValues.fileContentIdentifier` identifies an APFS content data
-  stream, not the file's path identity.
-- Move and rename identity is a separate product behavior, not required for the
-  initial filesystem scan catalog.
-
-Failure modes:
-
-- A filesystem-provided identifier is treated as a permanent media identity when
-  Apple does not define it that way.
-
-### Generated Media UUIDs
-
-Pros:
-
-- Could provide a compact internal handle for future overlays that need stable
-  identity independent of path.
-- Could make foreign keys simple if later tables attach to media assets.
-
-Cons:
-
-- Adds app-owned identity before a current requirement needs it.
-- Makes the catalog look more authoritative than the filesystem for media
-  existence.
-- Requires behavior decisions for moves, renames, deletes, and reappearing files
-  that are outside this ADR.
-
-Failure modes:
-
-- A stale UUID row survives after the filesystem no longer contains the file.
-- Later features depend on UUID stability before the product defines what file
-  identity means across moves or renames.
-
-### Durable Scan Records
-
-Pros:
-
-- Would support audit history, resumable scans, or detailed diagnostics if
-  Otos treated scans as product entities.
-- Would explain when a row was first seen, last seen, or marked missing.
-
-Cons:
-
-- Treats an idempotent reconciliation operation as a durable domain entity.
-- Adds scan IDs, scan status, first-seen, last-seen, and missing-since state
-  outside the current product model.
-- Preserves missing-file history when the current desired behavior is to delete
-  missing rows after a completed scan.
-
-Failure modes:
-
-- Later work reads scan history as authoritative product state.
-- A cancelled or failed scan accidentally marks files missing.
-
 ## Consequences
 
 The current catalog implementation has one durable SQLite catalog, one app-owned
@@ -879,7 +886,30 @@ The selected pattern constrains implementation:
 - scan callbacks must still own the same root path, private root-row instance,
   and process-local lease generation before changing durable or in-memory state
 
-## Retirement Proof
+## Confirmation
+
+- The Store as the one actor owner of GRDB, migrations and scan lifecycle (ARC-003):
+  `CatalogStoreTests`, `CatalogStoreLifecycleRaceTests`, `CatalogStoreSchemaMigrationTests`,
+  `ScanLeaseControllerTests`, `CatalogQueryGatewayTests`, `RootRegistryTests`.
+- Root path identity (ARC-004): `CatalogStoreRootNormalizationTests`,
+  `CatalogStoreRemovableSourceTests`.
+- Scans as idempotent reconciliation with no durable scan state (ARC-009): `CatalogStoreTests`,
+  `CatalogStoreLifecycleRaceTests`.
+- One launch reconciliation per restored fixed library, by journal replay or walk (ARC-025):
+  `CatalogStoreChangeJournalTests`, `CatalogFilesystemWatcherLiveTests`.
+- Running-app watching by typed dirty scopes (ARC-041): `CatalogStoreFilesystemEventTests`,
+  `FilesystemReconcilerTests`, `FilesystemEventFlagsTests`, `CatalogFilesystemWatcherLiveTests`.
+- Scan-time media eligibility: `CatalogStoreMediaEligibilityTests`,
+  `CatalogStoreTargetedEligibilityTests`.
+- The bounded write-ahead log (ARC-063): `CatalogWALBoundTests`. Window reads never wait on a
+  background read's connection (ARC-067): `CatalogReadLanesTests`, `StallReproductionTests`.
+  Every connection waits on another's lock (ARC-072): `CatalogConnectionActivityTests`.
+- Originals stay read-only (MED-001): `OriginalsReadOnlyTests`, and
+  `script/guard-no-writes-into-media.sh` in `script/verify.sh`.
+- Review rule: a new column, table or scan record needs a current requirement or ADR that names
+  its use; the schema holds no placeholders.
+
+## Retirement proof
 
 No existing catalog implementation is being replaced.
 
@@ -893,7 +923,12 @@ Before implementation, prove there are no stale catalog paths by checking for:
 - tests or fixtures that assume a different catalog model
 - docs that describe a different implemented catalog behavior
 
-## Reversal Plan
+Retiring SQLite and GRDB as the catalog takes a measured workload the Store cannot meet with
+them (startup time, memory, interaction latency or write throughput) and a superseding ADR
+that records the replacement's alternatives and trade-offs. Retiring path identity takes a
+product decision on what file identity means across moves and renames.
+
+## Reversal plan
 
 If GRDB proves wrong, replace the persistence boundary behind the app-owned
 catalog owner. Views and scanner workers should depend on Otos-owned catalog

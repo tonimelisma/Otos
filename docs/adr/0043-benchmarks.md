@@ -1,9 +1,9 @@
-# ADR 0043: Performance is measured once a week, in one run with one verdict
+# 0043. Performance is measured once a week, in one run with one verdict
 
-- Status: Accepted
-- Last updated: 2026-11-18
+- Status: accepted
+- Date: 2026-11-18
 
-## Context
+## Context and problem
 
 Otos has two performance instruments. The **tour** (ADR 0015) runs the installed app over
 the reference library and reports what a session felt, against the targets in
@@ -31,6 +31,66 @@ reference catalog):
   here.
 - **Instructions retired are stable.** On the same runs, each phase's count varied by about
   1%.
+
+## Decision drivers
+
+- Priorities come from user-felt numbers: the tour found every felt win, the counts none.
+- A one-maintainer project has no sheriff, so an alert must not become someone's next work.
+- Measured, not guessed: instructions retired are stable on this machine, wall time is not.
+- A PR's verification stays one `script/check.sh`; a tour costs minutes of a quiet machine.
+- A felt miss keeps a per-commit trail for finding the commit behind it.
+
+## Considered options
+
+### One weekly run: the tour judges, the counts are the trail (chosen)
+
+- Good: one run, one verdict from user-felt numbers; the counts still give a per-commit trail
+  for finding the commit behind a felt miss; a PR costs no measurement.
+- Bad: a felt regression is found only within a week, as a range of commits; a rise the
+  maintainer does not take up stays.
+- Failure modes: a tour that judged nothing or a comparison that failed is `error`, moves no
+  baseline and is due again the next day; a miss the weekly tour saw beside other load may not
+  reproduce, and is then recorded as `notReproduced=`.
+
+### Keep only the tour
+
+- Good: it measures what the user feels, and it found every felt win of the program.
+- Bad: a felt miss would have no per-commit trail.
+- Failure modes: bisecting by tour costs about ten minutes a step on a quiet machine.
+
+### Keep only the counts
+
+- Good: a stable per-commit count of Otos's own code.
+- Bad: they missed every felt win of the program. They measure a `-Onone` build on a
+  generated catalog, so the user's waits, cold reads and memory pressure never reach them.
+- Failure modes: flags that are not felt, each taking a bisection, a research note and a fix.
+
+### XCTest `measure` with Xcode baselines
+
+- Good: built into Xcode.
+- Bad: one number per machine, pass/fail, no history per commit, and XCTest beside a Swift
+  Testing suite.
+- Failure modes: a regression has no commit trail to bisect.
+
+### ordo-one/package-benchmark
+
+- Good: an existing benchmarking harness.
+- Bad: it runs over a Swift package's code; Otos's owner code is reached through an Xcode test
+  target. Adopting it means restructuring the build or a third-party dependency.
+- Failure modes: none the ADR records beyond that restructuring.
+
+### Wall-time budgets in `check.sh`
+
+- Good: every check would catch a regression.
+- Bad: a budget measured under parallel load either fails on load or is so loose it catches
+  nothing (ADR 0033).
+- Failure modes: checks that fail when another worktree's `xcodebuild` runs, or catch nothing.
+
+### A results file committed to the tree
+
+- Good: results visible in the tree.
+- Bad: every run would be a commit and conflict across worktrees.
+- Failure modes: merge conflicts in the results file between worktrees.
 
 ## Decision
 
@@ -136,23 +196,6 @@ reference catalog):
   sample still exceeds base's highest. A smaller or noisier rise is reported as
   `within noise`.
 
-## Rejected alternatives
-
-- **Keep only the tour.** A felt miss would have no per-commit trail, and bisecting by tour
-  costs about ten minutes a step on a quiet machine.
-- **Keep only the counts.** They missed every felt win of the program. They measure a
-  `-Onone` build on a generated catalog, so the user's waits, cold reads and memory pressure
-  never reach them.
-- **XCTest `measure` with Xcode baselines.** One number per machine, pass/fail, no history per
-  commit, and XCTest beside a Swift Testing suite.
-- **ordo-one/package-benchmark.** It runs over a Swift package's code; Otos's owner code is
-  reached through an Xcode test target. Adopting it means restructuring the build or a
-  third-party dependency.
-- **Wall-time budgets in `check.sh`.** A budget measured under parallel load either fails on
-  load or is so loose it catches nothing (ADR 0033).
-- **A results file committed to the tree.** Every run would be a commit and conflict across
-  worktrees.
-
 ## Consequences
 
 - A week costs one run in the background of one session: a tour of about eleven minutes with
@@ -167,3 +210,27 @@ reference catalog):
 - The counts build at `-Onone`, which the installed app does not run (ADR 0030).
 - Numbers compare only on one machine and configuration. Notes stay in the local clone
   unless pushed (`git push origin refs/notes/benchmarks`).
+
+## Confirmation
+
+- `script/perf.sh self-test` holds the status and verdict rules against stubbed inputs. It runs
+  in `script/check.sh`'s fast gates and in CI (`.github/workflows/ci.yml`).
+- `script/check.sh` prints the `op=perf.status` line on every run, so a due run is seen.
+- `OtosTests/BenchmarkScenarioTests.swift` runs each scenario that holds a store, a projection
+  or the grid once, small and unmeasured (`BenchmarkRun.checked`), on every check, so a change
+  that breaks what a scenario expects fails its own check. Each case in
+  `OtosTests/BenchmarkTests.swift` checks that it did its work.
+- Review rule: a PR adds no tour, comparison or wall-time budget to its own verification, and a
+  performance PR adds a deterministic twin test for its win.
+
+## Retirement proof
+
+A superseding ADR that shows either a lab counter that finds felt misses the tour does not, or
+a way to measure felt performance per commit at a PR's cost, with the misses of past weekly
+verdicts reproduced by it.
+
+## Reversal plan
+
+Change the due rule in `script/perf.sh` and its self-test (for example, back to daily), or
+make flagged counts block again in its verdict. The cases, the harness and the notes
+(`refs/notes/benchmarks`) stay as they are; nothing in the catalog or the app changes.

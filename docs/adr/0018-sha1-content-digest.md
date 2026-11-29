@@ -1,10 +1,9 @@
-# ADR 0018: SHA-1 Content Digest Overlay
+# 0018. SHA-1 Content Digest Overlay
 
-## Status
+- Status: accepted
+- Date: 2026-07-19
 
-Accepted
-
-## Context
+## Context and problem
 
 Otos needs one durable content fact for enriched and newly imported image/video
 primaries. The fact is useful for future duplicate work, but it must not become
@@ -12,6 +11,54 @@ filesystem identity, change overlay lifetime, write a sidecar, or participate in
 the current import collision decision. Hashing also reads every byte, so it must
 stay inside the two existing owners that already have deliberate byte-access and
 cancellation/materialization boundaries.
+
+## Decision drivers
+
+- A digest a source reports (Immich's `checksum`) compares a library's copy and an account's
+  with no download.
+- A content fact, not a security boundary, not filesystem identity, and not part of the
+  import collision decision.
+- No new owner: hashing stays inside the existing enrichment and import workers.
+- No dependency: no vendored library and no C target.
+- Hashing costs far less than the read and the rendering of each file.
+
+## Considered options
+
+### CryptoKit SHA-1 (chosen)
+
+- Good: platform-native, no dependency, and the digest Immich reports, so copies across a
+  library and an account compare with no download. It hashes at 1.6–2.0 GB/s on one core of an
+  M1 Pro, far less than the read and the rendering cost per file
+  (`docs/research/2026-11-14-one-photo-many-copies.md`).
+- Bad: not a security boundary (it is a content fact only); slower than XXH3.
+- Failure modes: a card row's digest is wrong only if its bytes changed without a size or
+  mtime change; the staged comparison then fails the entry rather than publishing it.
+
+### XXH3-128 from vendored xxHash (until 2026-11-14)
+
+- Good: faster.
+- Bad: it matches no source's digest. Pairing an Immich asset with a library file would have
+  needed the asset's original downloaded, which Otos does only for the user's own work (ADR
+  0046 §4). It also needed its own C target and a membership exception for every Swift file.
+- Failure modes: a download per account asset just to compare it.
+
+### XXH3 and SHA-1 side by side
+
+- Good: the faster digest for local work, the reported one for sources.
+- Bad: two digests answering one question.
+- Failure modes: two stamps to keep current, and readers that disagree on which to use.
+
+### CryptoKit SHA-256
+
+- Good: about as fast, and no dependency.
+- Bad: no source reports it.
+- Failure modes: the same download-to-compare as XXH3.
+
+### No stored hash
+
+- Good: no full byte read.
+- Bad: cannot provide the durable input Duplicates and copies need.
+- Failure modes: Duplicates and copies have nothing durable to compare.
 
 ## Decision
 
@@ -91,20 +138,6 @@ Import reuse does not read the digest: the copy is the source file, so each of t
 source's products is the copy's whenever its stamp names the size and mtime the import
 copied (ADR 0009 §9). The copy keeps the digest the import computed.
 
-## Alternatives considered
-
-- **CryptoKit SHA-1 (selected):** platform-native, no dependency, and the digest Immich
-  reports, so copies across a library and an account compare with no download. It hashes at
-  1.6–2.0 GB/s on one core of an M1 Pro, far less than the read and the rendering cost per
-  file (`docs/research/2026-11-14-one-photo-many-copies.md`).
-- **XXH3-128 from vendored xxHash (until 2026-11-14):** faster, but it matches no source's
-  digest. Pairing an Immich asset with a library file would have needed the asset's original
-  downloaded, which Otos does only for the user's own work (ADR 0046 §4). It also needed its
-  own C target and a membership exception for every Swift file.
-- **XXH3 and SHA-1 side by side:** two digests answering one question.
-- **CryptoKit SHA-256:** about as fast, but no source reports it.
-- **No stored hash:** cannot provide the durable input Duplicates and copies need.
-
 ## Consequences
 
 Migration v60 cleared every XXH3 digest, so every row became hash-stale and entered the
@@ -120,3 +153,26 @@ and that read now also verifies the copy against the card's digest where one exi
 A card row's digest can be wrong only if its bytes changed without a size or mtime
 change, which the signature cannot see; the staged comparison then fails the entry
 rather than publishing it, which is the safe direction.
+
+## Confirmation
+
+- ENR-007, ENR-013, ENR-017 and ENR-034 tests: `ContentHasherTests`, `MediaEnricherTests`,
+  `CatalogStoreEnrichmentTests`, `EnrichmentCoordinatorTests`, `EnrichmentLaunchMemoryTests`,
+  `DigestDownloadsTests`, `CatalogStoreRemovableSourceTests` and
+  `MediaOperationCoordinatorSourceReadTests`.
+- Review rule: every reader of the digest goes through `ContentDigestSQL.isCurrent`; no
+  hexadecimal digest is stored or logged; no hash actor, queue or worker pool.
+
+## Retirement proof
+
+Every source Otos reads reports a different digest, or one that is faster at no extra
+dependency, shown with a measurement of hashing cost against the read; or a Duplicates and
+copies design that needs no durable content fact.
+
+## Reversal plan
+
+A new digest needs a migration that clears every stored digest (as v60 did for XXH3), so every
+row becomes hash-stale and is read once more by ordinary enrichment, and a change to
+`ContentDigest`'s length, `ContentHasher`, `ContentDigestSQL.isCurrent`, the copy triggers (ADR
+0054) and the Immich comparison (ADR 0053). Dropping the hash removes the column and its
+index, `skipInLibrary`, the staged comparison and Duplicates' input.

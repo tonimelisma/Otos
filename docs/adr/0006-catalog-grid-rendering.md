@@ -1,30 +1,9 @@
-# ADR 0006: Catalog Grid Rendering
+# 0006. Catalog Grid Rendering
 
-## Status
+- Status: accepted
+- Date: 2026-06-21
 
-Accepted.
-
-## Decision Scope
-
-This ADR owns the media browser rendering technology, layout, reusable item
-boundary, and structural/detail collection update mechanics.
-
-It references but does not own catalog truth, publication cadence, availability,
-and ordering. ADR 0010 owns Store-executed ordering, identity-plus-generation grid
-publication, and visible detail reads. ADRs 0002, 0004, and 0005 retain
-scan/persistence, UI ownership, and publication ownership. This ADR owns the grid's
-AppKit rendering, structural/detail update mechanics, the no-blank invariant
-enforcement, animation and zoom, model-owned mouse selection, and the thumbnail-only
-hit area (all folded in below). Sidebar source selection and the source lifecycle
-(default/attach selection, All-Media visibility, eject) are owned by ADR 0014.
-Loupe/compare preview decode is owned by ADR 0016. Thumbnail storage is
-owned by ADR 0009; this ADR owns how the visible grid renders and refreshes those
-thumbnail-backed values, including the invariant that a painted same-asset thumbnail
-never blanks while the asset remains on screen. Scan-time media eligibility (UTType
-image or movie) is owned by ADR 0002; the grid displays every cataloged eligible
-asset.
-
-## Context
+## Context and problem
 
 The previous large media table can enter a permanent AppKit/SwiftUI table stall
 with continuous heap growth after repeated scope changes (captured by `sample` and
@@ -54,58 +33,158 @@ arrival) animates as a batch at any grid size
 (`docs/research/2026-11-15-grid-removal-without-a-reload.md`). The once-per-second reorder cadence is intentional; the hitch was the
 reloadData teardown, not how often applies run.
 
-## Alternatives
+### Decision Scope
 
-1. SwiftUI `LazyVGrid`: smallest source surface, but preserves large SwiftUI view
-   graph risk and offers weak explicit backpressure.
-2. `NSCollectionViewFlowLayout`: reusable cells, but requires manual column
-   sizing and resize invalidation.
-3. `NSCollectionViewCompositionalLayout`: reusable cells plus native fractional
-   groups, but it solves every section on each invalidation, about 0.5 M instructions
-   a section: 2.7 G instructions and about 320 ms of main thread for every reload and
-   every batch at the reference library's 4,816 days, and enrichment publishes a reorder every few
-   seconds. Used until 2026-11-15; replaced by Otos's own `MediaGridLayout`, which
-   keeps its pixel geometry exactly
-   (`docs/research/2026-11-15-grid-layout-without-compositional-solve.md`). The
-   filmstrip, one section solved once, keeps it.
-5. `NSCollectionViewDiffableDataSource` over the compositional layout: identity
-   diffing for free, but its snapshot costs days × items to build (13–15 s at the
-   reference library's 158,000 items over 5,000 days) and macOS has no section snapshot or
-   multi-section append to avoid that. Used until 2026-11; replaced by Otos's own
-   `MediaGridStructure` and a classic data source.
-4. Custom AppKit tiler: maximum control, but needlessly rebuilds scrolling,
-   reuse, layout, and accessibility.
+This ADR owns the media browser rendering technology, layout, reusable item
+boundary, and structural/detail collection update mechanics.
+
+It references but does not own catalog truth, publication cadence, availability,
+and ordering. ADR 0010 owns Store-executed ordering, identity-plus-generation grid
+publication, and visible detail reads. ADRs 0002, 0004, and 0005 retain
+scan/persistence, UI ownership, and publication ownership. This ADR owns the grid's
+AppKit rendering, structural/detail update mechanics, the no-blank invariant
+enforcement, animation and zoom, model-owned mouse selection, and the thumbnail-only
+hit area (all folded in below). Sidebar source selection and the source lifecycle
+(default/attach selection, All-Media visibility, eject) are owned by ADR 0014.
+Loupe/compare preview decode is owned by ADR 0016. Thumbnail storage is
+owned by ADR 0009; this ADR owns how the visible grid renders and refreshes those
+thumbnail-backed values, including the invariant that a painted same-asset thumbnail
+never blanks while the asset remains on screen. Scan-time media eligibility (UTType
+image or movie) is owned by ADR 0002; the grid displays every cataloged eligible
+asset.
+
+## Decision drivers
+
+- No SwiftUI hosting tree behind every tile, and no stall that grows with scope changes.
+- Main-thread cost per apply follows the change and the elements on screen, not the grid's
+  size, at the reference library's 158,000 items over 5,000 days.
+- A painted same-asset thumbnail never blanks while the asset stays on screen (APP-015).
+- An act's result shows within 100 ms, in the turn its state arrives (DES-119).
+- The smallest correct mechanism: AppKit's reuse and identity lifecycle, no custom renderer.
+
+## Considered options
+
+The rendering technology and its data source:
+
+### `NSCollectionView`, `MediaGridLayout` and a classic data source (chosen)
+
+- Good: bounded reuse and identity lifecycle without a custom renderer; the arithmetic layout
+  costs the elements returned, not the grid's size; a batch is as small as the change.
+- Bad: batch derivation is Otos's code, not AppKit's, and the controller's updates are
+  imperative.
+- Failure modes: a wrong batch raises inside AppKit (`MediaGridStructureTests` replays every
+  derived batch); a change no batch can describe reloads.
+
+### 1. SwiftUI `LazyVGrid`
+
+- Good: smallest source surface.
+- Bad: preserves large SwiftUI view graph risk and offers weak explicit backpressure.
+- Failure modes: the permanent table stall with continuous heap growth that the large
+  SwiftUI-hosted media table entered.
+
+### 2. `NSCollectionViewFlowLayout`
+
+- Good: reusable cells.
+- Bad: requires manual column sizing and resize invalidation.
+- Failure modes: none the ADR records beyond that manual sizing.
+
+### 3. `NSCollectionViewCompositionalLayout`
+
+- Good: reusable cells plus native fractional groups.
+- Bad: it solves every section on each invalidation, about 0.5 M instructions
+  a section: 2.7 G instructions and about 320 ms of main thread for every reload and
+  every batch at the reference library's 4,816 days.
+- Failure modes: enrichment publishes a reorder every few seconds, so the main thread pays
+  that solve every few seconds.
+
+Used until 2026-11-15; replaced by Otos's own `MediaGridLayout`, which
+keeps its pixel geometry exactly
+(`docs/research/2026-11-15-grid-layout-without-compositional-solve.md`). The
+filmstrip, one section solved once, keeps it.
+
+### 5. `NSCollectionViewDiffableDataSource` over the compositional layout
+
+- Good: identity diffing for free.
+- Bad: its snapshot costs days × items to build (13–15 s at the
+  reference library's 158,000 items over 5,000 days) and macOS has no section snapshot or
+  multi-section append to avoid that.
+- Failure modes: the grid is blank while the snapshot builds.
+
+Used until 2026-11; replaced by Otos's own `MediaGridStructure` and a classic data source.
+
+### 4. Custom AppKit tiler
+
+- Good: maximum control.
+- Bad: needlessly rebuilds scrolling, reuse, layout, and accessibility.
+- Failure modes: none the ADR records beyond rebuilding what AppKit already supplies.
 
 For a grid state that arrives while an earlier apply's tiles still move (an act's result,
 which must show within 100 ms):
 
-6. Hold it as pending until AppKit reports the motion finished. Used until 2026-11-16: a
-   Put Back waited 191 ms for the Trash removal's motion, and five Deletes in a row each
-   waited for the one before.
-7. End the running motion at its final frames (`removeAllAnimations`), then apply. AppKit
-   allows it, but every moving tile jumps to its end before moving again, and it is not
-   needed: AppKit already starts a new batch's motion from where each tile is drawn.
-8. Shorter or no motion. A shorter motion only shortens the wait, and the 0.35 s motion is
-   DES-070's duration for content changing place.
+### Commit it in its own turn; AppKit starts each tile's new motion from where it is drawn (chosen)
+
+- Good: the result shows in the turn its state arrives, and a moving tile changes course
+  toward its newest place rather than jumping.
+- Bad: motion completions can arrive out of order, so the grid counts motions in flight
+  rather than relying on their order.
+- Failure modes: none the ADR records; a completion only reports how long the motion ran.
+
+### 6. Hold it as pending until AppKit reports the motion finished
+
+- Good: one motion at a time.
+- Bad: a Put Back waited 191 ms for the Trash removal's motion, and five Deletes in a row
+  each waited for the one before (used until 2026-11-16).
+- Failure modes: an act's result misses its 100 ms.
+
+### 7. End the running motion at its final frames (`removeAllAnimations`), then apply
+
+- Good: AppKit allows it.
+- Bad: every moving tile jumps to its end before moving again, and it is not
+  needed: AppKit already starts a new batch's motion from where each tile is drawn.
+- Failure modes: visible jumps on every act made during motion.
+
+### 8. Shorter or no motion
+
+- Good: a shorter wait.
+- Bad: a shorter motion only shortens the wait, and the 0.35 s motion is
+  DES-070's duration for content changing place.
+- Failure modes: content changing place without DES-070's motion.
 
 For an act whose publication was made from an order the grid has not shown (a read that
 moved photos, published just before the act and skipped by the window's newest-wins
-delivery), which at the reference library's 160,000 items cost a comparison of the two whole orders,
-40–47 ms of the act's 100 ms:
+delivery), which at the reference library's 160,000 items cost a comparison of the two whole
+orders, 40–47 ms of the act's 100 ms:
 
-9. Compare the two orders, as before: the act's result waits for a pass over every item.
-10. The act first against what the grid shows, the reorder after: the user asked for the
-    act, the reorder is background. But the act's edit names positions in an order the
-    grid never showed, so it must be carried onto the shown one by identity, and a Put
-    Back's item placed there beside neighbours that the reorder may have moved to another
-    day, splitting a day the next apply joins again; the grid would show an order no
-    publication holds, and the reorder would still be compared in full after it.
-11. Both as one composed edit (chosen). The reorder is described where it is made, in the
-    walk Projection already makes to tell two orders equal, and the act's edit composes
-    with it at the cost of the two edits. The grid shows only published orders, applies the
-    act and the reorder in the one batch that turns what it shows into the newest, in the
-    turn that delivers it, with selection, focus and the anchor kept as for any batch, and
-    compares nothing. A new query's order is still published whole and compared.
+### 11. Both as one composed edit (chosen)
+
+- Good: the grid shows only published orders, applies the act and the reorder in one batch
+  in the turn that delivers it, and compares nothing.
+- Bad: every content keeps the edits from earlier orders still held, composed.
+- Failure modes: an order no edit describes falls back to a whole comparison, as a new
+  query's order is.
+
+The reorder is described where it is made, in the
+walk Projection already makes to tell two orders equal, and the act's edit composes
+with it at the cost of the two edits. The grid shows only published orders, applies the
+act and the reorder in the one batch that turns what it shows into the newest, in the
+turn that delivers it, with selection, focus and the anchor kept as for any batch, and
+compares nothing. A new query's order is still published whole and compared.
+
+### 9. Compare the two orders
+
+- Good: no edit lineage to keep.
+- Bad: the act's result waits for a pass over every item.
+- Failure modes: 40–47 ms of the act's 100 ms at 160,000 items.
+
+### 10. The act first against what the grid shows, the reorder after
+
+- Good: the user asked for the act, the reorder is background.
+- Bad: the act's edit names positions in an order the
+  grid never showed, so it must be carried onto the shown one by identity, and a Put
+  Back's item placed there beside neighbours that the reorder may have moved to another
+  day, splitting a day the next apply joins again.
+- Failure modes: the grid would show an order no publication holds, and the reorder would
+  still be compared in full after it.
 
 ## Decision
 
@@ -402,7 +481,7 @@ keeps 16 times as many tiles of another); pruning to a range of positions around
 one on every apply (a reorder moves which items stand there, so it costs a walk of the range
 per apply, and it drops a tile that has only moved).
 
-## Why This Is Simplest Correct
+### Why This Is Simplest Correct
 
 The verified table failure justifies leaving SwiftUI for this one rendering
 surface. Collection view supplies the required bounded reuse and identity
@@ -462,7 +541,7 @@ new rendering mechanism.
   same reason it holds across any other structural churn: `TileContentStore` is
   keyed by asset identity, not position or section.
 
-## References
+### References
 
 - Apple, [NSCollectionView](https://developer.apple.com/documentation/appkit/nscollectionview)
 - Apple, [NSCollectionView layout ownership](https://developer.apple.com/documentation/appkit/nscollectionview/collectionviewlayout)
@@ -476,3 +555,34 @@ new rendering mechanism.
   `OtosKit/Views/MediaAssetTileView.swift`, `OtosKit/Views/GridSelection.swift`,
   `OtosKit/ViewModels/CatalogWindowViewModelSelection.swift`;
   requirements APP-006/010/011/015/030.
+
+## Confirmation
+
+- APP-006 (column count and layout): `MediaGridLayoutTests` (its oracle is the compositional
+  layout's measured frames), `MediaGridBridgeTests`.
+- APP-010 and APP-011 (model-owned selection): `GridSelectionTests`,
+  `CatalogWindowViewModelSelectionTests`, `CatalogWindowViewModelViewModeTests`.
+- APP-015 (no-blank invariant): `MediaGridPaintInvariantTests`, `TileContentStoreTests`,
+  `GridBacklogMemoryTests`.
+- APP-030 (day sections): `MediaGridStructureTests`, which replays every derived batch against
+  the structure it must produce and drives a live collection view through it, plus the
+  `MediaGridDayBarPolicyTests`, `MediaGridDayHeaderPolicyTests` and
+  `MediaGridDayLabelPresentationTests` suites.
+- APP-042 (keeping the user's place): `MediaGridScrollAnchorTests`, `MediaGridBridgeTests`.
+- Review rule: a per-tile SwiftUI hosting view, a diffable data source or a general layout
+  solver in the grid contradicts this ADR.
+
+## Retirement proof
+
+A measurement on the reference library showing another rendering path (a SwiftUI grid, or a
+macOS collection API with section snapshots or a cheaper general layout) meets the same apply
+and act budgets and the no-blank invariant (APP-015) with less Otos code, recorded in a
+superseding ADR.
+
+## Reversal plan
+
+Replace the `NSViewControllerRepresentable` boundary in `OtosKit/Views/MediaGrid*.swift` with
+the new renderer behind the same `CatalogMediaGridState` input and `TileContentStore` paint
+truth. The cost is the grid controller, `MediaGridLayout`, `MediaGridStructure` and
+`MediaGridBatchUpdates` and their suites; Store, Projection and the ViewModel do not change.
+APP-006, APP-015 and APP-030 stay and must pass on the new renderer.

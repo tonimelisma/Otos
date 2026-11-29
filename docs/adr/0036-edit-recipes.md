@@ -1,9 +1,9 @@
-# ADR 0036: A photo's edit is a recipe in its catalog row
+# 0036. A photo's edit is a recipe in its catalog row
 
-- Status: Accepted
-- Last updated: 2026-10-25
+- Status: accepted
+- Date: 2026-10-25
 
-## Context
+## Context and problem
 
 Product decisions (2026-10-25): each photo has one current edit, stored in the catalog,
 with no sidecars. Originals are never modified; an edit is a recipe rendered from the
@@ -17,6 +17,57 @@ Trash's undo, and purged with the row.
 
 Measured (research 2026-10-24): developing a RAW from a `CIRAWFilter` that is already
 open takes 20–180 ms per change. Opening it again for every change takes about a second.
+
+## Decision drivers
+
+- One current edit per photo, stored in the catalog, with no sidecars; originals are never
+  modified.
+- The edit follows ADR 0008's overlay lifecycle with no extra mechanism.
+- Every surface shows the edited photo, and the pane never steps back to an older render.
+- A live change renders in tens of milliseconds, not a second.
+- A control added later needs no migration.
+
+## Considered options
+
+### Recipe columns on `media_asset`, one live renderer that keeps the photo open (chosen)
+
+- Good: the recipe has the row's lifecycle for free; a live change costs 20–180 ms; only the
+  save is written.
+- Bad: editing needs the original's bytes locally; the edit lives only in the catalog.
+- Failure modes: a lost catalog loses the edit (the original never changed); a render the
+  panel cannot make falls back to enrichment.
+
+### A separate recipe table
+
+- Good: keeps edit data out of the asset row.
+- Bad: it would be one row per photo with the photo's own lifecycle, so it would duplicate the
+  keying, move, import and purge mechanics that the asset row already has.
+- Failure modes: a recipe that outlives or misses its photo.
+
+### Edit history (a stack of recipes per photo)
+
+- Good: past edits recoverable across sessions.
+- Bad: each photo has one current edit. Undo covers the session.
+- Failure modes: none the ADR records beyond the product it contradicts.
+
+### Rendering the products on every slider change
+
+- Good: the stored products are always current.
+- Bad: that would write two files per frame. The live render is shown from memory, and only
+  the save is written.
+- Failure modes: disk writes on every frame of a drag.
+
+### A fresh `CIRAWFilter` per render
+
+- Good: no open filter to keep.
+- Bad: about a second per change instead of tens of milliseconds.
+- Failure modes: a slider that lags its drag by a second.
+
+### Sidecar XMP
+
+- Good: an edit other apps could read.
+- Bad: ruled out (2026-10-25), and CLAUDE.md forbids it.
+- Failure modes: files Otos writes beside the user's originals.
 
 ## Decision
 
@@ -181,15 +232,25 @@ open takes 20–180 ms per change. Opening it again for every change takes about
 - The edit lives only in the catalog. If the catalog is lost, the edit is lost; the
   original never changed (decision 2).
 
-## Rejected
+## Confirmation
 
-- **A separate recipe table.** It would be one row per photo with the photo's own
-  lifecycle, so it would duplicate the keying, move, import and purge mechanics that
-  the asset row already has.
-- **Edit history (a stack of recipes per photo).** Each photo has one current
-  edit. Undo covers the session.
-- **Rendering the products on every slider change.** That would write two files per
-  frame. The live render is shown from memory, and only the save is written.
-- **A fresh `CIRAWFilter` per render.** About a second per change instead of tens of
-  milliseconds.
-- **Sidecar XMP.** Ruled out (2026-10-25), and CLAUDE.md forbids it.
+The recipe's storage and lifecycle are validated by `OtosTests/CatalogStoreEditRecipeTests.swift`
+(APP-046, APP-047, APP-049, ENR-016); the controls and rendering by
+`OtosTests/EditRenderingTests.swift` and `OtosTests/CatalogWindowViewModelEditTests.swift`
+(APP-046 to APP-049); geometry by `OtosTests/EditGeometryTests.swift` (APP-048); video trim
+by `OtosTests/VideoTrimTests.swift` (APP-050); Show Original, the selected adjustment and the
+histogram by `OtosTests/CatalogWindowViewModelEditCommandsTests.swift` (APP-053, APP-054,
+APP-055). `script/guard-no-writes-into-media.sh` keeps writes out of the user's media.
+
+## Retirement proof
+
+Retired only if the product wants edits that outlive the catalog or travel with the file
+(which CLAUDE.md's no-sidecar rule forbids today), or edit history per photo; either needs a
+superseding product decision and ADR.
+
+## Reversal plan
+
+A migration that drops `edit_recipe_json`, `edit_revision` and `rendered_revision`, with
+`LiveEditRenderer`, `EditSession`, the edit panel and the recipe-aware rendering removed;
+every edit is lost and products render from the original alone. APP-046 to APP-055 are
+retired.

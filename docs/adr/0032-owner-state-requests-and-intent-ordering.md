@@ -1,8 +1,9 @@
-# 0032 — Owner state changes synchronously, a request is a counter, and intents arrive in order
+# 0032. Owner state changes synchronously, a request is a counter, and intents arrive in order
 
-Status: accepted.
+- Status: accepted
+- Date: 2026-10-23
 
-## Context
+## Context and problem
 
 Plan 0106 replaced elapsed-time waits in tests with owner-reported facts. Under load, each
 hang that appeared traced to a product defect in how an owner kept state across an `await`,
@@ -27,7 +28,7 @@ An actor is reentrant: at every `await`, other messages run and change its state
 (SE-0306). Writing code as if an `await` were an atomic step is the one mistake behind
 all of these.
 
-## MECE Decision Scope
+### MECE Decision Scope
 
 This ADR owns how an owner (an actor or a main-actor view model) keeps state across
 suspensions, how work is requested and covered, how user intents reach an owner, and where
@@ -35,6 +36,79 @@ blocking work runs. It defers publication cadence and the projection's read mode
 0005 and ADR 0011, the import session's lifecycle to ADR 0017, ADR 0019 and ADR 0021,
 catalog persistence and scan leases to ADR 0002 and ADR 0008, and enrichment pacing to ADR
 0009.
+
+## Decision drivers
+
+- An `await` is never treated as an atomic step: owner state survives reentrancy (SE-0306).
+- A request made while work runs is never lost, and an error is never published as a fact.
+- User intents reach their owner in the order the user made them.
+- Blocking work never holds an actor or starves the cooperative pool.
+- Interleavings and quiescence are tested as facts, never with time.
+
+## Considered options
+
+### Synchronous state, revision counters, ordered intents, reported quiescence (chosen)
+
+- Good: closes the class, not the instance: stale copies and lost requests become
+  inexpressible, and pure transitions are testable without real stores or temp folders.
+- Bad: every owner follows one of two shapes, and some rules (rule 6, pool sizing) can only be
+  enforced by review.
+- Failure modes: a forgotten settle point; the idle guard finds that as a hang.
+
+### Keep fixing instances found by stress loops
+
+- Good: no rework of existing owners.
+- Bad: one finding per ~10 minutes under load, and the class remains.
+- Failure modes: the next hang under load is the next instance.
+
+### Serialize each actor with an async lock or queue
+
+- Good: removes interleaving inside one actor.
+- Bad: that reintroduces the deadlocks reentrancy exists to prevent and holds UI intents
+  behind long builds.
+- Failure modes: deadlock, and intents that wait for a build.
+
+### Only swap `isDirty` for a counter and add an `inout` mutate helper
+
+- Good: it closes the lost request.
+- Bad: it leaves stale copies expressible, and the transitions stay mixed with I/O, so they
+  still need real stores and temp folders to test.
+- Failure modes: a stale copy written back across an `await`.
+
+### A third-party deterministic test executor
+
+- Good: deterministic schedules without seams.
+- Bad: it needs a dependency decision and replaces production interleavings with a test-only
+  schedule; injected events test the real ones.
+- Failure modes: tests pass on a schedule production never runs.
+
+### `Task.immediate` for ordered intents
+
+- Good: an intent starts before the caller continues.
+- Bad: SE-0472 gives no ordering between two such tasks after their first suspension.
+- Failure modes: two intents still arrive reversed.
+
+### Judge a background owner settled by a quiet window (no write for a few seconds)
+
+- Good: needs nothing from the owners.
+- Bad: time is then a stand-in for a fact every owner holds (ADR 0033).
+- Failure modes: a slow pass reads as settled, and an owner that rereads a set on each wake but
+  writes nothing passes.
+
+### A quiescence hook per owner
+
+- Good: each owner reports in its own terms.
+- Bad: twelve shapes of one fact; one protocol and one bookkeeping value make a forgotten
+  settle point the only way to be wrong, and the idle guard finds that as a hang.
+- Failure modes: a hook that disagrees with the owner's real state.
+
+### Walk again on every wake and skip what is paced
+
+- Good: each skip is cheap.
+- Bad: the walk reads every paced row to find it (86,243 rows over 2,696 pages for the preview
+  face reader on a catalog of the reference shape), and the owner already holds the deadline
+  that would end it.
+- Failure modes: a ring with nothing new reads the whole backlog.
 
 ## Decision
 
@@ -159,29 +233,6 @@ catalog persistence and scan leases to ADR 0002 and ADR 0008, and enrichment pac
    caller measuring a ring with nothing new reads the deadlines the owners named when they
    settled and runs the round again when one came due within it, never waiting it out.
 
-## Rejected alternatives
-
-- **Keep fixing instances found by stress loops.** One finding per ~10 minutes under load,
-  and the class remains.
-- **Serialize each actor with an async lock or queue.** That reintroduces the deadlocks
-  reentrancy exists to prevent and holds UI intents behind long builds.
-- **Only swap `isDirty` for a counter and add an `inout` mutate helper.** It closes the lost
-  request but leaves stale copies expressible, and the transitions stay mixed with I/O, so
-  they still need real stores and temp folders to test.
-- **A third-party deterministic test executor.** It needs a dependency decision and replaces
-  production interleavings with a test-only schedule; injected events test the real ones.
-- **`Task.immediate` for ordered intents.** SE-0472 gives no ordering between two such tasks
-  after their first suspension.
-- **Judge a background owner settled by a quiet window** (no write for a few seconds). Time is
-  then a stand-in for a fact every owner holds (ADR 0033): a slow pass reads as settled, and
-  an owner that rereads a set on each wake but writes nothing passes.
-- **A quiescence hook per owner.** Twelve shapes of one fact; one protocol and one bookkeeping
-  value make a forgotten settle point the only way to be wrong, and the idle guard finds that
-  as a hang.
-- **Walk again on every wake and skip what is paced.** Each skip is cheap, but the walk reads
-  every paced row to find it (86,243 rows over 2,696 pages for the preview face reader on a
-  catalog of the reference shape), and the owner already holds the deadline that would end it.
-
 ## Consequences
 
 - `CatalogProjection` is one loop with two counters; a failed build publishes nothing
@@ -213,3 +264,26 @@ catalog persistence and scan leases to ADR 0002 and ADR 0008, and enrichment pac
   that could not resume held both of the tiles' connections and a visible tile's read waited
   3.7 s for them (`docs/research/2026-11-15-cooperative-pool-holders.md`). No store code calls
   GRDB's async `read` directly.
+
+## Confirmation
+
+`script/lint.sh`, run by CI, enforces rule 4 with the SwiftLint rules `error_becomes_value`,
+`discarded_async_error` and `projection_catch_substitutes_value`, and rule 5 with
+`unordered_main_actor_hop`, `dispatch_handler_claims_isolation` and `unowned_view_model_task`
+(`.swiftlint.yml`). Tests tagged `Validates:` ARC-019, ARC-047, ARC-058, APP-039 and APP-040
+cover the owners named in Consequences; owner quiescence and the idle guard are covered by
+`OtosTests/BackgroundOwnersIdleTests.swift` (ARC-066). Review rule: rule 6, and the pool
+questions in Consequences, are carried by review (CLAUDE.md, Code Review lens A).
+
+## Retirement proof
+
+Retired only if Swift gives actors non-reentrant or ordered semantics that make these rules
+redundant (an `await` that is atomic for owner state, ordered task start), shown on the
+toolchain the app builds with.
+
+## Reversal plan
+
+None in parts: each rule closes a defect class recorded in the research cited above, and
+undoing one reopens it. Dropping a rule means removing its SwiftLint rule from
+`.swiftlint.yml` and the tests that deliver events at its `await`, in a superseding ADR that
+says what replaces it.

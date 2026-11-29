@@ -1,10 +1,9 @@
-# ADR 0046: Immich accounts are read-only sources
+# 0046. Immich accounts are read-only sources
 
-## Status
+- Status: accepted
+- Date: 2026-11-07
 
-Accepted
-
-## Context
+## Context and problem
 
 Immich photos belong in Otos (2026-11-07): the user logs in to an Immich server
 from Otos; the account appears in the sidebar like a local library; its photos appear in
@@ -44,7 +43,7 @@ or destination, Trash, retention, scan and watch, the sidebar section. A fourth 
 comparisons would have been wrong in most of them. For example, `kind != .library` made a
 root an import source (`ImportSessionMachine`). Those comparisons are replaced, not extended.
 
-## MECE Decision Scope
+### MECE Decision Scope
 
 This ADR owns:
 
@@ -76,6 +75,63 @@ Adjacent decisions that need their own ADR:
 - partner and shared-album assets;
 - OIDC login;
 - one sidebar row per Immich external library.
+
+## Decision drivers
+
+- Nothing Otos does writes to Immich.
+- The server's sync stream is the source of truth; being unreachable is never a deletion.
+- An account's photos stay browsable while the server cannot be reached.
+- One owner per question: root-kind capabilities, not bare kind comparisons, and one owner of
+  original locality.
+- No opaque app-owned mirror of the user's library, and no third-party dependency.
+
+## Considered options
+
+### A logged-in, read-only root fed by the sync stream, with Immich's images (chosen)
+
+- Good: the camera's shape (ADR 0013) with a durable cursor; rows stay browsable offline; a
+  first sync moves about 6 GB of Immich's images instead of about 350 GB of originals.
+- Bad: until Otos renders them, an account's RAWs show Immich's development and its stills a
+  smaller loupe preview; Otos gains networking and Keychain code.
+- Failure modes: an unreachable server leaves the rows browsable and work needing originals
+  waiting (§6); a resync that is asked for re-lists the account in full (§5).
+
+### A read-only File Provider extension presenting Immich as a cloud folder
+
+- Good: every filesystem path, `SF_DATALESS` gate, and FSEvents watch would work unchanged.
+- Bad: it needs a separate sandboxed extension process and a domain visible in Finder. It is
+  a second process with its own lifecycle. The library would appear as a folder the user
+  never chose, against ADR 0003.
+- Failure modes: when the extension is unavailable, every file reads as an error rather than
+  as "server offline".
+
+### API keys instead of login
+
+- Good: no password handling. The key can be scoped.
+- Bad: sync refuses API keys (403, measured). It would leave only listing endpoints, with
+  client-side diffing and inferred deletions.
+- Failure modes: a deletion inferred from a listing diff, which §1 forbids as proof.
+
+### Mirror every original locally
+
+- Good: fully offline.
+- Bad: it is the opaque app-owned vault the product forbids. It doubles the user's storage.
+- Failure modes: the disk fills with a second copy of the user's library.
+
+### Download every original to render Otos's own products
+
+- Good: grid and loupe show RAW9 and a 2560 px preview from the first sync.
+- Bad: about 350 GB for the reference library's 14,000 stills: 47 minutes at 1 Gbit/s, 39
+  hours at 20 Mbit/s, plus about 4.3 hours of RAW9 rendering, against about 6 GB for Immich's
+  images.
+- Failure modes: until it finishes, an account shows nothing the user can browse offline.
+
+### Make Otos's own products match Immich's sizes and pipeline
+
+- Good: one look for every photo, wherever it lives.
+- Bad: a client cannot choose Immich's sizes, and any admin can change them. It would lower
+  every local library to 1440 px, quality 80 and libvips.
+- Failure modes: an admin's change of sizes silently changes every local library's look.
 
 ## Decision
 
@@ -410,72 +466,6 @@ is never tagged Trash (`DuplicateCopy.canMoveToTrash`, from the capability table
   copies none can move has no row.
 - The copy's Move to Trash Now is disabled, and its tooltip reads `Removed only in Immich`.
 
-## Alternatives Considered
-
-### A read-only File Provider extension presenting Immich as a cloud folder
-
-Pros:
-
-- Every filesystem path, `SF_DATALESS` gate, and FSEvents watch would work unchanged.
-
-Cons:
-
-- It needs a separate sandboxed extension process and a domain visible in Finder.
-- It is a second process with its own lifecycle.
-- The library would appear as a folder the user never chose, against ADR 0003.
-
-Failure modes:
-
-- When the extension is unavailable, every file reads as an error rather than as
-  "server offline".
-
-### API keys instead of login
-
-Pros:
-
-- No password handling.
-- The key can be scoped.
-
-Cons:
-
-- Sync refuses API keys (403, measured). It would leave only listing endpoints, with
-  client-side diffing and inferred deletions.
-
-### Mirror every original locally
-
-Pros:
-
-- Fully offline.
-
-Cons:
-
-- It is the opaque app-owned vault the product forbids.
-- It doubles the user's storage.
-
-### Download every original to render Otos's own products
-
-Pros:
-
-- Grid and loupe show RAW9 and a 2560 px preview from the first sync.
-
-Cons:
-
-- About 350 GB for the reference library's 14,000 stills: 47 minutes at 1 Gbit/s, 39 hours at
-  20 Mbit/s, plus about 4.3 hours of RAW9 rendering, against about 6 GB for Immich's
-  images.
-- Until it finishes, an account shows nothing the user can browse offline.
-
-### Make Otos's own products match Immich's sizes and pipeline
-
-Pros:
-
-- One look for every photo, wherever it lives.
-
-Cons:
-
-- A client cannot choose Immich's sizes, and any admin can change them.
-- It would lower every local library to 1440 px, quality 80 and libvips.
-
 ## Consequences
 
 - An account behaves like a library in browsing, curation, editing, places,
@@ -489,19 +479,7 @@ Cons:
 - Otos gains its first networking code (URLSession) and Keychain code (Security
   framework). Both are Apple frameworks, so no third-party dependency is needed.
 
-## Retirement Proof
-
-- Every bare `kind == .library` and `kind != .library` comparison in `OtosKit/` is replaced
-  by a capability. Afterwards no comparison of a root kind with `==` or `!=` is left
-  outside `LibraryRootKind`.
-- `MaterializationCoordinator.makeLocal` is replaced by `ensureLocal`.
-- Byte readers no longer call `FileMaterialization.status` directly to decide whether to
-  fetch; they ask `locality(of:)`, and read the status themselves only to re-check it
-  immediately before the read.
-- The camera-specific Store enumeration names become kind-neutral source-enumeration
-  names.
-
-## Living Documentation Impact
+### Living Documentation Impact
 
 - `CLAUDE.md`: the source-of-truth, identity, deletion-proof, and
   byte-read principles are restated for sources that are not folders, each in the
@@ -515,7 +493,39 @@ Cons:
 - `docs/requirements.md`: new rows land with each increment's behavior.
 - `docs/architecture.md`: the Immich owners are added to the code map.
 
-## Reversal Plan
+## Confirmation
+
+- `OtosTests/LibraryRootKindCapabilityTests.swift` states the capability table of §3 once, as
+  the code answers it.
+- The Immich suites hold the requirements this ADR's sections serve:
+  `ImmichAccountsTests`, `ImmichAccountCatalogTests`, `ImmichCatalogSyncTests`,
+  `ImmichClientTests`, `ImmichMirrorTests`, `ImmichMirrorPrefixesTests` and
+  `ImmichMirrorHoldTests` (`Validates: APP-062`, `APP-063`, `APP-064`, `APP-065`, `APP-066`,
+  `APP-067`, `APP-083`, among others). `ImmichLiveServerTests` runs against a real server.
+- `script/guard-no-writes-into-media.sh` allows `OtosKit/Services/ImmichClient.swift` only to
+  delete an error page URLSession downloaded into the system temporary folder.
+- Review rule: a change that writes to an Immich server, compares root kinds at a call site,
+  or reads an original's bytes without asking `locality(of:)` contradicts this ADR.
+
+## Retirement proof
+
+The conditions this decision's implementation had to meet:
+
+- Every bare `kind == .library` and `kind != .library` comparison in `OtosKit/` is replaced
+  by a capability. Afterwards no comparison of a root kind with `==` or `!=` is left
+  outside `LibraryRootKind`.
+- `MaterializationCoordinator.makeLocal` is replaced by `ensureLocal`.
+- Byte readers no longer call `FileMaterialization.status` directly to decide whether to
+  fetch; they ask `locality(of:)`, and read the status themselves only to re-check it
+  immediately before the read.
+- The camera-specific Store enumeration names become kind-neutral source-enumeration
+  names.
+
+The decision itself is retired only by a superseding ADR that decides writing to Immich
+(Trash, upload as an import destination, album edits), or that shows Immich's sync stream or
+login no longer available and a replacement listing with proof of deletion.
+
+## Reversal plan
 
 - An account is one root. Removing the kind deletes its rows, overlay, staging folder,
   and Keychain item through the existing remove path.

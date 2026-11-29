@@ -1,9 +1,9 @@
-# ADR 0008: Filesystem Source Of Truth And Overlay Lifecycle
+# 0008. Filesystem Source Of Truth And Overlay Lifecycle
 
-- Status: Accepted
-- Last updated: 2026-07-10
+- Status: accepted
+- Date: 2026-07-10
 
-## Context
+## Context and problem
 
 Otos is a Lightroom-style library tool layered on media the user keeps on their own
 disk, most often inside cloud-synced folders (iCloud Drive, Dropbox, OneDrive,
@@ -72,7 +72,7 @@ Captured owner guidance for verification:
   regenerating thumbnails is expensive precisely because most originals are in the
   cloud, so thumbnails are kept, not evicted.
 
-## MECE Decision Scope
+### MECE Decision Scope
 
 This ADR owns:
 
@@ -114,6 +114,88 @@ Separate ADRs or specs must own:
 - The editing model and any optional on-disk export of edited renders.
 - Out-of-app move and rename detection: ADR 0034 (the move witness).
 - Color management beyond relying on system frameworks.
+
+## Decision drivers
+
+- Otos never takes the user's media hostage: if the user changes nothing, nothing changes.
+- A temporarily missing original is never a deletion.
+- Most media is in cloud-synced folders as dataless placeholders, so a careless byte read
+  downloads it.
+- One overlay lifecycle and one identity scheme that every future overlay inherits.
+- Identity Apple guarantees: the path, not identifiers that are not persistent across
+  restarts.
+
+## Considered options
+
+### Pure path identity, catalog-only overlay with one lifecycle (chosen)
+
+- Good: one lifecycle and one identity for every overlay; nothing written into the user's
+  folders; a temporary absence never purges.
+- Bad: an out-of-app move the ADR 0034 witness cannot prove loses its overlay; a
+  user-excluded selective-sync subtree inside a reachable root reads as a deletion.
+- Failure modes: overlay of an unproven move is purged with the old path and rebuilt at the
+  new one; derived overlay is rebuilt, authored overlay on it is lost.
+
+### Split overlay into derived and authored classes with different purge rules
+
+Keep purging derived overlay (thumbnails) on absence, but never hard-delete
+user-authored overlay (edits, ratings); orphan and relink it instead.
+
+- Good:
+  - Protects irreplaceable user work from a mistaken purge.
+  - Supports a Lightroom-style missing-file workflow.
+- Bad:
+  - Adds an orphan lifecycle, relink UX, and a second deletion policy before any
+    authored overlay exists.
+  - The motivating cases, constant path reuse and frequent out-of-app moves, do not
+    reflect how photo libraries are actually used.
+- Failure modes: speculative complexity that an authored-overlay spec must revisit anyway.
+
+Rejected for now in favor of one lifecycle. When irreplaceable authored overlay is
+designed, that spec revisits whether a user-excluded selective-sync subtree, which
+looks identical to a deletion locally, should be exempt from purge.
+
+### Durable identity via filesystem identifiers, hashes, or UUIDs
+
+Track files across moves and renames with `fileResourceIdentifier`,
+`fileContentIdentifier`, a content hash used as identity, or a generated UUID.
+
+- Good: could preserve overlay across out-of-app moves and renames.
+- Bad:
+  - Apple states `fileResourceIdentifier` and `volumeIdentifier` are not persistent
+    across restarts; `fileContentIdentifier` is an APFS content stream, not path
+    identity; using a hash as identity would make a subordinate byte fact authoritative.
+  - Makes the catalog look authoritative over the filesystem.
+- Failure modes: a filesystem identifier is treated as permanent identity that Apple does not
+  guarantee, or a hash is used to relink paths and hashing triggers gigabytes of
+  cloud downloads outside an existing deliberate materialization operation.
+
+Rejected. Pure path identity is simpler and correct for the real workload. This is
+consistent with ADR 0002's rejection of durable identifiers and UUIDs.
+
+### Sidecars next to originals
+
+Mirror authored overlay into sidecar files beside each original.
+
+- Good: survives catalog loss, moves with the file through cloud sync, portable to other
+  tools.
+- Bad: writes into the user's media folders, which violates the no-hostage, no-pollution
+  promise.
+- Failure modes: Otos becomes a tool that litters the user's library.
+
+Rejected. Catalog-only storage with optional catalog export is the portability
+answer.
+
+### Treat any momentarily unobserved path as deleted
+
+Purge overlay whenever a path is not seen in a scan.
+
+- Good: trivial to implement.
+- Bad: destroys catalog state for ejected drives, offline volumes, and unreachable
+  cloud roots.
+- Failure modes: routine drive ejection or going offline wipes large parts of the catalog.
+
+Rejected. Purge requires proven deletion from a reachable, completed enumeration.
 
 ## Decision
 
@@ -227,98 +309,6 @@ must migrate additively and must never erase an unrecognized or future schema
 (see ADR 0010). The overlay lifecycle rule is stated now so future authored overlay
 inherits a single, predictable lifecycle.
 
-## Alternatives Considered
-
-### Split overlay into derived and authored classes with different purge rules
-
-Keep purging derived overlay (thumbnails) on absence, but never hard-delete
-user-authored overlay (edits, ratings); orphan and relink it instead.
-
-Pros:
-
-- Protects irreplaceable user work from a mistaken purge.
-- Supports a Lightroom-style missing-file workflow.
-
-Cons:
-
-- Adds an orphan lifecycle, relink UX, and a second deletion policy before any
-  authored overlay exists.
-- The motivating cases, constant path reuse and frequent out-of-app moves, do not
-  reflect how photo libraries are actually used.
-
-Failure modes:
-
-- Speculative complexity that an authored-overlay spec must revisit anyway.
-
-Rejected for now in favor of one lifecycle. When irreplaceable authored overlay is
-designed, that spec revisits whether a user-excluded selective-sync subtree, which
-looks identical to a deletion locally, should be exempt from purge.
-
-### Durable identity via filesystem identifiers, hashes, or UUIDs
-
-Track files across moves and renames with `fileResourceIdentifier`,
-`fileContentIdentifier`, a content hash used as identity, or a generated UUID.
-
-Pros:
-
-- Could preserve overlay across out-of-app moves and renames.
-
-Cons:
-
-- Apple states `fileResourceIdentifier` and `volumeIdentifier` are not persistent
-  across restarts; `fileContentIdentifier` is an APFS content stream, not path
-  identity; using a hash as identity would make a subordinate byte fact authoritative.
-- Makes the catalog look authoritative over the filesystem.
-
-Failure modes:
-
-- A filesystem identifier is treated as permanent identity that Apple does not
-  guarantee, or a hash is used to relink paths and hashing triggers gigabytes of
-  cloud downloads outside an existing deliberate materialization operation.
-
-Rejected. Pure path identity is simpler and correct for the real workload. This is
-consistent with ADR 0002's rejection of durable identifiers and UUIDs.
-
-### Sidecars next to originals
-
-Mirror authored overlay into sidecar files beside each original.
-
-Pros:
-
-- Survives catalog loss, moves with the file through cloud sync, portable to other
-  tools.
-
-Cons:
-
-- Writes into the user's media folders, which violates the no-hostage, no-pollution
-  promise.
-
-Failure modes:
-
-- Otos becomes a tool that litters the user's library.
-
-Rejected. Catalog-only storage with optional catalog export is the portability
-answer.
-
-### Treat any momentarily unobserved path as deleted
-
-Purge overlay whenever a path is not seen in a scan.
-
-Pros:
-
-- Trivial to implement.
-
-Cons:
-
-- Destroys catalog state for ejected drives, offline volumes, and unreachable
-  cloud roots.
-
-Failure modes:
-
-- Routine drive ejection or going offline wipes large parts of the catalog.
-
-Rejected. Purge requires proven deletion from a reachable, completed enumeration.
-
 ## Consequences
 
 Import provenance is permitted only as filesystem facts about a copy Otos
@@ -354,15 +344,7 @@ and never overrides live filesystem truth.
   the physical spelling. A remount that respells a path is therefore an update
   to the same overlay row, not proven deletion; this is detailed in ADR 0025.
 
-## Retirement Proof
-
-No existing structure is replaced. This ADR formalizes and extends the
-filesystem-truth and reconciliation statements already present in ADR 0002 and the
-read-only-originals rule already owned by MED-001. No code, schema, or test is
-retired by this decision. The catalog continues to use the ADR 0002 schema with no
-new identity columns, no sidecar writers, and no overlay-class split.
-
-## Living Documentation Impact
+### Living Documentation Impact
 
 - `CLAUDE.md`: filesystem-truth, no-hostage, opt-in mutation, and overlay-lifecycle
   non-negotiables added; Application Support overlay and cloud materialization
@@ -373,14 +355,48 @@ new identity columns, no sidecar writers, and no overlay-class split.
 - `docs/adr/0002-catalog-persistence-and-filesystem-scan.md`: still owns the schema
   and scan; it now references this ADR for the product-wide overlay contract.
 - `docs/index.md`: this ADR registered. Done in this increment.
--  and
-  `OtosKit/Services/FileMaterialization.swift`: add the verified dataless detection
+- `OtosKit/Services/FileMaterialization.swift`: add the verified dataless detection
   mechanism and the media-metadata versus filesystem-facts distinction that
   decisions 6 and 7 reference.
 - No comment boundary in current source contradicts this decision; the scanner and
   store comments already describe filesystem-truth reconciliation.
 
-## Reversal Plan
+## Confirmation
+
+- ARC-030 (filesystem is the source of truth): `CatalogStoreSchemaMigrationTests`.
+- ARC-031 (no hostage, companions only under import or reorganization):
+  `MediaCompanionInventoryTests`, `ReorganizationExecutorTests`.
+- ARC-032 (nothing on disk changes without a user action): `CatalogStoreTests`.
+- ARC-033 (one overlay lifecycle, proven deletion, path identity): `CatalogStoreTests`,
+  `CatalogStoreAvailabilityTests`, `CatalogStoreFilesystemEventTests`,
+  `CatalogStoreRemovableSourceTests`, `CatalogStoreTrashPutBackTests`,
+  `CatalogStoreEnrichmentTests`.
+- ARC-034 and ARC-036 (the materialization gate): `FileMaterializationTests`,
+  `MaterializationCoordinatorTests`, `MediaEnricherTests`,
+  `KnownMaterializationSuppressionTests`.
+- ARC-035 (media metadata versus filesystem facts): `CatalogStoreTests`,
+  `MediaEligibilityTests`, `MediaEnricherTests`.
+- MED-001 (originals are read-only): `OriginalsReadOnlyTests`, `MediaTrashCoordinatorTests`.
+- `script/guard-no-writes-into-media.sh`, run with its self-test by `script/verify.sh`, fails
+  on a file write outside its allowlist of user-initiated operations and app-owned folders.
+- Review rule: a durable identifier, content-hash identity, generated UUID or sidecar writer
+  contradicts this ADR.
+
+## Retirement proof
+
+No existing structure is replaced. This ADR formalizes and extends the
+filesystem-truth and reconciliation statements already present in ADR 0002 and the
+read-only-originals rule already owned by MED-001. No code, schema, or test is
+retired by this decision. The catalog continues to use the ADR 0002 schema with no
+new identity columns, no sidecar writers, and no overlay-class split.
+
+Retiring the decision would need the product promise itself to change with the user: a
+shown need for an app-owned vault, sidecars, or an identity other than the path that the
+ADR 0034 witness cannot meet, recorded in a superseding ADR. Before user-authored overlay that
+cannot be rebuilt depends on the purge rule, a detector must show that a user-excluded
+selective-sync subtree is not purged.
+
+## Reversal plan
 
 Move detection exists without changing path identity (ADR 0034). If it proves
 insufficient, extend that witness rather than adopting byte hashing, so cloud

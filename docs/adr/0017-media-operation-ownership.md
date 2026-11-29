@@ -1,11 +1,9 @@
-# ADR 0017: Media Operation Ownership
+# 0017. Media Operation Ownership
 
-## Status
+- Status: accepted
+- Date: 2026-07-14
 
-Accepted. Implemented in `MediaOperationCoordinator` and the durable import and
-reorganization journals owned by `CatalogStore`.
-
-## Context
+## Context and problem
 
 Import and library reorganization both cross a failure-sensitive boundary between
 filesystem mutation and catalog persistence. Their executors need durable journals,
@@ -14,7 +12,74 @@ implementation placed journal transactions, scan exclusion, filesystem cleanup,
 and recovery interpretation together on `CatalogStore`, obscuring which owner was
 responsible for the filesystem lifecycle.
 
+## Decision drivers
+
+- Catalog and journal settlement are one durable transaction.
+- One owner per side effect: filesystem effects have one operation-specific owner, and Store
+  stays the catalog authority, not an operation orchestrator.
+- A failure leaves the library and the catalog as they were, and recovery is journal-driven.
+- The import bar draws only facts one owner holds, for as long as its source session lives.
+- No abstraction without a second implementation.
+
+## Considered options
+
+Where operation persistence and filesystem recovery live:
+
+### Store owns catalog transitions; operation executors own filesystem effects (chosen)
+
+- Good: one transaction owner for rows and journals; filesystem effects and recovery decisions
+  live beside normal execution decisions.
+- Bad: Store exposes a set of semantic durable transitions per operation.
+- Failure modes: a rollback that cannot put a file back marks the component `blocked` and
+  keeps the root under the lease until recovery resolves it.
+
+### Separate media-operation persistence actor
+
+- Good: operation state apart from catalog state.
+- Bad: a second persistence actor would split ownership of transactions that must update both
+  operation journals and catalog rows atomically. Restoring atomicity would need a lower
+  transaction owner or would let the operation actor mutate catalog truth, creating more
+  coordination without an independent operation-store requirement.
+- Failure modes: a journal and its catalog rows settled in different transactions.
+
+### Keep filesystem recovery on `CatalogStore`
+
+- Good: one owner for everything an operation touches.
+- Bad: directory enumeration, staging deletion, directory creation, and journal-phase
+  interpretation do not require catalog ownership. Keeping them on Store makes it an
+  operation orchestrator and mixes filesystem effects into the catalog authority.
+- Failure modes: no clear owner for the filesystem lifecycle.
+
+### Protocol abstractions around Store transitions
+
+- Good: a seam for a second implementation.
+- Bad: there is one concrete catalog owner and no second production implementation.
+  Protocols would add an abstraction without changing ownership or reducing current
+  complexity.
+- Failure modes: none beyond the extra layer.
+
+Where an import's outcome is drawn once its card is gone:
+
+### Log the outcome and discard it with the session (chosen)
+
+- Good: one presentation lifetime, the session's.
+- Bad: the outcome of a pulled card is not drawn anywhere.
+- Failure modes: none; the batch row's grid shows what landed.
+
+### Keep a detached outcome to draw on the batch row
+
+- Good: the batch row could keep drawing the bar.
+- Bad: the coordinator would snapshot an unresolved outcome under its batch ID when the card
+  goes. Rejected (2026-10-01): a batch row shows that batch and nothing else. The snapshot
+  would be a second, batch-keyed presentation lifetime beside the session's, and its only
+  consumer would be a bar the user asked not to see there; the batch row's grid already shows
+  what landed.
+- Failure modes: two presentation lifetimes that disagree.
+
 ## Decision
+
+The decision is implemented in `MediaOperationCoordinator` and the durable import and
+reorganization journals owned by `CatalogStore`.
 
 `CatalogStore` remains the sole owner of SQLite catalog truth. It exposes semantic
 durable transitions for import and reorganization rather than table-oriented CRUD,
@@ -112,35 +177,6 @@ natural moment to clear it that is not already the view's own moment (the next
 presentation frame that leaves `.executing`). It lives on `CatalogWindowViewModel`
 as ordinary MainActor UI state, the same tier as `sessionPreferencesBySource`.
 
-## Rejected Alternatives
-
-### Separate media-operation persistence actor
-
-A second persistence actor would split ownership of transactions that must update
-both operation journals and catalog rows atomically. Restoring atomicity would need
-a lower transaction owner or would let the operation actor mutate catalog truth,
-creating more coordination without an independent operation-store requirement.
-
-### Keep filesystem recovery on `CatalogStore`
-
-Directory enumeration, staging deletion, directory creation, and journal-phase
-interpretation do not require catalog ownership. Keeping them on Store makes it an
-operation orchestrator and mixes filesystem effects into the catalog authority.
-
-### Protocol abstractions around Store transitions
-
-There is one concrete catalog owner and no second production implementation.
-Protocols would add an abstraction without changing ownership or reducing current
-complexity.
-
-### Keep a detached outcome to draw on the batch row
-
-The coordinator could snapshot an unresolved outcome under its batch ID when the card
-goes, so the batch row could keep drawing the bar. Rejected (2026-10-01): a batch row
-shows that batch and nothing else. The snapshot would be a second, batch-keyed
-presentation lifetime beside the session's, and its only consumer would be a bar the
-user asked not to see there; the batch row's grid already shows what landed.
-
 ## Consequences
 
 - Catalog and journal settlement remain one durable transaction.
@@ -160,3 +196,27 @@ the ready-to-publish phase, and is settled with the destination row by Store. Th
 adds no operation owner or queue. The planner uses only live destination occupancy,
 size, and expected mtime; neither the digest nor import provenance affects a
 disposition.
+
+## Confirmation
+
+- ARC-031, ARC-046, ARC-047, ARC-048 and ARC-051 tests: `MediaImportExecutorTests`,
+  `ReorganizationExecutorTests`, `LibraryReorganizationRunnerTests`,
+  `MediaOperationCoordinatorTests` and its `Cancel`, `Progress`, `SourceRead` and
+  `Adversarial` suites, `IdentityRemapUITests` (remap batches applied before the order is
+  compared) and `ImportBarPresentationTests` (the mapper as a pure function of the
+  presentation).
+- Review rule: the journal helpers perform no filesystem work, recovery sequencing,
+  notification or actor coordination, and execute only inside Store-owned transactions.
+
+## Retirement proof
+
+A second catalog owner, or an operation whose journal need not settle atomically with catalog
+rows, shown in a superseding ADR; until then the single transaction owner is what keeps a
+failed operation from losing overlay (ADR 0008).
+
+## Reversal plan
+
+Moving recovery back onto Store means folding `MediaImportRecovery` and
+`LibraryReorganizationRunner`'s journal interpretation into `CatalogStore` and keeping the
+journal tables as they are; no schema change. Splitting persistence into its own actor would
+need a transaction owner beneath both and is a redesign, not a reversal.

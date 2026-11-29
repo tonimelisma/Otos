@@ -1,10 +1,9 @@
-# ADR 0019: Import Plan Namespace Resolution And Build Ownership
+# 0019. Import Plan Namespace Resolution And Build Ownership
 
-## Status
+- Status: accepted
+- Date: 2026-08-03
 
-Accepted. Implemented in `ImportPlanBuilder` and `MediaTransferPlanner`.
-
-## Context
+## Context and problem
 
 Import planning must decide, for every file on an attached source, whether to copy
 it to a destination path, skip it as already present, or block it. That decision
@@ -38,7 +37,92 @@ at 22:26:24, and the four planning changes announcing the card were still queued
 behind it. Attach-to-ready was ~6 m 29 s, of which the instrumented metric reported
 only the last 3 m 08 s.
 
+## Decision drivers
+
+- Freeness is observed on the live filesystem, never trusted from the catalog (ARC-046).
+- Planning cost is linear in the candidates, and convergence is structural, not capped.
+- Absence is claimed only for a folder that was actually read; an unread folder never plans an
+  overwrite.
+- The coordinator stays responsive to attach, detach and Import intents while a plan builds.
+- One path, no thresholds.
+
+## Considered options
+
+How destination occupancy is resolved:
+
+### Enumerate the folders a plan can touch, then plan in one pure pass (chosen)
+
+- Good: one enumeration of the touched folders plus one linear pass; every suffix retry is
+  answered from memory; foreign occupants need no separate bookkeeping.
+- Bad: reads whole folders, so a small import into a large folder pays for the folder (184 ms
+  for a 5,247-entry folder, 461 ms for a 16,167-file root).
+- Failure modes: a folder that exists but cannot be listed defers the build with a bounded
+  backoff, then fails as `destinationUnavailable`; a path outside the enumerated set is blocked
+  with `.filesystemObservationUnavailable`.
+
+### A per-path request/resolve fixed point (the design the Context measures)
+
+- Good: reads only the paths the plan asks about.
+- Bad: essentially every candidate costs one full restart, O(n²·log n) in string
+  construction: 187,846 ms for a 204-copy plan.
+- Failure modes: a 10,000-iteration cap and a `preconditionFailure` on non-convergence; an
+  `lstat` failure treated as `.absent`.
+
+### Batch the probes but keep the fixed point
+
+- Good: cuts the restarts from ~1,600 to roughly the maximum suffix depth.
+- Bad: preserves a request/resolve protocol, a convergence cap, and a crash-on-non-convergence
+  for a problem that does not need iteration at all: the folder set is knowable before the
+  first observation. Enumerating removes the protocol instead of tuning it.
+- Failure modes: a convergence cap and a crash on non-convergence stay reachable.
+
+### Adaptive probing — enumerate large folders, stat individual paths for small imports
+
+- Good: importing three files into a 5,247-entry folder costs 0.3 ms to stat three paths
+  instead of 184 ms to enumerate.
+- Bad: the rule would need a threshold, two code paths, and a reason to trust the threshold.
+  Reading the entire 16,167-file destination root takes 461 ms, so the worst case of the simple
+  rule is already imperceptible for a user-initiated import. One path, no threshold.
+- Failure modes: a mistuned threshold, and two paths whose answers can differ.
+
+### Answer occupancy from the catalog and skip the live read
+
+- Good: the scanner already enumerates roots, so the catalog could serve destination occupancy
+  with no planning-time I/O.
+- Bad: this reintroduces exactly the catalog trust ARC-046 forbids: the scan may be stale, and
+  it discards non-media occupants, which are precisely the foreign files that must force a
+  suffix.
+- Failure modes: a planned overwrite of a file the catalog never saw.
+
+How the coordinator stays responsive while a plan builds:
+
+### An owned per-source child task whose result is an event (chosen)
+
+- Good: the planning-change consumer never awaits a build; a stale result is judged against
+  the session as it is now and dropped by identity.
+- Bad: a build that lost the race costs another build.
+- Failure modes: none beyond a re-plan; a detached source cancels its build.
+
+### Build synchronously on `MediaOperationCoordinator` (the design the Context measures)
+
+- Good: no build identity or result event.
+- Bad: while a plan builds, the coordinator cannot process any planning change.
+- Failure modes: an SD card unnoticed for 3 m 21 s behind a build; attach-to-ready ~6 m 29 s.
+
+### Make the planning-change stream newest-wins per root
+
+- Good: drops stale replay from the queue.
+- Bad: stale replay looked like a cause of the observed backlog, but it was a symptom: the
+  consumer was blocked, not oversubscribed. The stream is documented as a lossless revision
+  log, the coordinator already suppresses unchanged occupancy revisions, and the revision
+  counters and the one-build-at-a-time rule already coalesce redundant builds. With the
+  consumer no longer blocking, the backlog drains immediately. Changing the buffering policy
+  would reverse a deliberate decision to fix a problem that no longer exists.
+- Failure modes: a lossless revision log made lossy for no gain.
+
 ## Decision
+
+The decision is implemented in `ImportPlanBuilder` and `MediaTransferPlanner`.
 
 **Destination occupancy is resolved by enumerating folders, not by probing paths.**
 
@@ -103,40 +187,6 @@ marks the path dirty and bumps `namespaceRevision`, which replans. Enumeration t
 observes the foreign occupant directly, so the field carried no fact the live read
 does not already provide.
 
-## Rejected Alternatives
-
-### Batch the probes but keep the fixed point
-
-Letting a pass run to completion and collecting every request would cut the restarts
-from ~1,600 to roughly the maximum suffix depth. It preserves a request/resolve
-protocol, a convergence cap, and a crash-on-non-convergence for a problem that does
-not need iteration at all: the folder set is knowable before the first observation.
-Enumerating removes the protocol instead of tuning it.
-
-### Adaptive probing — enumerate large folders, stat individual paths for small imports
-
-Importing three files into a 5,247-entry folder costs 184 ms to enumerate versus
-0.3 ms to stat three paths. The rule would need a threshold, two code paths, and a
-reason to trust the threshold. Reading the entire 16,167-file destination root takes
-461 ms, so the worst case of the simple rule is already imperceptible for a
-user-initiated import. One path, no threshold.
-
-### Answer occupancy from the catalog and skip the live read
-
-The scanner already enumerates roots, so the catalog could serve destination
-occupancy with no planning-time I/O. This reintroduces exactly the catalog trust
-ARC-046 forbids: the scan may be stale, and it discards non-media occupants, which
-are precisely the foreign files that must force a suffix.
-
-### Make the planning-change stream newest-wins per root
-
-Stale replay looked like a cause of the observed backlog. It was a symptom: the
-consumer was blocked, not oversubscribed. The stream is documented as a lossless
-revision log, the coordinator already suppresses unchanged occupancy revisions, and
-the revision counters and the one-build-at-a-time rule already coalesce redundant builds. With the consumer no longer
-blocking, the backlog drains immediately. Changing the buffering policy would reverse
-a deliberate decision to fix a problem that no longer exists.
-
 ## Consequences
 
 - Planning cost is one enumeration of the touched folders plus one linear pass,
@@ -159,3 +209,26 @@ a deliberate decision to fix a problem that no longer exists.
   ancestor's — is recorded as an occupied folder, not as an unreadable one. It is a
   fact about the library that waiting does not change, so its candidates are blocked
   (`destinationFolderOccupied`) instead of the build being retried forever.
+
+## Confirmation
+
+- ARC-046 and ARC-047 tests: `MediaTransferPlannerTests`, `ImportPlanBuilderTests`,
+  `FilesystemNamespaceSemanticsTests`, `ImportSessionMachineTests` (build identity, owed
+  requests and stale results), `MediaOperationCoordinatorTests` and its `Adversarial` suite;
+  `ReorganizationPlannerTests` for the reorganize planner.
+- Each build logs `op=import.plan phase=finish` with `enumerateMs` and `planMs`.
+- Review rule: no planning path probes a single destination path or iterates to a fixed point.
+
+## Retirement proof
+
+A destination so large that enumerating its touched folders is perceptible for a
+user-initiated import, shown with `enumerateMs` from `op=import.plan` lines; or a filesystem
+API that answers a folder's occupancy without listing it.
+
+## Reversal plan
+
+Returning to per-path probing would bring back a request/resolve protocol with a cap, and is
+not a reversal anyone should make; a narrower change (an adaptive threshold for small imports)
+adds a second path in `ImportPlanBuilder` and its tests. Moving the build back onto the
+coordinator would undo the child task in `ImportSessionMachine` and the `@concurrent` build.
+No schema change either way.

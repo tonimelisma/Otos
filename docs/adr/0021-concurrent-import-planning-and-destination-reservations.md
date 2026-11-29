@@ -1,11 +1,9 @@
-# ADR 0021: Concurrent Import Planning And Destination Name Reservation
+# 0021. Concurrent Import Planning And Destination Name Reservation
 
-## Status
+- Status: accepted
+- Date: 2026-08-10
 
-Accepted. Implemented in `MediaOperationCoordinator` (`ImportSessionMachine`'s `SourceSession`, `ImportExecuting`, `ImportPlanBuilder`) and `MediaTransferPlanner`.
-Invariants R1–R5 are proven by adversarial coordinator tests — see Consequences → *Verification*.
-
-## Context
+## Context and problem
 
 Otos plans an import for **every attached removable source at once**, eagerly on
 attach, so a card's plan is ready the moment the user selects it. Several cards may
@@ -36,7 +34,7 @@ C1 matters because its failure is silent and destructive of user intent: the use
 a card reach *Ready* with N new items, presses Import, and some of those items never
 arrive — with no surface saying so.
 
-## MECE Decision Scope
+### MECE Decision Scope
 
 **This ADR owns:**
 
@@ -60,7 +58,70 @@ arrive — with no surface saying so.
   a product rule owned by ARC-047, not an architectural decision. The third step was corrected from alphabetical to first-added order in #186
   and is verified by destination-precedence tests in `OtosTests/MediaOperationCoordinatorTests.swift`.
 
+## Decision drivers
+
+- A card that reaches *Ready* with N new items imports all N, or says which did not: a
+  silent loss is destructive of user intent.
+- Eager multi-source planning stays: several cards are ready at once.
+- *Ready* keeps its numbers: pre-flight counts depend on names.
+- The filesystem is the truth (ADR 0008); coordination state is never a second truth.
+- Measure before optimizing: no cache until a measurement shows the read is expensive.
+
+## Considered options
+
+### One in-memory reservation ledger per destination, plus a reporting backstop (chosen)
+
+- Good: N pure plans, N independent reads, one ledger; the silent `.destinationExists` loss is
+  narrowed and, when it still happens, visible.
+- Bad: the coordinator gains one more piece of state whose lifecycle must be right in five
+  places (ready, supersede, cancel, fail, detach).
+- Failure modes: a leaked claim is invisible in the UI and manifests only as a plan that
+  mysteriously renames files; a foreign writer can still take a name, which the backstop
+  counts.
+
+### A. Report the collision, do not prevent it (backstop alone)
+
+- Good: No new structure; executor reporting only.
+- Bad: The user must notice the Done summary and re-run the import themselves.
+- Failure modes: Silent-by-default becomes quiet-by-default: a count in a summary is a weak signal
+  for "some of your photos did not copy".
+
+**Rejected as the solution; retained as the backstop (§4).**
+
+### B. Serialize planning per destination — only one plan ready per destination
+
+- Good: Trivially correct; no ledger.
+- Bad: Defeats eager multi-source planning, whose entire purpose is that several cards are ready at
+  once.
+- Failure modes: A slow build for card A blocks card B from ever showing counts, reintroducing
+  exactly the attach-to-ready latency ADR 0019 was written to remove.
+
+**Rejected.**
+
+### C. Just-in-time naming inside the executor under a per-destination lock
+
+- Good: No cross-plan state at all; names are assigned at the moment of the write.
+- Bad: Plans become intent rather than paths.
+- Failure modes: Pre-flight counts depend on skip-vs-copy classification, which depends on names, so
+  the *Ready* state would lose its numbers — the one thing the four-state UX exists to show. Also
+  relocates naming into the executor, splitting an owner.
+
+**Rejected.**
+
+### D. Deduplicate the destination namespace read across concurrent builds
+
+- Good: One enumeration per destination instead of N.
+- Bad: A shared read needs an owner, an invalidation rule, and a staleness policy.
+- Failure modes: Adds a cache before any measurement showed the read was expensive.
+
+**Rejected for now** — explicitly revisitable if `op=plan.namespace.enumerate` timings
+prove the read material.
+
 ## Decision
+
+The decision is implemented in `MediaOperationCoordinator` (`ImportSessionMachine`'s
+`SourceSession`, `ImportExecuting`, `ImportPlanBuilder`) and `MediaTransferPlanner`.
+Invariants R1–R5 are proven by adversarial coordinator tests (see Confirmation).
 
 **One in-memory reservation ledger per destination, owned by the coordinator, plus a
 reporting backstop. Planning stays parallel and each source reads the namespace
@@ -133,78 +194,6 @@ So `.destinationExists` at publish time is **counted and surfaced** as
 `skippedForeignCount` in the Done state, alongside `failedCount`, rather than living
 only in a log.
 
-## Alternatives Considered
-
-### A. Report the collision, do not prevent it (backstop alone)
-
-Pros:
-
-- No new structure; executor reporting only.
-
-Cons:
-
-- The user must notice the Done summary and re-run the import themselves.
-
-Failure modes:
-
-- Silent-by-default becomes quiet-by-default: a count in a summary is a weak signal for
-  "some of your photos did not copy".
-
-**Rejected as the solution; retained as the backstop (§4).**
-
-### B. Serialize planning per destination — only one plan ready per destination
-
-Pros:
-
-- Trivially correct; no ledger.
-
-Cons:
-
-- Defeats eager multi-source planning, whose entire purpose is that several cards are
-  ready at once.
-
-Failure modes:
-
-- A slow build for card A blocks card B from ever showing counts, reintroducing exactly
-  the attach-to-ready latency ADR 0019 was written to remove.
-
-**Rejected.**
-
-### C. Just-in-time naming inside the executor under a per-destination lock
-
-Pros:
-
-- No cross-plan state at all; names are assigned at the moment of the write.
-
-Cons:
-
-- Plans become intent rather than paths.
-
-Failure modes:
-
-- Pre-flight counts depend on skip-vs-copy classification, which depends on names, so
-  the *Ready* state would lose its numbers — the one thing the four-state UX exists to
-  show. Also relocates naming into the executor, splitting an owner.
-
-**Rejected.**
-
-### D. Deduplicate the destination namespace read across concurrent builds
-
-Pros:
-
-- One enumeration per destination instead of N.
-
-Cons:
-
-- A shared read needs an owner, an invalidation rule, and a staleness policy.
-
-Failure modes:
-
-- Adds a cache before any measurement showed the read was expensive.
-
-**Rejected for now** — explicitly revisitable if `op=plan.namespace.enumerate` timings
-prove the read material.
-
 ## Consequences
 
 **Easier:** concurrent import becomes describable in one sentence — N pure plans, N
@@ -219,9 +208,23 @@ the UI and manifests only as a plan that mysteriously renames files.
 persisted. The moment either happens it becomes a second source of truth about the
 destination, which ADR 0008 forbids.
 
+### Living Documentation Impact
+
+- `docs/requirements.md` — ARC-047 now cites the exact coordinator-level proofs for R1–R5 and stale/zero-copy cases; no `unverified:` clause remains for this decision.
+- `docs/architecture.md` — the `MediaOperationCoordinator` ownership row names `SourceSession`, typed stale rejection, derived ledger claims, and rebuild suppression; destination wording is `first-added available`.
+- Code comments in `MediaOperationCoordinator.swift` cite this ADR (R1–R5) and the typed `AttachmentGeneration`/`BuildGeneration` stale checks; no plan-revision references remain.
+- `docs/index.md` — add this ADR to the table.
+
+## Confirmation
+
 **Verification (closed).** R1–R5 are proven at the coordinator owner level via 14 adversarial tests in `OtosTests/MediaOperationCoordinatorAdversarialTests.swift` plus the existing destination-precedence tests: R1 claim on ready / release on detach/cancel/failure (`claimsReleaseOnDetach`, `claimsReleaseOnCancel`, `claimsReleaseOnFailure`), R2 conversion on settlement (`settlementConversionAfterPublishBStillSuffixDueToRealFile`), R3 current-ledger check (`currentLedgerConflictRebuildsWithDisjointName`), R4 rebuild on conflict (same test), R5 crash safety via exclusive publication (ADR 0017). Stale-completion rejection is proven by `detachDuringSuspendedBuildNoPresentationAfterResume`, `rapidSamePathReattachOldBuildCannotBecomeReady`, `oldCompletionCannotClearNewTask`, `detachDuringExecutionNoRecreation`, `shutdownWaitsForSuspendedWorkAndNoLaterPublication`. Zero-copy Ready observation is proven by `zeroCopyWithoutDeleteRemainsReadyWithoutExecutor` and `zeroCopyWithDeleteExecutorRunsDeletionPath`.
 
-## Retirement Proof
+- ARC-047's tests: `MediaOperationCoordinatorAdversarialTests`, `MediaOperationCoordinatorTests`
+  (destination precedence) and `ImportSessionMachineTests`.
+- Suppression and flush log `op=import.coordinator phase=suppressRebuild` /
+  `phase=flushRebuild`.
+
+## Retirement proof
 
 This decision extends rather than replaces ADR 0019; nothing in 0019 is retired.
 
@@ -235,14 +238,11 @@ Superseded by this ADR and already removed from the tree:
 Must not reappear: any persistence of the ledger, any executor read of it, any
 per-destination planning queue.
 
-## Living Documentation Impact
+Retired only if planning into one destination stops being concurrent (one plan ready per
+destination as a product rule), or if names are assigned at the write without losing *Ready*'s
+numbers, shown in a superseding ADR.
 
-- `docs/requirements.md` — ARC-047 now cites the exact coordinator-level proofs for R1–R5 and stale/zero-copy cases; no `unverified:` clause remains for this decision.
-- `docs/architecture.md` — the `MediaOperationCoordinator` ownership row names `SourceSession`, typed stale rejection, derived ledger claims, and rebuild suppression; destination wording is `first-added available`.
-- Code comments in `MediaOperationCoordinator.swift` cite this ADR (R1–R5) and the typed `AttachmentGeneration`/`BuildGeneration` stale checks; no plan-revision references remain.
-- `docs/index.md` — add this ADR to the table.
-
-## Reversal Plan
+## Reversal plan
 
 If the ledger proves to leak claims in practice — a source whose claim outlives its
 plan, renaming later imports for no reason — the cheapest reversal is to drop to

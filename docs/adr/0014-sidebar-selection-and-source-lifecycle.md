@@ -1,20 +1,9 @@
-# ADR 0014: Sidebar Selection And Source Lifecycle
+# 0014. Sidebar Selection And Source Lifecycle
 
-## Status
+- Status: accepted
+- Date: 2026-07-08
 
-Accepted.
-
-## Decision Scope
-
-This ADR owns which sidebar row is selected (startup default, on-attach, and after
-the selected source disappears), whether the "All Media" aggregate row exists, and
-the user-facing eject behavior for removable sources. It references but does not
-own: catalog root persistence, availability, and attach/detach state (ADR 0013 and
-the Store); grid rendering and grid selection (ADR 0006); catalog UI ownership
-(ADR 0004). The rules live in the pure `SidebarSelectionPolicy`; the ViewModel
-applies them and the Store owns the effects.
-
-## Context
+## Context and problem
 
 The sidebar lists fixed libraries plus connected removable/camera sources, with an
 optional "All Media" aggregate. Two problems motivated this decision:
@@ -28,24 +17,97 @@ optional "All Media" aggregate. Two problems motivated this decision:
    the sidebar filtered on availability) *before* the physical unmount, and unmount
    failures were swallowed — so the row vanished while the disk stayed mounted.
 
-## Alternatives
+### Decision Scope
 
-- **Selection default:** (a) always All Media (status quo — ignores the common
-  camera-import intent); (b) remember the last selection across launches; (c) **a pure
-  priority policy computed from current sources** — chosen for the case where there is
-  nothing to remember. The user later asked for (b) — reopen where they left off — and
-  ADR 0031 adds it on top of (c): a remembered scope that still exists wins, and (c)
-  decides everything else. The "changed library set" risk is handled by checking the
-  remembered scope against the loaded roots instead of trusting it.
-- **What counts as an attach:** (a) a source becoming available — rejected: a card
-  whose availability flaps without being re-mounted would re-jump the user for a
-  transient event they did not cause; (b) never moving the user after launch —
-  rejected: inserting a card is the import intent, and a user on another row had to
-  find the card themselves; (c) **a new Store attachment generation** — chosen.
-- **Eject removal trigger:** (a) hide on quiesce (status quo — UI diverges from
-  reality on failure); (b) **drive removal from the real unmount event, keep the row
-  visible with an "ejecting" state until then** — chosen, matching how the prior
-  app (`Otos Studio`) drove removal from `NSWorkspace.didUnmountNotification`.
+This ADR owns which sidebar row is selected (startup default, on-attach, and after
+the selected source disappears), whether the "All Media" aggregate row exists, and
+the user-facing eject behavior for removable sources. It references but does not
+own: catalog root persistence, availability, and attach/detach state (ADR 0013 and
+the Store); grid rendering and grid selection (ADR 0006); catalog UI ownership
+(ADR 0004). The rules live in the pure `SidebarSelectionPolicy`; the ViewModel
+applies them and the Store owns the effects.
+
+## Decision drivers
+
+- Plugging in a card takes the user to it: Otos is a camera-import product.
+- The sidebar mirrors what is actually mounted; UI and reality never diverge.
+- Eject failure is a user-visible result, never a swallowed error.
+- One selection owner and one application point, with no durable UI state beyond the
+  remembered scope (ADR 0031).
+
+## Considered options
+
+The alternatives cover three separate questions.
+
+Selection default:
+
+### A pure priority policy computed from current sources (chosen)
+
+- Good: a small pure function over the current source set; a card connected at launch is
+  selected when nothing is remembered.
+- Bad: on its own, it does not reopen where the user left off (ADR 0031 adds that on top).
+- Failure modes: an empty pre-load publication could latch the default, so it is applied only
+  after the first loaded state.
+
+Chosen for the case where there is nothing to remember. The user asked to remember the last
+selection too — reopen where they left off — and ADR 0031 adds it on top of this policy: a
+remembered scope that still exists wins, and the policy decides everything else.
+
+### Always All Media (the earlier status quo)
+
+- Good: one fixed answer.
+- Bad: ignores the common camera-import intent, and lands on All Media even with a single
+  library.
+- Failure modes: the user hunts for the card they just inserted.
+
+### Remember the last selection across launches
+
+- Good: reopens where the user left off; ADR 0031 adds it on top of the policy.
+- Bad: alone, it has nothing to say when there is nothing to remember.
+- Failure modes: a changed library set, handled by checking the remembered scope against the
+  loaded roots instead of trusting it.
+
+What counts as an attach:
+
+### A new Store attachment generation (chosen)
+
+- Good: a re-inserted card is selected again; an availability or activity change on a source
+  already attached never re-selects it.
+- Bad: needs a Store-owned, process-local `attachmentGeneration` on each source.
+- Failure modes: a card mounted while the window is still loading lands at launch and loses to
+  a remembered scope.
+
+### A source becoming available
+
+- Good: needs no new state.
+- Bad: a card whose availability flaps without being re-mounted re-jumps the user for a
+  transient event they did not cause.
+- Failure modes: the selection jumps under the user.
+
+### Never moving the user after launch
+
+- Good: the user's place is never changed for them.
+- Bad: inserting a card is the import intent, and a user on another row has to find the card
+  themselves.
+- Failure modes: an inserted card goes unnoticed.
+
+Eject removal trigger:
+
+### Drive removal from the real unmount event, with an "ejecting" state until then (chosen)
+
+- Good: the row disappears only when the volume is gone; failure is a typed outcome and an
+  alert.
+- Bad: a row stays visible, spinning, for the length of the eject.
+- Failure modes: a busy or failed eject leaves the source mounted and visible, with an alert.
+
+This matches how the prior app (`Otos Studio`) drove removal from
+`NSWorkspace.didUnmountNotification`.
+
+### Hide on quiesce (the earlier status quo)
+
+- Good: the row disappears at once.
+- Bad: UI diverges from reality on failure: the row vanishes while the disk stays mounted.
+- Failure modes: a still-mounted but hidden source, with its unmount failure swallowed.
 
 ## Decision
 
@@ -108,7 +170,7 @@ single `setQueryDescriptor` writer, so automatic and manual selection share one 
   read. Busy/failed surface an alert, the spinner clears, and the source stays mounted
   and visible.
 
-## Why This Is Simplest Correct
+### Why This Is Simplest Correct
 
 The selection rules are a small pure function over the current source set — no
 durable UI state, no second selection owner, one application point. Driving eject
@@ -123,7 +185,7 @@ failure a first-class, user-visible result instead of a swallowed error.
 - Busy-eject detection depends on the OS error shape; the outcome mapping is a small
   heuristic that logs the underlying error for refinement.
 
-## References
+### References
 
 - Implemented in `OtosKit/Services/SidebarSelectionPolicy.swift`,
   `OtosKit/ViewModels/CatalogWindowViewModel.swift`,
@@ -135,3 +197,26 @@ failure a first-class, user-visible result instead of a swallowed error.
 - Requirements ARC (ViewModel ownership) and the APP sidebar rows.
 - ADR 0013 (removable and device sources); prior-app reference:
   `../Otos Studio_old` `DiskVolumeCommandService` + `MediaRootPresenceEventSource`.
+
+## Confirmation
+
+- `OtosTests/SidebarSelectionPolicyTests.swift`,
+  `OtosTests/CatalogWindowViewModelDefaultSelectionTests.swift` and
+  `OtosTests/RemovableEjectOutcomeTests.swift` (tagged APP-002, APP-008, APP-029, APP-057 and
+  ARC-005) pin the selection rules and the eject outcome classification.
+- Review rule: every automatic and manual selection goes through `setQueryDescriptor`; the
+  sidebar never filters a source out on quiesce.
+
+## Retirement proof
+
+A product change in which attaching a card no longer means import intent, or a source model in
+which the OS reports unmount through something other than DiskArbitration, shown in a
+superseding ADR with the new selection and removal rules and their tests.
+
+## Reversal plan
+
+The selection rules live in `SidebarSelectionPolicy` alone, so changing a default or the
+on-attach jump is a change to that pure function and its tests. Hiding the row on quiesce again
+would mean flipping availability in `quiesce` and dropping the "ejecting" state from
+`SidebarView`; it restores the stale-row failure and needs a product decision. No schema
+changes.

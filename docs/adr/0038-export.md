@@ -1,9 +1,9 @@
-# ADR 0038: Export writes new files into a folder the person chooses
+# 0038. Export writes new files into a folder the person chooses
 
-- Status: Accepted
-- Last updated: 2026-10-25
+- Status: accepted
+- Date: 2026-10-25
 
-## Context
+## Context and problem
 
 A hand-off (ADR 0037) gives another app one full-size file per photo, kept only until the
 next launch. People also need files to keep: a set of photos at a chosen size and format
@@ -20,6 +20,51 @@ Product decisions (2026-10-25):
 
 Export writes into a folder that may be a library or a cloud-synced folder, so it is one
 of the user-initiated file operations CLAUDE.md lists, beside import and reorganization.
+
+## Decision drivers
+
+- Nothing is ever overwritten, and a crash leaves nothing in the person's folder (ARC-031).
+- Export names files as import does.
+- Exported files are the person's; Otos never deletes, replaces or tracks them.
+- One photo's failure does not cost the others; a wall every photo would meet stops the job.
+- The free-space floor holds for every write (ADR 0027).
+
+## Considered options
+
+### Scratch folder, exclusive publication, keep going past a failed photo (chosen)
+
+- Good: the destination only ever holds complete files; a collision takes the next suffix;
+  the person keeps what was written and is told what was not.
+- Bad: a cloud-only photo's original is downloaded to export it.
+- Failure modes: the floor, an out-of-space write or a folder that went away stops the job
+  with an alert; a partial export offers Show in Finder for the files it wrote.
+
+### Write into the destination under a hidden name, then rename
+
+- Good: no scratch folder on the volume.
+- Bad: a crash would leave a hidden, unjournaled file in the person's folder, which ARC-031
+  forbids.
+- Failure modes: stray hidden files in a library or a synced folder.
+
+### Overwrite or ask on a collision
+
+- Good: names stay exactly the original's.
+- Bad: export uses import's naming: never overwrite, never ask.
+- Failure modes: a person's file replaced, or a job held on a question.
+
+### Stop the whole job on the first failed photo
+
+- Good: an all-or-nothing outcome like a hand-off.
+- Bad: unlike a hand-off, an export is a set of independent files; the person keeps what was
+  written and is told what was not.
+- Failure modes: one unreadable photo costs a whole export.
+
+### Strip location from Original
+
+- Good: Remove location would apply to every format.
+- Bad: Original is the file as it is on disk; changing its metadata would make it something
+  else.
+- Failure modes: an "Original" that is not the original.
 
 ## Decision
 
@@ -71,13 +116,21 @@ of the user-initiated file operations CLAUDE.md lists, beside import and reorgan
 - Edit ▸ Cut, Copy, Paste and Select All act on text while the sheet is up, not on the
   photos behind it.
 
-## Rejected
+## Confirmation
 
-- **Write into the destination under a hidden name, then rename.** A crash would leave a
-  hidden, unjournaled file in the person's folder, which ARC-031 forbids.
-- **Overwrite or ask on a collision.** Export uses import's naming: never overwrite,
-  never ask.
-- **Stop the whole job on the first failed photo.** Unlike a hand-off, an export is a set
-  of independent files; the person keeps what was written and is told what was not.
-- **Strip location from Original.** Original is the file as it is on disk; changing its
-  metadata would make it something else.
+APP-052 is validated by `OtosTests/ExportTests.swift`, including the floor and the
+never-overwrite publication. ARC-031's rule against unjournaled files in the person's folders
+is validated by `OtosTests/ReorganizationExecutorTests.swift` and
+`OtosTests/MediaCompanionInventoryTests.swift`. Review rule: an export write outside
+`MediaExporter` and `ExclusivePublication` contradicts this ADR.
+
+## Retirement proof
+
+Retired only if the product drops export, or wants it to replace or track the files it writes;
+either needs APP-052 changed in a superseding ADR.
+
+## Reversal plan
+
+Remove File ▸ Export…, `MediaExporter`, `ExportSettingsStore` and the export lane; hand-offs
+keep `MediaFileWriter`. No catalog data changes, and files already exported stay the
+person's. APP-052 is retired.

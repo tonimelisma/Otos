@@ -1,12 +1,9 @@
-# ADR 0024: Import Source Readiness Gate And Single Presentation Writer
+# 0024. Import Source Readiness Gate And Single Presentation Writer
 
-## Status
+- Status: accepted
+- Date: 2026-08-18
 
-Accepted. Implemented in `OtosKit/Services/ImportSourceReadiness.swift` and
-`MediaOperationCoordinator` (`readyState(for:ctx:)`, `beginExecutionIfPossible`,
-`presentation(for:)`, `makePresentation(session:state:)`).
-
-## Context
+## Context and problem
 
 `MediaOperationCoordinator` builds an import plan for an attached source the
 moment its catalog root becomes `.available`, reading whatever rows the
@@ -27,7 +24,7 @@ yet": `CatalogLibraryState.availability` (is the root reachable at all) and
 existed to gate the *offer* — the coordinator conflated "a plan was built" with
 "the plan reflects reality."
 
-## MECE Decision Scope
+### MECE Decision Scope
 
 **This ADR owns:**
 
@@ -67,7 +64,60 @@ existed to gate the *offer* — the coordinator conflated "a plan was built" wit
   currently-executing source's own progress to a fabricated zero, because
   that second path didn't carry the live value forward.
 
+## Decision drivers
+
+- Never offer Import, or a count, from a plan built on data the source has not proven yet.
+- A proof of absence ("This card is empty") is never fabricated, even for one frame.
+- Keep ADR 0019's attach-to-ready latency: plans still build eagerly.
+- No new coordinator state that could drift from what the session already answers.
+- One owner per fact: one function builds every presentation.
+
+## Considered options
+
+### Gate the offer and execution start on a pure readiness classification (chosen)
+
+- Good: "is this safe to show" is one pure function call at the one place that renders state;
+  adversarial tests need only `CatalogLibraryState` fixtures.
+- Bad: a queued Import request has two retry paths (occupancy-driven rebuild, idle-flip
+  catalog-change refresh), because readiness can turn `.ready` without occupancy changing.
+- Failure modes: a source kind whose `.scanning` activity never reliably reaches `.idle` would
+  stay in "Checking…" (see Reversal plan).
+
+### A. Stream partial/growing totals while enumerating
+
+- Good: the user sees progress instead of a blank "Checking…" state.
+- Bad: a growing count is itself an unproven claim — the whole point of D1 is that a partial catalog
+  snapshot cannot be trusted enough to show.
+- Failure modes: the exact bug this ADR fixes, just with a number attached instead of a static plan.
+
+**Rejected — an explicit product decision, 2026-08-17.**
+
+### B. Compare live occupancy against the plan's snapshot occupancy directly
+
+- Good: no new coordinator concept: `store.planningRevisions(for:)` is already read elsewhere.
+- Bad: for a source whose occupancy stops changing after it settles, this comparison has no future
+  event able to correct a stale mismatch — a permanent-stall failure mode, confirmed empirically
+  (§Decision).
+- Failure modes: a permanent stall: a source that never earns a further bump never reconciles.
+
+**Rejected**, replaced by the `!session.needsPlan` check.
+
+### C. Gate session/plan creation itself, not just the offer
+
+- Good: conceptually simpler — nothing exists until it's trustworthy.
+- Bad: throws away ADR 0019's attach-to-ready latency (the plan is what *proves* the count once
+  readiness clears; building it late means an extra full round trip after enumeration finishes,
+  adding visible delay for no correctness benefit — nothing about D1 required the plan itself to be
+  late, only the *display* of it).
+- Failure modes: visible delay after enumeration finishes, for no correctness benefit.
+
+**Rejected.**
+
 ## Decision
+
+The decision is implemented in `OtosKit/Services/ImportSourceReadiness.swift` and
+`MediaOperationCoordinator` (`readyState(for:ctx:)`, `beginExecutionIfPossible`,
+`presentation(for:)`, `makePresentation(session:state:)`).
 
 **A pure three-case enum, evaluated at presentation-construction time from
 facts the session already carries — no new coordinator state, no streaming
@@ -159,43 +209,6 @@ one. Follow-up, not yet scheduled: make `.executionUnavailable` a real
 `SourceSession.phase` case so `presentation(for:)` can reproduce it on any
 later publish.
 
-## Alternatives Considered
-
-### A. Stream partial/growing totals while enumerating
-
-Pros: the user sees progress instead of a blank "Checking…" state.
-
-Cons: a growing count is itself an unproven claim — the whole point of D1 is
-that a partial catalog snapshot cannot be trusted enough to show.
-
-Failure modes: the exact bug this ADR fixes, just with a number attached
-instead of a static plan.
-
-**Rejected — an explicit product decision, 2026-08-17.**
-
-### B. Compare live occupancy against the plan's snapshot occupancy directly
-
-Pros: no new coordinator concept: `store.planningRevisions(for:)` is already
-read elsewhere.
-
-Cons: for a source whose occupancy stops changing after it settles, this
-comparison has no future event able to correct a stale mismatch — a
-permanent-stall failure mode, confirmed empirically (§Decision).
-
-**Rejected**, replaced by the `!session.needsPlan` check.
-
-### C. Gate session/plan creation itself, not just the offer
-
-Pros: conceptually simpler — nothing exists until it's trustworthy.
-
-Cons: throws away ADR 0019's attach-to-ready latency (the plan is what
-*proves* the count once readiness clears; building it late means an extra
-full round trip after enumeration finishes, adding visible delay for no
-correctness benefit — nothing about D1 required the plan itself to be late,
-only the *display* of it).
-
-**Rejected.**
-
 ## Consequences
 
 **Easier:** "is this safe to show" is one pure function call at the one place
@@ -211,6 +224,25 @@ covered by `MediaOperationCoordinatorAdversarialTests`.
 state — a `SourceSession.isReady` field would be a second, driftable copy of
 what `session.root` (refreshed every `refreshSources`) already answers.
 
+The single-writer boundary is structural: exactly two
+`continuation.yield` call sites remain in the coordinator, one for the initial
+replay and one inside `publish()`. The sticky `.executionUnavailable` phase is
+also published through that same path, so later unrelated refreshes cannot
+rewrite it as a transient failure. Settled naming readiness and enrichment-driven
+occupancy invalidation are specified in ADR 0026.
+
+### Living Documentation Impact
+
+- `docs/requirements.md` — ARC-047 updated to describe the readiness
+  precondition on `.ready`; APP-029 describes the single-writer guarantee
+  for live progress.
+- `docs/architecture.md` — the `MediaOperationCoordinator` actor row and the
+  Import planning subsystem bullet cite both the readiness gate and the
+  single-writer rule.
+- `docs/index.md` — this ADR added to the table.
+
+## Confirmation
+
 **Verification.** `ImportSourceReadinessTests` covers all six
 availability/activity combinations. `MediaOperationCoordinatorAdversarialTests
 .importIsRefusedWhileDeviceIsStillEnumerating` proves a plan already built
@@ -223,29 +255,21 @@ proves the single-writer rule directly: a `publish()` fired for an unrelated
 reason during execution still reports the live in-flight progress rather than
 resetting to a fabricated zero-progress placeholder.
 
-The single-writer boundary is structural: exactly two
-`continuation.yield` call sites remain in the coordinator, one for the initial
-replay and one inside `publish()`. The sticky `.executionUnavailable` phase is
-also published through that same path, so later unrelated refreshes cannot
-rewrite it as a transient failure. Settled naming readiness and enrichment-driven
-occupancy invalidation are specified in ADR 0026.
+- ARC-047 and APP-029 tests also include `ImportSessionMachineTests` and
+  `MediaOperationCoordinatorTests`.
+- Review rule: readiness stays a presentation-time check, never session state, and every
+  `MediaOperationSourcePresentation` is built by `makePresentation(session:state:)`.
 
-## Retirement Proof
+## Retirement proof
 
 Additive to ADR 0019 and ADR 0021; nothing in either is retired. No prior
 mechanism performed this classification — there is nothing to remove.
 
-## Living Documentation Impact
+Retired only if every source's catalog reflects its live listing at the moment its root becomes
+`.available` (so there is nothing to wait for), shown by attach traces in which no plan is built
+before enumeration completes; or by a superseding design for the import bar's states.
 
-- `docs/requirements.md` — ARC-047 updated to describe the readiness
-  precondition on `.ready`; APP-029 describes the single-writer guarantee
-  for live progress.
-- `docs/architecture.md` — the `MediaOperationCoordinator` actor row and the
-  Import planning subsystem bullet cite both the readiness gate and the
-  single-writer rule.
-- `docs/index.md` — this ADR added to the table.
-
-## Reversal Plan
+## Reversal plan
 
 **Readiness gate.** If the gate proves too conservative in practice (e.g. a
 source kind whose `.scanning` activity never reliably reaches `.idle`), the

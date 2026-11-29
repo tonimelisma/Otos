@@ -1,9 +1,9 @@
-# ADR 0044: Verification builds share compile results across worktrees, gates run in one pass, and a check can be scoped while iterating
+# 0044. Verification builds share compile results across worktrees, gates run in one pass, and a check can be scoped while iterating
 
-- Status: Accepted
-- Last updated: 2026-11-10
+- Status: accepted
+- Date: 2026-11-10
 
-## Context
+## Context and problem
 
 `script/check.sh` took 5.5–7 minutes, and an increment ran it several times. The goal is a
 verification loop of a couple of minutes, measured, doing less work per commit to get
@@ -25,7 +25,7 @@ there where needed. The measurements and sources are in
 - Xcode 27 compiles Debug test builds with code coverage on by default, and every
   compile job also writes an index store. Nothing in a script build reads either.
 
-## MECE Decision Scope
+### MECE Decision Scope
 
 Owns: the build settings of the verification build (`script/build.sh`) and the
 benchmark build (`script/bench.sh`); how tests find the checkout; how fast the static
@@ -37,6 +37,123 @@ load each model from.
 References but does not own: the check's supervision (heartbeat, deadlock detection,
 one entry point; `CLAUDE.md` and ADR 0015), the benchmark design (ADR 0043), the
 installed app's build (ADR 0030), test architecture (ADR 0023).
+
+## Decision drivers
+
+- A commit is verified within five minutes, measured, doing less work per commit where needed.
+- A fresh worktree's first build is a clean build; that cost, not module size, dominates.
+- One owner per shared resource: a build folder, a model's compiled copy, a cache's save.
+- Waits follow facts the kernel reports, never timers (ADR 0033).
+- A result is evidence only when it names the tree it measured and ran the full check.
+
+## Considered options
+
+The options answer four questions; the chosen answer leads each group.
+
+How a fresh worktree avoids a clean build:
+
+### One compilation cache with prefix mapping, a DerivedData per worktree (chosen)
+
+- Good: a fresh worktree's build turned into 38 s with every compile job a cache hit; each
+  worktree keeps its own DerivedData, so parallel runs do not invalidate each other.
+- Bad: edits rebuild their whole module (swift-driver#2236); debug info and `#filePath` carry
+  `/^worktree` paths.
+- Failure modes: a toolchain or setting change repopulates the store at clean-build cost; a
+  test deriving a path from `#filePath` names a path that does not exist (item 3).
+
+### Clone a warm DerivedData into each new worktree
+
+- Good: no new build settings.
+- Bad: rejected on measurement: the build recompiled every file (107 s against 137 s clean).
+- Failure modes: DerivedData records absolute paths and modification times, so every clone
+  rebuilds.
+
+### Share one DerivedData between worktrees
+
+- Good: one build serves every worktree.
+- Bad: parallel runs against one DerivedData caused the suite deadlocks `CLAUDE.md`
+  describes, and their builds would invalidate each other.
+- Failure modes: deadlocked suites and builds that undo each other.
+
+### Compilation caching without prefix mapping
+
+- Good: keeps per-file incremental builds (a body edit recompiled one file in 18 s).
+- Bad: every key contains the worktree's absolute path, so no worktree ever hits another's
+  results. It helps only a worktree rebuilding its own earlier state, which incremental
+  builds already cover.
+- Failure modes: a fresh worktree still pays the clean build.
+
+### Split OtosKit into more modules
+
+- Good: smaller units to rebuild.
+- Bad: incremental builds already recompile per file; the clean build, not module size, was
+  the cost, and caching removes it.
+- Failure modes: none the ADR records beyond restructuring the build.
+
+How a check is made faster while iterating:
+
+### Explicit `check.sh --only <Suite>`, never evidence (chosen)
+
+- Good: the iteration speed without a dependency analysis to own.
+- Bad: the author names the suites; the evidence is still a full check on the final tree.
+- Failure modes: an `--only` result read as evidence; its first and last lines say it is not.
+
+### Select tests by what an edit touched
+
+- Good: runs only the tests an edit can reach.
+- Bad: the full suite runs in about a minute, the 19 s slowest tests set its floor, and
+  deriving test impact from source edits is a dependency analysis Otos would have to own and
+  keep right.
+  Explicit `--only` gives the iteration speed without that.
+- Failure modes: a wrong map skips a test the edit broke (item 10's rejected per-file choice).
+
+How parallel runs share a build folder:
+
+### A kernel-held lock per build folder (chosen)
+
+- Good: a second run waits exactly until the first exits, and `install.sh` need not wait for a
+  check.
+- Bad: a lock holder process per run (`script/lib/hold-lock.py`).
+- Failure modes: a nested script that did not inherit its caller's hold would wait on itself;
+  `OTOS_HELD_BUILD_FOLDERS` passes it down.
+
+### Wait on a timer and retry when a build folder is busy
+
+- Good: no lock to hold.
+- Bad: rejected: the release is a fact the kernel reports (ADR 0033), and a retry loop
+  guesses how long the other run takes.
+- Failure modes: a guess too short collides on the locked build database (exit 65); too long
+  wastes the wait.
+
+### One lock for the whole checkout
+
+- Good: one lock to reason about.
+- Bad: rejected: `install.sh` builds into its own folder and need not wait for a check.
+- Failure modes: an install queued behind an unrelated check.
+
+How CI stays within the budget:
+
+### A cached build on GitHub's runners, sharded three ways, fast gates on Ubuntu (chosen)
+
+- Good: measured warm, 5 min 54 s from trigger to gate (item 17).
+- Bad: a Swift change still takes six to nine minutes; three shards ask for three Macs from
+  the account's five.
+- Failure modes: a wait for a runner, reported beside the job's own time (item 17).
+
+### Run the fast gates on CI's Mac as well as on Ubuntu
+
+- Good: one place runs every gate.
+- Bad: rejected by measurement: they cost 30 s of every shard on the runner's three cores,
+  and the Ubuntu jobs, which run beside the shards, already run each of them (item 18).
+- Failure modes: none beyond the cost.
+
+### Larger runners
+
+- Good: `xcode-27-xlarge` has more cores.
+- Bad: it is never free for a public repository; the cache removes the compile work instead
+  of buying faster compile work.
+- Failure modes: its cores would still run the suite's CPU-seconds in series with the build
+  (item 17).
 
 ## Decision
 
@@ -258,54 +375,6 @@ installed app's build (ADR 0030), test architecture (ADR 0023).
     kernel (twice on the runner, both the second, dark launch), and is reported with its
     state and a `sample` rather than waited on, so the captures already written stand.
 
-## Alternatives Considered
-
-### Run the fast gates on CI's Mac as well as on Ubuntu
-
-Rejected by measurement: they cost 30 s of every shard on the runner's three cores, and
-the Ubuntu jobs, which run beside the shards, already run each of them (item 18).
-
-### Larger runners
-
-`xcode-27-xlarge` has more cores but is never free for a public repository; the cache
-removes the compile work instead of buying faster compile work.
-
-### Clone a warm DerivedData into each new worktree
-
-Rejected on measurement: the build recompiled every file (107 s against 137 s clean).
-
-### Share one DerivedData between worktrees
-
-Rejected: parallel runs against one DerivedData caused the suite deadlocks
-`CLAUDE.md` describes, and their builds would invalidate each other.
-
-### Compilation caching without prefix mapping
-
-Keeps per-file incremental builds (a body edit recompiled one file in 18 s), but every
-key contains the worktree's absolute path, so no worktree ever hits another's results.
-It helps only a worktree rebuilding its own earlier state, which incremental builds
-already cover.
-
-### Select tests by what an edit touched
-
-The full suite runs in about a minute, the 19 s slowest tests set its floor, and
-deriving test impact from source edits is a dependency analysis Otos would have to own
-and keep right. Explicit `--only` gives the iteration speed without that.
-
-### Split OtosKit into more modules
-
-Incremental builds already recompile per file; the clean build, not module size, was
-the cost, and caching removes it.
-
-### Wait on a timer and retry when a build folder is busy
-
-Rejected: the release is a fact the kernel reports (ADR 0033), and a retry loop guesses
-how long the other run takes.
-
-### One lock for the whole checkout
-
-Rejected: `install.sh` builds into its own folder and need not wait for a check.
-
 ## Consequences
 
 - A fresh worktree's first check builds in under a minute when the store holds a nearby
@@ -324,3 +393,36 @@ Rejected: `install.sh` builds into its own folder and need not wait for a check.
   every benchmark case retired within 0.5% of its base instructions.
 - `OTOS_SOURCE_ROOT` is also set when Xcode launches the app from the scheme; the app
   never reads it.
+
+## Confirmation
+
+- `script/lib/test-shards.py self-test` holds how the suite is dealt into shards; it runs in
+  `script/check.sh`'s fast gates and in CI's Workflow YAML And Script Shape job
+  (`.github/workflows/ci.yml`).
+- `OtosTests/BundledModelTests.swift` holds that a linked model is loaded from where its link
+  leads (item 11); `OtosTests/SourceTree.swift` is the one reader of `OTOS_SOURCE_ROOT`
+  (item 3).
+- Every gate's self-test still passes after item 5's one-pass rewrite
+  (`script/requirements-authority-check.sh self-test` in check.sh and CI).
+- `script/check.sh` prints `op=check.tree` and fails when the tree changed during the run
+  (item 8), and prints each stage's duration (`op=check.stage … seconds=`) against the
+  five-minute budget (item 13).
+- CI's `CI gate` passes only when every `Build And Test (Xcode 27)` shard did (item 17).
+- Review rule: a new gate goes into both `check.sh` and the Ubuntu job that runs it
+  (`.claude/rules/scripts.md`), and a build setting goes into `otos_build_settings` in
+  `script/lib/xcode.sh`, never into one script alone.
+
+## Retirement proof
+
+A superseding ADR with measurements that show another arrangement meets the five-minute
+budget at no more cost, for example a swift-driver that keeps per-file incremental builds
+under prefix mapping (swift-driver#2236 fixed), or a CI runner that removes the queue and the
+compile work by itself.
+
+## Reversal plan
+
+Each item reverts on its own. Removing the shared cache means dropping the caching and prefix
+settings from `otos_build_settings` and restoring `#filePath`-derived paths in tests, at a
+clean build per fresh worktree. Removing tiers or shards means editing `script/check.sh`,
+`script/lib/test-shards.py` and `.github/workflows/ci.yml`, at a longer check per commit. No
+catalog or app behavior depends on any item.

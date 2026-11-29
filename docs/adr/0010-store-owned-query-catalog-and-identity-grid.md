@@ -1,10 +1,9 @@
-# ADR 0010: Store-Owned Query Catalog And Identity Grid
+# 0010. Store-Owned Query Catalog And Identity Grid
 
-## Status
+- Status: accepted
+- Date: 2026-06-30
 
-Accepted
-
-## Context
+## Context and problem
 
 Before this decision, Otos kept a resident per-asset catalog map in `CatalogStore`, rebuilt
 that map into `CatalogSnapshot.assetsByID`, sorted it in `CatalogProjection`, passed
@@ -31,7 +30,7 @@ truth, single-window ownership, passive SwiftUI composition, Store-owned
 persistence, AppKit collection rendering, off-main media work, and jank
 diagnostics.
 
-## MECE Decision Scope
+### MECE Decision Scope
 
 This ADR owns:
 
@@ -61,6 +60,71 @@ Adjacent decisions requiring specs or ADR updates:
 - any future virtual/range data-source design if resident ordered IDs are measured
   insufficient
 - any future user-facing metadata filter/search feature
+
+## Decision drivers
+
+- Small per-item detail changes must not cost whole-catalog publication work.
+- The target shape: one media view scaling toward roughly one million items, with
+  metadata-driven sort, filter and search and progressive painting.
+- One persistence and query owner: no SQL, GRDB types or row IDs outside Store.
+- No duplicate resident per-asset model beside SQLite.
+- Non-rebuildable overlay (import history) survives app upgrades.
+
+## Considered options
+
+### Alternative C: Store-Owned Indexed SQLite Queries And Identity Grid (chosen)
+
+- Good:
+  - removes the resident per-asset value model
+  - makes sort/filter/search and enrichment selection indexed Store queries
+  - uses separate root-local and global indexes for library-scoped and all-media
+    ordering/enrichment reads
+  - keeps persistence/query ownership singular
+  - aligns with large media-library application patterns
+  - solves the measured value-map publication failure and the target-scale model
+- Bad:
+  - larger refactor across persistence, Store, Projection, ViewModel, grid, tile, and
+    enrichment
+  - query/index correctness becomes critical
+  - concurrent read path and detail-reader backpressure must be implemented
+  - resident ordered ID list at one million items still needs runtime proof
+- Failure modes:
+  - missing indexes cause full scans
+  - mismatched partial-index predicates cause SQLite to ignore the stale-enrichment
+    indexes
+  - stale async detail paints reused cells unless generation checks are correct
+  - SQLite/page-cache tuning is insufficient at extreme scale
+  - destructive reset accidentally touches originals unless explicitly tested
+
+### Alternative A: Patch The Current Resident Map With Detail Streams
+
+- Good:
+  - smallest implementation diff
+  - directly reduces detail-only UI churn
+  - no persistence redesign
+- Bad:
+  - keeps a duplicate resident per-asset model
+  - keeps value-map memory and lifetime complexity
+  - does not make metadata sort/filter/search a natural indexed query surface
+  - leaves enrichment selection as an in-memory scan
+- Failure modes:
+  - detail-patch classification bugs leave visible cells stale
+  - structural work still grows with resident catalog size
+  - future metadata features force a later, larger redesign
+
+### Alternative B: Resident Ordered IDs And Windowed Detail, With Store Still Resident
+
+- Good:
+  - removes full value maps from UI publication
+  - matches collection-view identity best practices
+  - simpler than a fully database-backed read model
+- Bad:
+  - still needs a resident Store value model for ordering/enrichment selection
+  - still duplicates catalog truth between memory and SQLite
+  - metadata sort/filter/search still needs a separate database query design
+- Failure modes:
+  - in-memory ordering/enrichment scans remain the long-term bottleneck
+  - the eventual database-query transition repeats much of the work
 
 ## Decision
 
@@ -130,77 +194,6 @@ run, and nothing is written to the catalog file. The window surfaces a typed
 An explicit user-confirmed Rebuild Catalog operation is reserved for a later
 requirement and is never used as silent migration behavior.
 
-## Alternatives Considered
-
-### Alternative A: Patch The Current Resident Map With Detail Streams
-
-Pros:
-
-- smallest implementation diff
-- directly reduces detail-only UI churn
-- no persistence redesign
-
-Cons:
-
-- keeps a duplicate resident per-asset model
-- keeps value-map memory and lifetime complexity
-- does not make metadata sort/filter/search a natural indexed query surface
-- leaves enrichment selection as an in-memory scan
-
-Failure modes:
-
-- detail-patch classification bugs leave visible cells stale
-- structural work still grows with resident catalog size
-- future metadata features force a later, larger redesign
-
-### Alternative B: Resident Ordered IDs And Windowed Detail, With Store Still Resident
-
-Pros:
-
-- removes full value maps from UI publication
-- matches collection-view identity best practices
-- simpler than a fully database-backed read model
-
-Cons:
-
-- still needs a resident Store value model for ordering/enrichment selection
-- still duplicates catalog truth between memory and SQLite
-- metadata sort/filter/search still needs a separate database query design
-
-Failure modes:
-
-- in-memory ordering/enrichment scans remain the long-term bottleneck
-- the eventual database-query transition repeats much of the work
-
-### Alternative C: Store-Owned Indexed SQLite Queries And Identity Grid
-
-Pros:
-
-- removes the resident per-asset value model
-- makes sort/filter/search and enrichment selection indexed Store queries
-- uses separate root-local and global indexes for library-scoped and all-media
-  ordering/enrichment reads
-- keeps persistence/query ownership singular
-- aligns with large media-library application patterns
-- solves the measured value-map publication failure and the target-scale model
-
-Cons:
-
-- larger refactor across persistence, Store, Projection, ViewModel, grid, tile, and
-  enrichment
-- query/index correctness becomes critical
-- concurrent read path and detail-reader backpressure must be implemented
-- resident ordered ID list at one million items still needs runtime proof
-
-Failure modes:
-
-- missing indexes cause full scans
-- mismatched partial-index predicates cause SQLite to ignore the stale-enrichment
-  indexes
-- stale async detail paints reused cells unless generation checks are correct
-- SQLite/page-cache tuning is insufficient at extreme scale
-- destructive reset accidentally touches originals unless explicitly tested
-
 ## Consequences
 
 This decision makes Store query APIs the only way to read catalog data. It removes
@@ -218,7 +211,39 @@ identity reads and equivalent partial indexes for stale enrichment candidates.
 Query-plan tests are part of the regression suite because the whole architecture
 depends on SQLite streaming those reads instead of doing temporary sort work.
 
-## Retirement Proof
+### Living Documentation Impact
+
+Updated by the implementing increment:
+
+- `docs/requirements.md`
+- ADRs 0002, 0004, 0005, 0006, 0007, and 0009
+- `docs/index.md`
+- file guides in `CatalogModels.swift`, `CatalogStore.swift`,
+  `CatalogStorePersistence.swift`, `CatalogProjection.swift`,
+  `CatalogWindowViewModel.swift`, `MediaGridBridge.swift`,
+  `MediaAssetTileView.swift`, and `EnrichmentCoordinator.swift`
+
+Planning documents may remain non-authoritative, but must not be cited as current
+implementation.
+
+## Confirmation
+
+- ARC-003 (Store is the single owner of GRDB and every catalog query): `CatalogStoreTests`,
+  `CatalogQueryGatewayTests`, `CatalogStoreSchemaMigrationTests`.
+- ARC-022 (Store-owned ordered IDs, Projection publishes identities):
+  `CatalogProjectionOrderingTests`, `CatalogQueryGatewayTests`, `OrderReadDifferentialTests`,
+  `ProjectionEnrichmentCoalescingTests`.
+- Query plans: `CatalogStoreQueryPlanTests` fails when an ordered-ID read, a detail read or a
+  candidate query stops streaming from its index and sorts or scans instead.
+- ARC-043 (one baseline, additive migrations; an unknown schema refuses to open):
+  `CatalogStoreSchemaMigrationTests`, `CatalogMigrationFreezeTests`.
+- ARC-070 (identity as a place in the process's identity table): `MediaAssetIdentityTests`,
+  `MediaAssetIdentityTableTests`.
+- Visible detail reads: `MediaTileDetailReaderTests`.
+- `script/guard-view-passivity.sh` (run by `script/verify.sh`) fails when a view under
+  `OtosKit/Views` names `CatalogStore`, `CatalogProjection` or GRDB.
+
+## Retirement proof
 
 The implementation removes or proves unreachable:
 
@@ -235,22 +260,11 @@ The implementation removes or proves unreachable:
 - incremental v1/v2/v3 migration assumptions
 - public paths where row IDs, GRDB types, SQL, or DB handles cross Store boundary
 
-## Living Documentation Impact
+The decision can be retired only by a measurement at target scale showing Store-owned SQLite
+queries cannot meet the publication and paint budgets after the steps in the Reversal plan,
+recorded in a superseding ADR that names the new query owner.
 
-Updated by the implementing increment:
-
-- `docs/requirements.md`
-- ADRs 0002, 0004, 0005, 0006, 0007, and 0009
-- `docs/index.md`
-- file guides in `CatalogModels.swift`, `CatalogStore.swift`,
-  `CatalogStorePersistence.swift`, `CatalogProjection.swift`,
-  `CatalogWindowViewModel.swift`, `MediaGridBridge.swift`,
-  `MediaAssetTileView.swift`, and `EnrichmentCoordinator.swift`
-
-Planning documents may remain non-authoritative, but must not be cited as current
-implementation.
-
-## Reversal Plan
+## Reversal plan
 
 If Store-owned SQLite queries fail at measured target scale, first verify indexes,
 WAL/page-cache settings, query plans, and detail-reader batching. If the resident

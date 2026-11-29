@@ -1,15 +1,10 @@
-# ADR 0012: Media Asset Clipboard Representation
+# 0012. Media Asset Clipboard Representation
 
-## Status
+- Status: accepted; rewritten 2026-11-26 by the decision to download a cloud-only original
+  before it is copied
+- Date: 2026-07-02
 
-Accepted; rewritten 2026-11-26 by the decision to download a cloud-only original
-before it is copied. Which file is copied for a photo is ADR
-0037's (the original, or a full-size file prepared for an edited photo or a RAW); this ADR owns
-what the pasteboard carries for it, when it is written, and that the file is on this Mac.
-Open / Open With (APP-035) and Share (APP-036) hand the same files to another process under
-the same rule.
-
-## Context
+## Context and problem
 
 The media grid has a ⌘C / Edit ▸ Copy command. We must decide what a copied image or video
 places on `NSPasteboard.general`, so it can be pasted or attached in other apps, and what
@@ -39,7 +34,12 @@ Verified facts (`docs/research/2026-11-26-copy-paste-and-cloud-originals.md`,
   receiving app, and the pasteboard grants a sandboxed receiver access to each
   `public.file-url` entry.
 
-## MECE Decision Scope
+### MECE Decision Scope
+
+Which file is copied for a photo is ADR 0037's (the original, or a full-size file prepared for
+an edited photo or a RAW); this ADR owns what the pasteboard carries for it, when it is written,
+and that the file is on this Mac. Open / Open With (APP-035) and Share (APP-036) hand the same
+files to another process under the same rule.
 
 Owned here: the pasteboard representation a Copy writes, when it claims and when it writes
 the pasteboard, and the rule that every file handed to another app is on this Mac.
@@ -48,6 +48,55 @@ Referenced, not owned: which file a photo hands over and the hand-off lane that 
 (ADR 0037); the selection model and the copy command wiring (APP-011, APP-012); the
 download mechanism (`FileMaterialization`, ADR 0008/0009); drag-and-drop (ADR 0028), which
 writes the same item but cannot wait for a download.
+
+## Decision drivers
+
+- Every receiver gets a file it can read at once, at full fidelity, video included.
+- A cloud-only original is downloaded as the user's deliberate work, with Otos's own progress
+  and errors, never by the receiver on its own terms.
+- Every pasteboard item outlives Otos's process (a quit or an update's relaunch).
+- A paste never delivers stale content, and a slow Copy never overwrites a newer one.
+- No main-thread hang while a file downloads.
+
+## Considered options
+
+### Download first, then one `public.file-url` item per file (chosen)
+
+- Good: every receiver reads a file on this Mac at once; the items are plain strings that
+  outlive Otos; a failed download is reported by Otos, named by its source.
+- Bad: copying a cloud-only photo takes as long as its download.
+- Failure modes: a provider that cannot deliver fails the Copy with `Couldn’t Prepare Photos`;
+  an original missing from its folder fails it with an alert.
+
+### Original file URLs, handed over as they are (the decision until 2026-11-26)
+
+- Good: instant, and reads no bytes.
+- Bad: a cloud-only original is downloaded by whichever app reads it, with that app's progress
+  and errors or none, and a missing original is handed over as a path with nothing there.
+  Rejected after pastes that failed or stalled.
+- Failure modes: a paste that fails or stalls in the receiving app, with nothing Otos can
+  report.
+
+### Image pixel data (TIFF/PNG), Preview-style; or file URL plus image data, Photos-style
+
+- Good: pastes inline into a rich-text field.
+- Bad: huge and uncompressed, no video form, and Chromium hides image data when files are
+  present, so the file URL would win in browsers anyway. Not built; an additive representation
+  if a receiver ever needs it.
+- Failure modes: tens to hundreds of MB on the pasteboard for one large photo.
+
+### A file promise, or a lazy data provider
+
+- Good: nothing is prepared until a receiver asks.
+- Bad: a promise does not paste. A lazy `public.file-url` provider would answer on Otos's main
+  thread while the file downloads.
+- Failure modes: a hang of as long as the download takes.
+
+### `NSURL` objects (`writeObjects([NSURL])`)
+
+- Good: one call writes every URL; it is what Otos wrote before.
+- Bad: undocumented types, and every item after the first served by Otos's process on demand.
+- Failure modes: a quit or an update's relaunch leaves only the first item.
 
 ## Decision
 
@@ -66,30 +115,6 @@ writes the same item but cannot wait for a download.
   Copy that finishes after anything else wrote the pasteboard — another app, or a newer Copy
   — leaves it alone.
 
-## Alternatives Considered
-
-### Original file URLs, handed over as they are (the decision until 2026-11-26)
-
-Instant, and reads no bytes. A cloud-only original was downloaded by whichever app read it,
-with that app's progress and errors or none, and a missing original was handed over as a path
-with nothing there. Rejected after pastes that failed or stalled.
-
-### Image pixel data (TIFF/PNG), Preview-style; or file URL plus image data, Photos-style
-
-Pastes inline into a rich-text field. Huge and uncompressed, no video form, and Chromium hides
-image data when files are present, so the file URL would win in browsers anyway. Not built;
-an additive representation if a receiver ever needs it.
-
-### A file promise, or a lazy data provider
-
-A promise does not paste. A lazy `public.file-url` provider would answer on Otos's main thread
-while the file downloads, a hang of as long as the download takes.
-
-### `NSURL` objects (`writeObjects([NSURL])`)
-
-What Otos wrote before: undocumented types, and every item after the first served by Otos's
-process on demand, so a quit or an update's relaunch left only the first.
-
 ## Consequences
 
 - Copying a cloud-only photo takes as long as its download, shown as `Preparing N photos to
@@ -101,13 +126,29 @@ process on demand, so a quit or an update's relaunch left only the first.
 - Pasting into a browser text field inserts the files, never an inline image; the accepted
   gap is unchanged.
 
-## Living Documentation Impact
+### Living Documentation Impact
 
 - `docs/requirements.md`: APP-012, APP-035, APP-036, APP-051.
 - ADR 0037: what a hand-off downloads and how it fails.
 - `docs/research/2026-11-26-copy-paste-and-cloud-originals.md`.
 
-## Reversal Plan
+## Confirmation
+
+- APP-012, APP-035, APP-036 and APP-051 tests: `HandOffTests` (the download-first lane, the ⌘C
+  claim and the newer-Copy check on a private pasteboard), `GridSelectionTests`,
+  `KeyboardFocusTests`, `CatalogWindowViewModelOpenWithTests`,
+  `CatalogWindowViewModelShareTests`, `CatalogWindowViewModelMediaItemMenuTests`,
+  `OpenWithMenuModelTests` and `MediaItemContextMenuTests`.
+- Review rule: a Copy writes only `public.file-url` strings built by hand; a pixel, promise,
+  string or `NSURL` object representation contradicts this ADR.
+
+## Retirement proof
+
+A receiver Otos supports that cannot use a pasted file URL and needs another representation,
+shown by a paste that fails with file URLs; or a macOS pasteboard API that hands a cloud-only
+file to a receiver with Otos's own progress and errors.
+
+## Reversal plan
 
 Handing originals over unread again would drop the download step from the hand-off lane and
 restore its failure modes; it needs a product decision. Adding a pixel representation is

@@ -1,9 +1,9 @@
-# ADR 0049: On This Day is a scope of anniversaries, played as a story
+# 0049. On This Day is a scope of anniversaries, played as a story
 
-- Status: Accepted
+- Status: accepted
 - Date: 2026-11-09
 
-## Context
+## Context and problem
 
 On This Day is a story player for photos and videos, similar to Immich's, decided after
 the survey `docs/research/2026-11-07-memories-and-highlights.md`, with these choices made
@@ -29,7 +29,7 @@ Otos's architecture splits *scope* (`SidebarSelection`, what media) from *presen
 (`BrowserViewMode`). Places (ADR 0040) and Duplicates (ADR 0042) are scopes whose detail
 is their own presentation; On This Day is the third.
 
-## MECE Decision Scope
+### MECE Decision Scope
 
 This ADR owns: what the On This Day scope holds and how its query is built; who owns
 today and how it follows the platform; the scope's fixed order; the card pane and how it
@@ -40,6 +40,118 @@ It references but does not own: scope resolution and the sidebar default (ADR 00
 query descriptor and the scope predicate (ADR 0011, ADR 0010); the browser place (ADR
 0031); the owner-state rules (ADR 0032); time tags (ADR 0033); the loupe's pane, video
 and materialization (ADR 0016, ADR 0023); the no-blank grid rule (ADR 0006).
+
+## Decision drivers
+
+- A live scope that follows the files: a late import appears and a deleted file goes
+  (ADR 0008).
+- Scope and presentation stay split: On This Day is a scope with its own pane, like Places
+  and Duplicates, not a view mode.
+- One owner per fact: the day bucket is the grid's (DES-069), today is the ViewModel's, and
+  the story's item is the loupe's focus.
+- Time is never a stand-in for a fact: the platform reports the day change (ADR 0033).
+- The query's size does not depend on how many years the library spans.
+
+## Considered options
+
+### A scope with a card pane and a story player that reuses the loupe (chosen)
+
+- Good: a live query over All Media's rows, so the anniversaries follow imports and
+  deletions; the cards and the player reuse the grid's pinned covers and the loupe's
+  picture, video and download owners.
+- Bad: every exhaustive switch over `SidebarSelection` names the new case, and the
+  scope's reads filter rows by a function, linear in the scope's rows.
+- Failure modes: a day holding more than half the rows walks the order instead of
+  seeking; a read that failed leaves the story waiting with an `op=story.stalled` line.
+
+### A strip above the grid (Immich, Google Photos)
+
+- Good: familiar from Immich and Google Photos.
+- Bad: rejected by the placement choice, and on Otos's own rules: the top of the grid
+  belongs to the day bar (DES-069), the grid is the one AppKit boundary, and a strip would
+  render these items a second time in All Media ("one fact, one owner").
+- Failure modes: two renderings of the same items disagree.
+
+### A snapshot of the day's items
+
+- Good: built once a day, with no query per read.
+- Bad: Immich builds memories once a day; its users' most common complaint is that late
+  imports never appear. A live scope costs one walk of the scope and follows the files.
+- Failure modes: a late import never appears, and a deleted file stays.
+
+### SQLite `localtime` to bucket days in SQL
+
+- Good: one SQL expression, with no generated columns.
+- Bad: `strftime('%m-%d', best_capture_unix, 'unixepoch', 'localtime')` (the instant column of the time) uses SQLite's notion of
+  the zone, which is not `Calendar.current` and is fixed per connection; the grid's day
+  bucket would then disagree with the scope's. The chosen predicate applies no zone: it
+  writes `best_capture_local`, already the clock's reading.
+- Failure modes: an item shows under a different day in the scope than in the grid.
+
+### One range of `best_capture_local` per earlier year or month
+
+- Good: the first build: an `OR` of half-open day ranges from the earliest dated capture,
+  which the order index answers about 20× faster on 500,000 rows (6 ms against 106 ms).
+- Bad: SQLite refuses an expression deeper than 1,000 terms and more than 32,766 bound
+  arguments. A balanced `OR` tree avoids the depth but not the argument limit for a bogus
+  year. The predicate costs 21 ms on the reference library's 19,500 items and stays
+  linear; measure again before reaching for ranges.
+- Failure modes: one photo dated 1904 — a scan, or a camera that lost its clock — gives
+  1,464 month ranges and the scope fails to read.
+
+### A fourth view mode, or the ordinary browser
+
+- Good: the first plan showed the scope in the ordinary grid, loupe and compare, with no
+  pane of its own.
+- Bad: a pane of its own was chosen instead; a view mode would inherit zoom and the day
+  bar, as ADR 0040 found for a map mode.
+- Failure modes: zoom and the day bar apply to a scope they do not fit.
+
+### Circles as the cards
+
+- Good: none the ADR records beyond being considered after the ordinary browser was
+  rejected.
+- Bad: no surveyed product uses circles as a full page
+  (`docs/research/2026-11-09-on-this-day-layouts.md`).
+- Failure modes: a circle centre-crops a scene photo.
+
+### Months beside years, always
+
+- Good: more to show on any day.
+- Bad: showing last month's 12th next to 12 November three years ago crowds the years out
+  of the cards in any library older than a few months, and months are wanted only when
+  nothing newer is available. Months are the fallback, never mixed in.
+- Failure modes: the years are crowded out of the cards.
+
+### Deciding years or months with the filter applied
+
+- Good: none the ADR records beyond a unit that always has something under the filter.
+- Bad: the unit is the scope's, decided before the filter, as every other scope dimension
+  is.
+- Failure modes: a video filter over a scope whose year holds only photos would show last
+  month's videos under the same day — the filter would widen the scope instead of
+  narrowing it.
+
+### The nearest earlier day with photos
+
+- Good: something to show on any day.
+- Bad: walking back to the closest day that holds anything answers "what happened
+  recently", not "what happened on this day"; it would also need a search the ranges do
+  not.
+- Failure modes: the scope shows a day other than today's.
+
+### A timer for midnight
+
+- Good: no platform notification to observe.
+- Bad: the platform reports the day change, so time would stand in for a fact (ADR 0033).
+- Failure modes: a time-zone change or a clock change leaves the scope on the wrong day.
+
+### A second decoder or player for the story
+
+- Good: the story would not depend on the loupe's state.
+- Bad: two owners of one asset's picture would disagree on materialization and teardown;
+  the loupe's owners already answer every case the story needs.
+- Failure modes: the two owners disagree on materialization and teardown.
 
 ## Decision
 
@@ -186,74 +298,6 @@ view mode for it.
     motion, export as a movie, Immich's Up Next and Previous peeks, a heart, a mute
     button, a location line, and a gallery below the player.
 
-## Alternatives Considered
-
-### A strip above the grid (Immich, Google Photos)
-
-Rejected by the placement choice, and on Otos's own rules: the top of the grid
-belongs to the day bar (DES-069), the grid is the one AppKit boundary, and a strip would
-render these items a second time in All Media ("one fact, one owner").
-
-### A snapshot of the day's items
-
-Immich builds memories once a day; its users' most common complaint is that late
-imports never appear. A live scope costs one walk of the scope and follows the files.
-
-### SQLite `localtime` to bucket days in SQL
-
-`strftime('%m-%d', best_capture_unix, 'unixepoch', 'localtime')` (the instant column of the time) uses SQLite's notion of
-the zone, which is not `Calendar.current` and is fixed per connection; the grid's day
-bucket would then disagree with the scope's. The chosen predicate applies no zone: it
-writes `best_capture_local`, already the clock's reading.
-
-### One range of `best_capture_local` per earlier year or month
-
-The first build: an `OR` of half-open day ranges from the earliest dated capture,
-which the order index answers about 20× faster on 500,000 rows (6 ms against 106 ms).
-But SQLite refuses an expression deeper than 1,000 terms and more than 32,766 bound
-arguments, so one photo dated 1904 — a scan, or a camera that lost its clock — gives
-1,464 month ranges and the scope fails to read. A balanced `OR` tree avoids the depth
-but not the argument limit for a bogus year. The predicate costs 21 ms on the reference library's
-19,500 items and stays linear; measure again before reaching for ranges.
-
-### A fourth view mode, or the ordinary browser
-
-The first plan showed the scope in the ordinary grid, loupe and compare. A pane of its own
-was chosen instead; a view mode would inherit zoom and the day bar, as ADR 0040 found
-for a map mode.
-
-### Circles as the cards
-
-Considered after the ordinary browser was rejected. No surveyed product uses
-circles as a full page; a circle centre-crops a scene photo
-(`docs/research/2026-11-09-on-this-day-layouts.md`).
-
-### Months beside years, always
-
-Showing last month's 12th next to 12 November three years ago crowds the years out of the
-cards in any library older than a few months, and months are wanted only when nothing
-newer is available. Months are the fallback, never mixed in.
-
-### Deciding years or months with the filter applied
-
-Then a video filter over a scope whose year holds only photos would show last month's
-videos under the same day — the filter would widen the scope instead of narrowing it.
-The unit is the scope's, decided before the filter, as every other scope dimension is.
-
-### The nearest earlier day with photos
-
-Walking back to the closest day that holds anything answers "what happened recently",
-not "what happened on this day"; it would also need a search the ranges do not.
-
-### A timer for midnight
-
-The platform reports the day change, so time would stand in for a fact (ADR 0033).
-
-### A second decoder or player for the story
-
-Two owners of one asset's picture would disagree on materialization and teardown; the
-loupe's owners already answer every case the story needs.
-
 ## Consequences
 
 - `SidebarSelection` gains `.onThisDay(CalendarDay)`; every exhaustive switch over it
@@ -277,12 +321,7 @@ loupe's owners already answer every case the story needs.
 - Keyboard: the cards are focusable and arrow-navigable; the player takes focus while
   it plays.
 
-## Retirement Proof
-
-Nothing is replaced. The Places stack's thumbnail load moved to the shared
-`ThumbnailLoad`, which the cards use too.
-
-## Living Documentation Impact
+### Living Documentation Impact
 
 - `docs/requirements.md`: APP-069, APP-070, APP-071 added; APP-002, APP-013, APP-019
   amended.
@@ -292,9 +331,36 @@ Nothing is replaced. The Places stack's thumbnail load moved to the shared
   `docs/research/2026-11-09-on-this-day-layouts.md`,
   `docs/research/2026-11-12-on-this-day-months.md`.
 
-## Reversal Plan
+## Confirmation
+
+- Requirements APP-069 (the scope), APP-070 (the cards) and APP-071 (the story player) are
+  validated by `OtosTests/CatalogOnThisDayScopeTests.swift`,
+  `OtosTests/OnThisDayPolicyTests.swift`, `OtosTests/CatalogWindowViewModelStoryTests.swift`,
+  `OtosTests/CatalogStoreQueryPlanTests.swift` and `OtosTests/BrowserPlaceTests.swift`.
+- The benchmark cases `projection.windowState.onThisDay.years` and `.months`
+  (`OtosTests/BenchmarkTests.swift`) watch the scope's read cost.
+- The hold's `time: schedule` tag is checked by `script/time-guard.sh` (ADR 0033).
+- Review rule: a change that adds anything §12 lists as not built, a second decoder or
+  player for the story, or a snapshot of the day contradicts this ADR.
+
+## Retirement proof
+
+Retired only by a superseding ADR that shows the scope cannot be a live query (for example a
+read cost the benchmark cases show is too high for the reference library), or a product
+change that drops On This Day.
+
+Nothing is replaced. The Places stack's thumbnail load is the shared
+`ThumbnailLoad`, which the cards use too.
+
+## Reversal plan
 
 If the story must play another scope, the policy and the owner are scope-agnostic over
 ordered IDs and anniversary runs; give that scope a fixed order and publish its runs. If the
 cards must change shape, `OnThisDayView` takes only the per-anniversary values and can be
 swapped without touching the scope, the policy or the player.
+
+To remove On This Day: drop the `.onThisDay` case of `SidebarSelection` and its
+`BrowserPlace` kind, `CatalogScopePredicate.DateConstraint`, `CatalogOnThisDayState`, the
+story owner and policy, and `OnThisDayView`; drop the generated columns `capture_day` and
+`capture_month` and `idx_media_asset_capture_day` in a schema migration; retire APP-069 to
+APP-071 and DES-112. The rest of the browser does not depend on them.

@@ -1,9 +1,9 @@
-# ADR 0035: Stills are rendered once and kept as a thumbnail and a preview
+# 0035. Stills are rendered once and kept as a thumbnail and a preview
 
-- Status: Accepted
-- Last updated: 2026-11-07
+- Status: accepted
+- Date: 2026-11-07
 
-## Context
+## Context and problem
 
 Product decisions (2026-10-25) require an unedited RAW to show Apple's RAW9 defaults, and
 every surface — grid, loupe, compare — to show the edited photo. Until now the grid
@@ -21,6 +21,72 @@ Measured on 60 downloaded photos: a 2560 px HEIC preview averages 0.37–0.44 MB
 (about 6 GB for the library's ~13,900 stills), decodes in 65–128 ms, and a RAW9
 render at that size takes about 1.1 s. A full-size render would be 1–5 MB per RAW
 and is never shown at full size except when zoomed to 100%.
+
+## Decision drivers
+
+- An unedited RAW shows Apple's RAW9 defaults, and grid, loupe and compare show the same
+  edited photo.
+- Opening a photo never waits on a cloud-only original.
+- Disk cost stays small beside a library larger than its disk.
+- An import and a card's readiness never wait on a RAW development.
+- Enrichment never queues in front of the photo on screen.
+
+## Considered options
+
+### Render once into a stored 2560 px HEIC preview and the 256 px thumbnail (chosen)
+
+- Good: the loupe opens from a local preview in 65–128 ms, cloud-only or not; one rendering
+  serves every surface.
+- Bad: about 6 GB of Application Support; the backfill re-enriches every library still once,
+  with cloud-only originals passing through the disk.
+- Failure modes: a still the renderer cannot read falls back to Quick Look's thumbnail and has
+  no preview; a failed RAW-support fetch paces the row and develops it again.
+
+### No stored preview, render on open
+
+- Good: no disk cost.
+- Bad: 1.0–1.2 s per photo from a local original, and a download first for 92% of RAWs.
+- Failure modes: opening a cloud-only photo takes seconds to over a minute.
+
+### A stored full-size render
+
+- Good: full resolution without the original.
+- Bad: 6–31 GB for the RAWs alone, and nothing displays it at full size.
+- Failure modes: none beyond the disk it takes.
+
+### JPEG previews
+
+- Good: a simpler, universal format.
+- Bad: about twice the size of HEIC.
+- Failure modes: none beyond the size.
+
+### A separate preview directory and store type
+
+- Good: previews kept apart from thumbnails.
+- Bad: every file mechanic is the thumbnail's already; only encoding and extension differ.
+- Failure modes: a second lifecycle to keep consistent with the thumbnail's.
+
+### Falling back to RAW8 when a camera's RAW9 support is missing
+
+- Good: a RAW develops at once, without waiting for the support download.
+- Bad: a library would then show two decoders' looks until the next OS update.
+- Failure modes: the same camera's photos look different across the library.
+
+### Rendering a card's stills in its metadata pass
+
+- Good: a card's grid shows renderings from the start.
+- Bad: it made a card of 37 RAWs ready to import in 55–70 s instead of 6 s, and no
+  `CIRAWFilter` option or concurrency made the development cheaper. Developing only its
+  non-RAW stills there still held a 429-row card at 23–58 s against 4–15 s for metadata alone.
+- Failure modes: the import waits on renderings it does not need.
+
+### Rendering an imported copy during the import
+
+- Good: the copy lands rendered.
+- Bad: it holds the import on a development of about a second per RAW, for a product the
+  import does not need. A copy is rendered first after it lands instead, long before a
+  cloud-synced library can upload and evict it.
+- Failure modes: a slow import of a RAW-heavy card.
 
 ## Decision
 
@@ -124,20 +190,25 @@ and is never shown at full size except when zoomed to 100%.
   generator for stills. ADR 0009's reason for rejecting HEIC thumbnails (deep or HDR
   input misencodes) is met by normalizing to 8 bits first.
 
-## Rejected
+## Confirmation
 
-- **No stored preview, render on open:** 1.0–1.2 s per photo from a local original,
-  and a download first for 92% of RAWs.
-- **A stored full-size render:** 6–31 GB for the RAWs alone, and nothing displays it
-  at full size.
-- **JPEG previews:** about twice the size of HEIC.
-- **A separate preview directory and store type:** every file mechanic is the
-  thumbnail's already; only encoding and extension differ.
-- **Rendering a card's stills in its metadata pass:** it made a card of 37 RAWs ready to
-  import in 55–70 s instead of 6 s, and no `CIRAWFilter` option or concurrency made the
-  development cheaper. Developing only its non-RAW stills there still held a 429-row card
-  at 23–58 s against 4–15 s for metadata alone.
-- **Rendering an imported copy during the import:** it holds the import on a development
-  of about a second per RAW, for a product the import does not need. A copy is rendered
-  first after it lands instead, long before a cloud-synced library can upload and evict
-  it.
+ENR-016 is validated by `OtosTests/MediaEnricherTests.swift`, `OtosTests/DecodeBudgetTests.swift`,
+`OtosTests/RenderSharingTests.swift`, `OtosTests/ThumbnailStoreTests.swift`,
+`OtosTests/CatalogStoreThumbnailLifecycleTests.swift`,
+`OtosTests/CatalogStoreSchemaMigrationTests.swift` and
+`OtosTests/CatalogStoreEditRecipeTests.swift`; ENR-036 (RAW support on the Mac) by
+`OtosTests/RAWResourcesTests.swift` and `OtosTests/PacedClaimsStayHeldTests.swift`; the
+loupe's preview path by `OtosTests/PreviewImageLoaderTests.swift` (APP-040).
+
+## Retirement proof
+
+Retired only if originals are reliably local when a photo opens (a library that fits its
+disk), or if the platform renders RAW9 fast enough on open that a stored preview buys
+nothing; either shown by measurement on a library of the reference shape.
+
+## Reversal plan
+
+Drop `media_asset.preview_path` and the preview files in a migration, have the loupe decode
+the original again, and keep or restore Quick Look thumbnails; RAWs then show the camera's
+embedded look in the grid and opening a cloud-only photo waits on its download. ENR-016 and
+the loupe requirements change with it.

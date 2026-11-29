@@ -1,8 +1,9 @@
-# 0030 — The installed app is a debuggable Debug build with its own identity
+# 0030. The installed app is a debuggable Debug build with its own identity
 
-Status: accepted.
+- Status: accepted
+- Date: 2026-10-01
 
-## Context
+## Context and problem
 
 Otos is used day to day from `/Applications`, not only launched by scripts. Every
 problem met there must stay fully diagnosable by the agent: debugger and
@@ -12,6 +13,65 @@ newer than the installed app's. The Store refuses a future schema without erasin
 it (ENR-004), so two builds sharing one Application Support folder would let an
 unmerged branch lock the installed app out of its own catalog. Two processes on one
 catalog would also give one database two `CatalogStore` owners.
+
+## Decision drivers
+
+- Every problem met in the installed app stays diagnosable: lldb and Instruments attach,
+  `#if DEBUG` diagnostics run, logs persist.
+- The installed app's catalog is never locked out by a dev build's newer schema (ENR-004), and
+  one catalog has one `CatalogStore` owner.
+- The window's hot paths run optimized.
+- Installing never interrupts an import or a reorganization.
+
+## Considered options
+
+### A Debug build compiled with `-O`, under its own bundle id (chosen)
+
+- Good: optimized, keeps `get-task-allow` and every `#if DEBUG` path; its data, preferences
+  and TCC grants are apart from dev builds'.
+- Bad: a dev catalog starts empty unless seeded; the tests cannot share the `-O` build (the
+  Swift 6 compiler crashed compiling the test target at `-O`).
+- Failure modes: a build without `get-task-allow` or with the wrong identity is refused by the
+  install's checks.
+
+### Release build
+
+- Good: optimized.
+- Bad: drops `get-task-allow` and `#if DEBUG` diagnostics. A Debug build compiled with `-O` is
+  optimized and keeps both.
+- Failure modes: a problem in the installed app cannot be attached to or traced.
+
+### An unoptimized Debug build
+
+- Good: kept every diagnostic.
+- Bad: its Swift work was six to ten times the optimized build's on the window's hottest path
+  (Decision).
+- Failure modes: the window's own Swift work is most of a click.
+
+### `xcodebuild archive` + dSYM archive
+
+- Good: the standard distribution path, with symbols archived.
+- Bad: cannot keep `get-task-allow` (measured).
+- Failure modes: lldb and `xctrace` cannot attach.
+
+### One shared identity
+
+- Good: one data folder, no seeding.
+- Bad: schema lock-out and two catalog owners (Context and problem).
+- Failure modes: an unmerged branch locks the installed app out of its own catalog.
+
+### Developer ID signing and notarization
+
+- Good: the app would run on other Macs.
+- Bad: needed only for other Macs; a locally built app carries no quarantine flag.
+- Failure modes: none the ADR records beyond the cost.
+
+### Installing by hand after each merge
+
+- Good: no release pipeline.
+- Bad: a cloud session cannot, so every merge from one becomes an owner step. How the app
+  updates instead is ADR 0059's decision.
+- Failure modes: the installed app falls behind `main`.
 
 ## Decision
 
@@ -65,19 +125,6 @@ catalog would also give one database two `CatalogStore` owners.
   `script/lib/installed-build.sh`) stays for an install made on the Mac: the first one, and a
   build of a commit CI has not published.
 
-## Rejected alternatives
-
-- **Release build.** Optimized, but drops `get-task-allow` and `#if DEBUG`
-  diagnostics. A Debug build compiled with `-O` is optimized and keeps both.
-- **An unoptimized Debug build.** Kept every diagnostic, but its Swift work was six to ten
-  times the optimized build's on the window's hottest path (above).
-- **`xcodebuild archive` + dSYM archive.** Cannot keep `get-task-allow` (measured).
-- **One shared identity.** Schema lock-out and two catalog owners, above.
-- **Developer ID signing and notarization.** Needed only for other Macs; a locally
-  built app carries no quarantine flag.
-- **Installing by hand after each merge.** A cloud session cannot, so every merge from one
-  became an owner step. How the app updates instead is ADR 0059's decision.
-
 ## Consequences
 
 - A dev catalog starts empty unless seeded; it was seeded once from the existing
@@ -86,7 +133,29 @@ catalog would also give one database two `CatalogStore` owners.
   including the installed app, because their log predicates match by process name.
 - A pending install leaves the previous build installed until it can run.
 
-## Defers
+### Defers
 
 - Data locations and the smoke seam — ADR 0020. Logging levels and facade — ADR 0015.
   Self-update, its signing and its release pipeline — ADR 0059.
+
+## Confirmation
+
+`script/lib/installed-build.sh` (`otos_check_installed_build`), run by `script/install.sh` and
+`script/release.sh`, refuses a build whose bundle id is not `net.melisma.Otos`, whose
+signature does not verify, or that lacks `get-task-allow`. `script/install.sh` refuses a
+dirty tree and a tree that changed during the build, and stops with `phase=pending` while
+ADR 0020's busy predicate holds. Review rule: a change to the install recipe that drops `-O`,
+the bundle-id suffix or the `OSLogPreferences` profile contradicts this ADR.
+
+## Retirement proof
+
+Retired only if the installed app no longer needs to be debuggable (for example if it ships to
+other Macs, which needs Developer ID signing and a Release build), or if Xcode's archive keeps
+`get-task-allow`; either needs a superseding ADR beside ADR 0059.
+
+## Reversal plan
+
+Switch the recipe in `script/lib/installed-build.sh` to a Release archive and drop the
+`get-task-allow` check, which gives up lldb and Instruments on the installed app. Merging the
+two identities would also need the installed catalog moved into the dev folder and the schema
+lock-out accepted.

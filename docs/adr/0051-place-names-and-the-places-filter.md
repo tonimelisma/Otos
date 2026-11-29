@@ -1,9 +1,9 @@
-# ADR 0051: Place names, named once per map cell, and the Places filter
+# 0051. Place names, named once per map cell, and the Places filter
 
-- Status: Accepted
+- Status: accepted
 - Date: 2026-11-12
 
-## Context
+## Context and problem
 
 The browser's filter offered people and places nowhere (2026-11-12). It gains a Places
 filter of country and town in the same filter popover as the file types
@@ -22,12 +22,94 @@ town with the context that tells it from another of the same name (`cityWithCont
 asks too often (`MKError.loadingThrottled`). `CLGeocoder`, which named the administrative
 area, is deprecated.
 
-## MECE Decision Scope
+### MECE Decision Scope
 
 This ADR owns: how place names are read, stored and kept current, and what the Places filter
 narrows by. It references but does not own: the primary location (ADR 0039); Places and the
 map (ADR 0040); the Info pane's one-item lookup (ADR 0050); the filter popover and the query
 descriptor (APP-013, ADR 0011); the owner-state rules the reader follows (ADR 0032).
+
+## Decision drivers
+
+- A filter needs every located item's country and town at once, before the user asks.
+- Few requests: Maps throttles an app that asks too often, and a library holds far fewer
+  places than located photos.
+- No photo's own coordinate leaves the Mac for the filter.
+- Only an answer is stored (ADR 0032 rule 4); a failure never replaces a stored name.
+- No new third-party dependency without a need for one (ADR 0001).
+
+## Considered options
+
+How places are named:
+
+### Name each 0.02° cell of the map once, through `MKReverseGeocodingRequest` (chosen)
+
+- Good: cells ask a few thousand times at most and send no photo's coordinate; names come
+  in the Mac's language.
+- Bad: a cell is a town's scale, so a photo near a town's edge may be named by the
+  neighbour; a library's first naming may take minutes while Maps throttles.
+- Failure modes: until a cell is named its photos match no place; a cell Maps keeps failing
+  on is asked again every pass, no more often than the backoff allows.
+
+### Naming each photo
+
+- Good: every photo named for its own coordinate, with no edge effect.
+- Bad: one request per located photo, tens of thousands for a library, and every photo's
+  exact coordinate sent to Apple.
+- Failure modes: throttled for hours.
+
+### Smaller cells (0.01°)
+
+- Good: fewer photos named by a neighbouring town.
+- Bad: four times the requests for names that differ only at town edges.
+- Failure modes: longer throttling for little difference.
+
+### `CLGeocoder` for a region level
+
+- Good: it named the administrative area, a level between country and town.
+- Bad: deprecated in macOS 26.
+- Failure modes: none recorded beyond depending on a deprecated API.
+
+### An offline gazetteer bundled with Otos
+
+- Good: no network and no throttling.
+- Bad: a dependency of hundreds of megabytes and its own staleness, for names Maps already
+  gives in the user's language (CLAUDE.md requires an ADR for any third-party dependency;
+  none is justified here).
+- Failure modes: stale names.
+
+What the filter narrows by:
+
+### Country and town names (chosen)
+
+- Good: answers "photos from Finland" in every scope.
+- Bad: a name is per language, so a language change names every cell again.
+- Failure modes: a place held in the old language leaves the filter once those names are
+  forgotten.
+
+### Filtering on the map's area instead of names
+
+- Good: no names to read or store.
+- Bad: that is what Places' map already does; the filter answers "photos from Finland" in
+  every scope, which an area cannot.
+- Failure modes: none recorded beyond not answering the question.
+
+How a held place meets a new language:
+
+### The held place is released when its language's names are forgotten (chosen)
+
+- Good: the catalog stores a cell's names and their language, nothing else, and the
+  popover, the grid and the saved browser place drop the places together.
+- Bad: nothing carries `Finland` to `Suomi`.
+- Failure modes: a held place leaves the filter after a language change
+  (`op=filter.places phase=released`).
+
+### Storing Maps's region code
+
+- Good: it would carry a country across languages.
+- Bad: not a town, which Maps names per language with no identity; a second identity for
+  half the filter.
+- Failure modes: a held filter keeps its country but loses its towns.
 
 ## Decision
 
@@ -101,20 +183,6 @@ descriptor (APP-013, ADR 0011); the owner-state rules the reader follows (ADR 00
 - **Not in the catalog of media.** Place names are derived, rebuildable overlay in
   Application Support (ADR 0008): nothing is written to media files.
 
-## Alternatives Considered
-
-- **Naming each photo:** one request per located photo, tens of thousands for a library,
-  throttled for hours, and every photo's exact coordinate sent to Apple. Cells ask a few
-  thousand times at most and send no photo's coordinate.
-- **Smaller cells (0.01°):** four times the requests for names that differ only at town
-  edges.
-- **`CLGeocoder` for a region level:** deprecated in macOS 26.
-- **An offline gazetteer bundled with Otos:** a dependency of hundreds of megabytes and its
-  own staleness, for names Maps already gives in the user's language (CLAUDE.md requires an
-  ADR for any third-party dependency; none is justified here).
-- **Filtering on the map's area instead of names:** that is what Places' map already does;
-  the filter answers "photos from Finland" in every scope, which an area cannot.
-
 ## Consequences
 
 - **Network:** naming a library sends Apple Maps one request per cell, in the background,
@@ -127,3 +195,28 @@ descriptor (APP-013, ADR 0011); the owner-state rules the reader follows (ADR 00
   the backoff allows; it never blocks the cells after it.
 - **Precision:** a photo within about a kilometre of a town's edge may carry the
   neighbouring town's name.
+
+## Confirmation
+
+- ENR-030 (place names) is validated by `OtosTests/PlaceNamesTests.swift`,
+  `OtosTests/FilterOptionsReadTests.swift` and `OtosTests/CatalogStoreQueryPlanTests.swift`,
+  which holds the index-driven read plans.
+- APP-013 (the filter) is validated by `OtosTests/CatalogFilterOptionsTests.swift`,
+  `OtosTests/PlaceNamesTests.swift` and the ViewModel and People suites it tags.
+- The reader's backoff carries `time: backoff`, checked by `script/time-guard.sh`
+  (ADR 0033).
+- Review rule: Maps is sent a cell's center, never a photo's coordinate.
+
+## Retirement proof
+
+Retired only by a superseding ADR that shows a better source of names (for example a MapKit
+API that names a place with a stable identity across languages, or a region level), or that
+the cell's scale names too many photos by the wrong town, measured on a real library.
+
+## Reversal plan
+
+Drop `PlaceNameReader`, the `place_cell` table and the generated place-cell columns of
+`asset_metadata` with their index in a schema migration, and `MediaFilter.places` with the
+popover's Places section; retire ENR-030 and the places parts of APP-013. A saved browser
+place that holds places then resolves without them. Names are rebuildable overlay, so
+nothing the user made is lost.

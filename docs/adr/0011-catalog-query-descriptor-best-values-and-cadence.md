@@ -1,10 +1,9 @@
-# ADR 0011: Catalog Query Descriptor, Best Values, And Cadence
+# 0011. Catalog Query Descriptor, Best Values, And Cadence
 
-## Status
+- Status: accepted
+- Date: 2026-07-02
 
-Accepted
-
-## Context
+## Context and problem
 
 Before this decision, the media browser showed a custom in-content header with a
 duplicated library title and file count, ordered assets by one persisted path
@@ -22,7 +21,7 @@ are restored across launches with the browser place (ADR 0031), direct user inte
 publish immediately, and background work
 coalesces at roughly one second.
 
-## MECE Decision Scope
+### MECE Decision Scope
 
 This ADR owns:
 
@@ -53,6 +52,68 @@ Adjacent decisions requiring separate specs or ADRs:
 - metadata inspector/details UI
 - media selection, activation, or editing
 - anchor-item scroll preservation if offset preservation proves visually jumpy
+
+## Decision drivers
+
+- One value carries scope, filter and sort through every layer, so the toolbar and menu
+  commands share one intent path.
+- One ranking policy for display and query order: Swift and SQL never resolve a best value
+  differently.
+- Facts are stored, policy is derived, so a ranking change needs no file re-read.
+- Store-owned indexed queries stay the only browser query path; the UI stays passive.
+- Direct user intents publish immediately; background work coalesces at about one second.
+
+## Considered options
+
+### Alternative C: Store facts and derive current best values in SQLite (chosen)
+
+- Good:
+  - one retained ranking policy for display and query order
+  - facts stay reusable when policy changes
+  - Store-owned indexed queries remain the only browser query path
+  - enrichment changing membership or order becomes normal catalog truth
+- Bad:
+  - schema is wider
+  - generated-column/index changes require destructive reset in the pre-user
+    catalog
+  - direction-specific indexes are needed to avoid temp sorting for user-facing
+    sort directions
+- Failure modes:
+  - missing a scan/enrichment fact in the upsert suppression key can hide a visible
+    change or over-notify
+  - generated-column policy changes require a table rebuild
+
+Alternative C is selected. It is the simplest correct architecture because it
+keeps data facts in one persistence owner, keeps policy in one generated-column
+definition, and keeps the UI passive.
+
+### Alternative A: Swift-side best values and filter/sort
+
+- Good:
+  - smallest schema change
+  - easy to prototype in Projection
+- Bad:
+  - duplicates best-date ranking between Swift callers and SQL sorting
+  - requires loading asset values instead of ordered IDs for query work
+  - reintroduces projection-side full-catalog sort/filter work
+- Failure modes:
+  - generated best-date policy disagrees with sort order
+  - metadata enrichment changes are missed or require ad hoc invalidation flags
+  - MainActor pressure returns through larger state assignments
+
+### Alternative B: Store a pre-resolved winner for each best value
+
+- Good:
+  - simple SELECT and ORDER BY columns
+  - easy to read in the model
+- Bad:
+  - stores policy results rather than facts
+  - ranking changes require file re-reads or fragile repairs unless every input
+    fact is also stored
+  - repeats the `capture_date_unix` stale-policy problem for kind and format
+- Failure modes:
+  - future ranking changes cannot be rebuilt from catalog state
+  - Swift and SQL drift when a caller resolves a value differently
 
 ## Decision
 
@@ -166,73 +227,6 @@ save the walk of an index the reference library's All Media reads in 82 ms cold.
 HIF are one `HEIF`, JPG/JPE one `JPEG`, TIF one `TIFF`, so every token is one filter
 row and a file type's predicate is one `best_kind`/`best_format` pair.
 
-## Alternatives Considered
-
-### Alternative A: Swift-side best values and filter/sort
-
-Pros:
-
-- smallest schema change
-- easy to prototype in Projection
-
-Cons:
-
-- duplicates best-date ranking between Swift callers and SQL sorting
-- requires loading asset values instead of ordered IDs for query work
-- reintroduces projection-side full-catalog sort/filter work
-
-Failure modes:
-
-- generated best-date policy disagrees with sort order
-- metadata enrichment changes are missed or require ad hoc invalidation flags
-- MainActor pressure returns through larger state assignments
-
-### Alternative B: Store a pre-resolved winner for each best value
-
-Pros:
-
-- simple SELECT and ORDER BY columns
-- easy to read in the model
-
-Cons:
-
-- stores policy results rather than facts
-- ranking changes require file re-reads or fragile repairs unless every input
-  fact is also stored
-- repeats the `capture_date_unix` stale-policy problem for kind and format
-
-Failure modes:
-
-- future ranking changes cannot be rebuilt from catalog state
-- Swift and SQL drift when a caller resolves a value differently
-
-### Alternative C: Store facts and derive current best values in SQLite
-
-Pros:
-
-- one retained ranking policy for display and query order
-- facts stay reusable when policy changes
-- Store-owned indexed queries remain the only browser query path
-- enrichment changing membership or order becomes normal catalog truth
-
-Cons:
-
-- schema is wider
-- generated-column/index changes require destructive reset in the pre-user
-  catalog
-- direction-specific indexes are needed to avoid temp sorting for user-facing
-  sort directions
-
-Failure modes:
-
-- missing a scan/enrichment fact in the upsert suppression key can hide a visible
-  change or over-notify
-- generated-column policy changes require a table rebuild
-
-Alternative C is selected. It is the simplest correct architecture because it
-keeps data facts in one persistence owner, keeps policy in one generated-column
-definition, and keeps the UI passive.
-
 ## Consequences
 
 - Catalog schema advances are additive migrations. Future or unrecognized schemas
@@ -254,7 +248,38 @@ definition, and keeps the UI passive.
 - A choice or a format written on a row moves its entry in all twelve order indexes (about
   50 KB more write-ahead log for a Like on the reference-shaped catalog).
 
-## Retirement Proof
+### Living Documentation Impact
+
+Update:
+
+- `docs/requirements.md`
+- `docs/index.md`
+- ADRs 0002, 0005, 0009, and 0010
+- source file guides and focused comments in `CatalogModels`,
+  `CatalogStorePersistence`, `CatalogStore`, `CatalogProjection`,
+  `CatalogWindowViewModel`, `EnrichmentCoordinator`, `MediaEnricher`,
+  `MediaGridView`, and `MediaGridBridgeView`
+
+Planning documents may remain non-authoritative as long as they do not claim
+current behavior before code lands.
+
+## Confirmation
+
+- ARC-022 (Store-owned order and filter membership from one `CatalogQueryDescriptor`):
+  `CatalogQueryGatewayTests`, `CatalogProjectionOrderingTests`, `CatalogBatchScopeTests`,
+  `RootRegistryTests`, `FilterOptionsKeyedReadTests`, `ProjectionEnrichmentCoalescingTests`.
+- Query plans: `CatalogStoreQueryPlanTests` covers the production SQL of every sort, scope kind
+  and filter (`CatalogStoreQueryPlanTests.everyOrderOfAWideScopeWalksItsIndexAndReadsNoTableRow`).
+- APP-014 (the descriptor owns sort and filter state, saved with the browser place):
+  `CatalogWindowViewModelQueryIntentTests`.
+- APP-025 (the Curation filter group): `CatalogFilterOptionsTests`, `MediaChoiceTests`.
+- APP-042 (a filter or sort change keeps the user's place): `MediaGridScrollAnchorTests`,
+  `BrowserModePolicyTests`.
+- ENR-003 (`best_capture_local`): `CaptureLocalTimeTests`, `CatalogStoreQueryPlanTests`.
+- The background cadence waits carry a `time: cadence <measurement path>` tag, checked by
+  `script/time-guard.sh`.
+
+## Retirement proof
 
 The implementing increment removes or proves unreachable:
 
@@ -271,22 +296,11 @@ The implementing increment removes or proves unreachable:
   debounce defaults
 - requirement/docs wording that treats metadata sort/filter as unimplemented
 
-## Living Documentation Impact
+Retiring the decision would need a measured query the descriptor and generated best values
+cannot serve after the steps in the Reversal plan, recorded in a superseding ADR that keeps one
+source of query truth.
 
-Update:
-
-- `docs/requirements.md`
-- `docs/index.md`
-- ADRs 0002, 0005, 0009, and 0010
-- source file guides and focused comments in `CatalogModels`,
-  `CatalogStorePersistence`, `CatalogStore`, `CatalogProjection`,
-  `CatalogWindowViewModel`, `EnrichmentCoordinator`, `MediaEnricher`,
-  `MediaGridView`, and `MediaGridBridgeView`
-
-Planning documents may remain non-authoritative as long as they do not claim
-current behavior before code lands.
-
-## Reversal Plan
+## Reversal plan
 
 If always-requery plus generated best values proves too slow, keep the descriptor
 contract and measure a filter's walk against an index led by what it filters first. If that still

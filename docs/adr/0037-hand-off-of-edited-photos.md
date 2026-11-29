@@ -1,9 +1,9 @@
-# ADR 0037: A hand-off is the photo as Otos shows it
+# 0037. A hand-off is the photo as Otos shows it
 
-- Status: Accepted
-- Last updated: 2026-11-26
+- Status: accepted
+- Date: 2026-11-26
 
-## Context
+## Context and problem
 
 ADR 0012 (Copy) and ADR 0028 (drag) hand another app one original file URL per photo.
 Opening another app and Share hand over the same URLs. That was right while Otos showed
@@ -23,6 +23,60 @@ Measured (`2026-10-25-browser-multi-file-paste-and-drop.md`):
 - Chrome never fulfils a drag's file promise.
 - Chrome cannot display HEIC.
 - A RAW renders at full size in about 2.2 s.
+
+## Decision drivers
+
+- Another app receives the photo Otos shows: the edit applied, a RAW developed.
+- One full-size file per photo, like Finder, for a mixed selection pasted into Chrome and
+  Safari.
+- One owner prepares every hand-off; a photo handed off and exported as full-size JPEG is the
+  same file.
+- A hand-off is all or nothing, and a failure names its cause.
+- Nothing full-size is kept beyond the launch.
+
+## Considered options
+
+### Hand over the photo as shown, prepared by one owner into a per-launch folder (chosen)
+
+- Good: browsers and other apps receive a file they can display, edited as Otos shows it; a
+  second hand-off of a photo in one launch is instant.
+- Bad: Copy of an edited photo or a RAW waits about 2.2 s per RAW, shown as progress; a
+  receiver that keeps only a reference must copy the file before the next launch.
+- Failure modes: a photo dragged into Chrome arrives only if its file is ready; the first
+  photo that cannot be prepared ends the hand-off with an alert naming its cause.
+
+### Hand over originals always (ADR 0012's rule)
+
+- Good: instant, and no prepared files.
+- Bad: hands over a photo Otos does not show, and an ARW nothing can display.
+- Failure modes: a pasted RAW that a browser cannot show.
+
+### Pixel data on the pasteboard (TIFF/PNG)
+
+- Good: any app that takes an image can paste it.
+- Bad: ADR 0012's reasons still hold. It is huge, it has no video form, and it pastes one
+  image, not one file per photo.
+- Failure modes: a multi-photo paste arrives as one image.
+
+### Keep prepared files for the photo's life
+
+- Good: every later hand-off is instant.
+- Bad: about 4.8 MB per RAW, a library-sized cache nothing displays
+  (`2026-10-25-library-storage-and-previews.md`).
+- Failure modes: Application Support grows with the library.
+
+### File promises for Copy
+
+- Good: Copy returns at once.
+- Bad: pasted files must exist when pasted, and browsers do not read promises.
+- Failure modes: a paste into a browser that receives nothing.
+
+### Disable Reveal in Finder for an unstaged original
+
+- Good: no fetch before a reveal.
+- Bad: whether it is staged is not a reason the person can act on, and every other act on the
+  same targets fetches it.
+- Failure modes: a menu item disabled for a reason the person cannot see.
 
 ## Decision
 
@@ -118,7 +172,7 @@ Measured (`2026-10-25-browser-multi-file-paste-and-drop.md`):
 
 ## Consequences
 
-- Copy is no longer instant for an edited photo or a RAW: about 2.2 s per RAW, shown as
+- Copy is not instant for an edited photo or a RAW: about 2.2 s per RAW, shown as
   progress. Copying the same photos again in the same launch is instant.
 - A copied, shared or opened file of an edited photo or a RAW lives in Application Support
   until the next launch. A receiver that keeps only a reference must copy the file before
@@ -126,13 +180,25 @@ Measured (`2026-10-25-browser-multi-file-paste-and-drop.md`):
 - Copy of an unedited JPEG, HEIC or video that is on this Mac reads no bytes and is
   instant; one that is cloud-only is downloaded first, behind the status bar (ADR 0012).
 
-## Rejected
+## Confirmation
 
-- **Hand over originals always** (ADR 0012's rule): hands over a photo Otos does not
-  show, and an ARW nothing can display.
-- **Pixel data on the pasteboard** (TIFF/PNG): ADR 0012's reasons still hold. It is huge,
-  it has no video form, and it pastes one image, not one file per photo.
-- **Keep prepared files for the photo's life:** about 4.8 MB per RAW, a library-sized
-  cache nothing displays (`2026-10-25-library-storage-and-previews.md`).
-- **File promises for Copy:** pasted files must exist when pasted, and browsers do not
-  read promises.
+APP-051 is validated by `OtosTests/HandOffTests.swift` and
+`OtosTests/OpenWithMenuModelTests.swift`; the drag writers by
+`OtosTests/MediaGridDragTests.swift` and `OtosTests/HandOffTests.swift` (APP-038); Copy by
+`OtosTests/HandOffTests.swift` (APP-012); Open With by
+`OtosTests/CatalogWindowViewModelOpenWithTests.swift` (APP-035); Share by
+`OtosTests/CatalogWindowViewModelShareTests.swift` (APP-036). Review rule: a hand-off path
+that does not go through `HandOffPreparer` contradicts this ADR.
+
+## Retirement proof
+
+Retired only if receivers display what Otos shows from the original itself (browsers reading
+RAW and Otos's recipe), or if the product decides a hand-off is the original; either needs
+APP-051 changed in a superseding ADR.
+
+## Reversal plan
+
+Remove `HandOffPreparer`, the `HandOff` folder and the preparation lane and status bar, and
+hand over original file URLs again (ADR 0012, ADR 0028); edited photos and RAWs are then
+handed over as their originals. APP-051 is retired and APP-012, APP-035, APP-036 and APP-038
+change.

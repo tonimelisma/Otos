@@ -1,9 +1,9 @@
-# ADR 0058: Background work is shown in one Activity surface, read from the owners' own status
+# 0058. Background work is shown in one Activity surface, read from the owners' own status
 
-- Status: Accepted
+- Status: accepted
 - Date: 2026-11-21
 
-## Context
+## Context and problem
 
 Most of Otos's work runs unasked: enrichment reads every photo (thumbnails, previews,
 details, digests), the materializer downloads cloud originals, faces are found and put
@@ -21,12 +21,170 @@ Every background owner already keeps its bookkeeping in one `OwnerActivity` and 
 and the machine hold its next unit waits on (ADR 0057). Nothing published it; the logs and a
 tour's session end read it.
 
-## MECE Decision Scope
+### MECE Decision Scope
 
 This ADR owns how the window learns what background work runs, which work is named and how,
 and where it is shown. It defers each owner's work and its holds to its own ADR (0009, 0027,
 0046, 0047, 0048, 0051, 0053, 0057), quiescence to ADR 0032, and the surface's look to
 `docs/design/activity.md` (DES-124, DES-125).
+
+## Decision drivers
+
+- The user sees what is going on, unintrusively: is it done, working, or stuck.
+- One owner per fact: the board holds no copy of an owner's state; it reads each owner's own
+  `OwnerStatus`.
+- Every number is a count Otos holds: no percentage, remaining time or rate.
+- Time never stands in for a fact (ADR 0033): no poll, no minimum time on screen.
+- A problem is said only when the user would notice it, named for what Otos does.
+
+## Considered options
+
+How the window learns what runs:
+
+### `ActivityBoard` reads every owner's status on each ring of its doorbell (chosen)
+
+- Good: reading the status on every ring is as current as the last ring; a round that
+  changes nothing publishes nothing.
+- Bad: the board's loop reads up to a dozen owners per round, each owner's troubles
+  included.
+- Failure modes: an owner that adds a backoff without its cause in `troubles()` reads up to
+  date while it waits.
+
+### Owners push a state to the board
+
+- Good: no reads per round.
+- Bad: the materializer begins and ends a pass in one synchronous step, and enrichment's
+  held work is known only to it. Reading the status on every ring is as current as the last
+  ring.
+- Failure modes: a pushed partial state goes stale whenever a step changes the owner's state
+  without a push.
+
+### The view model polls `ownerStatuses()`
+
+- Good: no doorbell to wire.
+- Bad: a poll stands in for facts the owners can report (ADR 0033).
+- Failure modes: the status is as old as the last poll.
+
+Where it is shown:
+
+### A sidebar line with its popover, plus each scope's own line (chosen)
+
+- Good: one place to look, out of the toolbar (DES-040), and a scope says in its own bar
+  when its result is still being built.
+- Bad: the line is only as visible as the sidebar's foot.
+- Failure modes: none recorded.
+
+### A toolbar indicator
+
+- Good: always in view.
+- Bad: DES-040 keeps operation status out of the toolbar.
+- Failure modes: something is enriching nearly always, so it would be a permanently busy
+  control in the chrome.
+
+What a row says:
+
+### Status, not history: needs you, working, paused, waiting or up to date (chosen)
+
+- Good: answers "is it done, working, or stuck"; a waiting row keeps waiting, with what
+  stopped it still said, until its count says an item finished.
+- Bad: no time is shown.
+- Failure modes: a short pass with nothing else running shows on the line for as long as it
+  runs.
+
+### Start and finish times per kind
+
+- Good: a record of when each kind last ran.
+- Bad: shipped first and rejected: a list of when things finished does not say whether
+  anything is still owed, and the user asks "is it done, working, or stuck", not "when".
+- Failure modes: a status window read as a record of when something was done.
+
+### A bare `Waiting to try again`
+
+- Good: short.
+- Bad: shipped first and rejected as unreadable: it names neither the problem nor what
+  happens next, which the HIG asks of a stalled process (Progress indicators).
+- Failure modes: it was inferred from a backoff wake that cannot say why it was armed.
+
+### Every cause said, each item's failure with its count
+
+- Good: every failure visible.
+- Bad: shipped first and rejected by the owner (2026-11-27): `The server didn’t answer for
+  114 items` and `The server sends 934 items only when you open them` named neither a source
+  nor anything the user could do, about items they could not see missing.
+- Failure modes: the second blamed the server for Otos's own rule.
+
+### A kind works while any owner of it is busy
+
+- Good: simple.
+- Bad: shipped first; a retry of a parked item is busy and moves nothing (decision 2).
+- Failure modes: the row flipped between a bar with a spinner and a pause at every retry.
+
+### Holding a waiting row on screen for a while after a retry
+
+- Good: a steadier row.
+- Bad: time standing in for a fact (ADR 0033); the row waits until its count says an item
+  finished.
+- Failure modes: a row that says waiting after the work moved, or working after it stopped.
+
+### Holding a short job on screen for a minimum time
+
+- Good: a short job is seen.
+- Bad: time standing in for a fact (ADR 0033); the line names the work that has run longest
+  instead, so a short job beside a long one changes only the count.
+- Failure modes: a line that shows work that is not running.
+
+Which rows are listed:
+
+### One row per kind, only those that run, wait or need the user (chosen)
+
+- Good: people expect a task to succeed and need to hear only when it does not; a problem
+  names its source.
+- Bad: kinds that are up to date are one line, `Everything else is up to date`.
+- Failure modes: none recorded.
+
+### Every kind listed, `Up to date` included
+
+- Good: every kind always in view.
+- Bad: shipped first; replaced by decision 6.
+- Failure modes: nine `Up to date` rows hid the two that mattered.
+
+### A row per source
+
+- Good: each library and account seen on its own.
+- Bad: the popover answers "what is Otos doing"; one row per kind of work, with a problem
+  naming its source, says it without repeating every kind under every library and account.
+- Failure modes: every kind repeated under every source.
+
+How far a row has come:
+
+### The stretch's own tally: finished since it began, and an exact count of what is left (chosen)
+
+- Good: needs only the walk's count; says how much of what is under way is done.
+- Bad: each count is one COUNT over a partial index, read when its owner's work moved.
+- Failure modes: a failed count publishes nothing new (ADR 0032 rule 4).
+
+### Only the counts Otos already held (People's tally, the items a trouble stops)
+
+- Good: no new counts.
+- Bad: shipped first and rejected; the counts that say how far work has come are cheap:
+  each count is one COUNT over a partial index that already exists, read only when its
+  owner's work moved.
+- Failure modes: a spinner beside `Reading photos` said neither what the work was nor how
+  far it had come.
+
+### A total of the whole library per kind
+
+- Good: a library-wide figure.
+- Bad: its eligible set is a second predicate per kind that would have to agree with the
+  walk's exactly; the stretch's own tally needs only the walk's count, and says what the user
+  asks: how much of what is under way is done.
+- Failure modes: two predicates that disagree.
+
+### Rows written as `done`
+
+- Good: counted at the write.
+- Bad: units differ across owners (a pass writes several rows for one item).
+- Failure modes: a written count is not an item count.
 
 ## Decision
 
@@ -152,47 +310,6 @@ and where it is shown. It defers each owner's work and its holds to its own ADR 
    duplicates bar says `Still looking for duplicates` while the groups are built and nothing
    would move.
 
-## Rejected Alternatives
-
-- **Owners push a state to the board.** A pushed partial state goes stale whenever a step
-  changes the owner's state without a push: the materializer begins and ends a pass in one
-  synchronous step, and enrichment's held work is known only to it. Reading the status on
-  every ring is as current as the last ring.
-- **The view model polls `ownerStatuses()`.** A poll stands in for facts the owners can
-  report (ADR 0033).
-- **A bare `Waiting to try again`.** Shipped first and rejected as unreadable: it names neither the problem nor what happens next, which the
-  HIG asks of a stalled process (Progress indicators), and it was inferred from a backoff
-  wake that cannot say why it was armed.
-- **Every kind listed, `Up to date` included.** Shipped first; replaced by decision 6.
-- **Every cause said, each item's failure with its count.** Shipped first and rejected by the
-  owner (2026-11-27): `The server didn’t answer for 114 items` and `The server sends 934 items
-  only when you open them` named neither a source nor anything the user could do, about items
-  they could not see missing, and the second blamed the server for Otos's own rule.
-- **A kind works while any owner of it is busy.** Shipped first; a retry of a parked item
-  made the row flip between a bar with a spinner and a pause at every retry (decision 2).
-- **Holding a waiting row on screen for a while after a retry.** Time standing in for a fact
-  (ADR 0033); the row waits until its count says an item finished.
-- **A row per source.** The popover answers "what is Otos doing"; one row per kind of work,
-  with a problem naming its source, says it without repeating every kind under every
-  library and account.
-- **Only the counts Otos already held** (People's tally, the items a trouble stops). Shipped
-  first and rejected: a spinner beside `Reading photos` said neither what the
-  work was nor how far it had come. Each count is one COUNT over a partial index that already
-  exists, read only when its owner's work moved.
-- **A total of the whole library per kind.** Its eligible set is a second predicate per kind
-  that would have to agree with the walk's exactly; the stretch's own tally needs only the
-  walk's count, and says what the user asks: how much of what is under way is done.
-- **Rows written as `done`.** Units differ across owners (a pass writes several rows for one
-  item), so a written count is not an item count.
-- **A toolbar indicator.** DES-040 keeps operation status out of the toolbar, and something
-  is enriching nearly always, so it would be a permanently busy control in the chrome.
-- **Start and finish times per kind.** Shipped first and rejected: a list of
-  when things finished does not say whether anything is still owed, and the user asks
-  "is it done, working, or stuck", not "when".
-- **Holding a short job on screen for a minimum time.** Time standing in for a fact (ADR 0033);
-  the line names the work that has run longest instead, so a short job beside a long one
-  changes only the count.
-
 ## Consequences
 
 - A short pass with nothing else running shows on the line for as long as it runs. That is
@@ -207,3 +324,26 @@ and where it is shown. It defers each owner's work and its holds to its own ADR 
   time, and a round that changes nothing publishes nothing.
 - A new background owner is shown only when `BackgroundOwnerSet.activityOwners()` names its
   kind.
+
+## Confirmation
+
+- APP-096 (the Activity surface) is validated by `OtosTests/ActivityBoardTests.swift`,
+  `OtosTests/ActivityProgressCountTests.swift`, `OtosTests/EnrichmentScheduleTests.swift`,
+  `OtosTests/ImmichCatalogSyncTests.swift` and `OtosTests/PhotoDescriptionTests.swift`.
+- DES-124 and DES-125 in `docs/design/design-system.md`, with `docs/design/activity.md`, hold
+  the look.
+- Review rule: a new background owner's kind is named in
+  `BackgroundOwnerSet.activityOwners()`, a new backoff adds its cause to `troubles()`, and a
+  cause the user is told has its sentence in `ActivityPresentation.troubleText`.
+
+## Retirement proof
+
+Retired only by a superseding ADR that shows the user no longer needs to see background
+work (for example none of it lasts long enough to notice), or a platform surface for an app's
+background work that replaces the sidebar line.
+
+## Reversal plan
+
+Drop `ActivityBoard`, `ActivitySnapshot`, the sidebar's Activity line and popover and the
+scopes' still-building lines; owners keep their `OwnerStatus`, which the logs and a tour's
+session end read. Retire APP-096, DES-124 and DES-125. Nothing is stored.

@@ -1,29 +1,10 @@
-# ADR 0047: Face recognition with Vision detection and AdaFace IR-101
+# 0047. Face recognition with Vision detection and AdaFace IR-101
 
-## Status
+- Status: accepted; assignment, the person-admission rule, lapsed seeds and the image read
+  revised 2026-11-12; unrecognisable faces and videos revised 2026-11-13
+- Date: 2026-11-10
 
-Accepted, 2026-11-10; assignment rewritten 2026-11-12, when People was redesigned
-around auto-tagged faces; the person-admission rule and lapsed seeds added 2026-11-12, after
-objects Vision took for faces became a person of their own; the image read rewritten
-2026-11-12, when faces moved from the original at full resolution to the stored preview;
-unrecognisable faces kept out of assignment 2026-11-13, after faces of different people the
-model cannot tell apart became a person of their own; a library's videos read for faces
-2026-11-13, when faces in videos were added. The
-model, precision and face-admission rules are decided on measured evidence
-(`docs/research/2026-11-07-face-recognition-models.md`,
-`docs/research/2026-11-12-face-person-admission.md`); the image read on
-`docs/research/2026-11-12-faces-from-the-preview.md`; assignment on
-`docs/research/2026-11-12-face-auto-assignment.md` and
-`docs/research/2026-11-13-unrecognisable-faces.md`; videos on
-`docs/research/2026-11-13-faces-in-video-frames.md`.
-
-Built: detection, the analyser and the model (#593), stored faces (#601), faces read from
-stored previews (`PreviewFaceReader`, for Immich accounts in #605 and for every still since),
-and People (`docs/design/people.md`): `PeopleAssignment` gives every face its person and
-publishes the gallery, and every act of the user's is one `PeopleAct` that
-`CatalogStore.perform` applies in one transaction, returning the record that undoes it.
-
-## Context
+## Context and problem
 
 The user wants the people in their photos found and named. The hard case is children
 across years: a child's face changes a great deal from one year to the next, and
@@ -62,6 +43,255 @@ grouping had put with the right child.
 - **Years:** every model accepts fewer than a third of a child's face pairs three or more years
   apart.
 - **Siblings:** about 3–4% of same-age sibling pairs clear every model's single-pair threshold.
+
+The model, precision and face-admission rules are decided on measured evidence
+(`docs/research/2026-11-07-face-recognition-models.md`,
+`docs/research/2026-11-12-face-person-admission.md`); the image read on
+`docs/research/2026-11-12-faces-from-the-preview.md`; assignment on
+`docs/research/2026-11-12-face-auto-assignment.md` and
+`docs/research/2026-11-13-unrecognisable-faces.md`; videos on
+`docs/research/2026-11-13-faces-in-video-frames.md`. Assignment is designed around
+auto-tagged faces: a review that confirmed every suggestion made the user confirm 521
+suggestions by hand. The person-admission rule and lapsed seeds answer objects Vision took for
+faces becoming a person of their own; unrecognisable faces are kept out of assignment because
+faces of different people the model cannot tell apart became a person of their own; the image
+read uses the stored preview because the original at full resolution downloaded and decoded
+every cloud original.
+
+## Decision drivers
+
+- Children across years: no child's face matched to the wrong child, siblings above all.
+- No downloads and no full-resolution decodes for faces: most originals are not on this Mac.
+- The user's word is never lost: names, rejections and "not a face" survive a re-read.
+- Measured on a labelled set, never assumed; a model up to about 250 MB, non-commercial
+  licences acceptable.
+- Names are overlay (ADR 0008); the CPU only (ADR 0045).
+
+## Considered options
+
+The options answer six questions; the chosen answer leads each group.
+
+Which embedding model:
+
+### AdaFace IR-101 (WebFace12M), int8, on the CPU (chosen)
+
+- Good: no child's face matched to the wrong child and all 42 hard child faces found; 66 MB;
+  33 ms a face on the CPU.
+- Bad: a non-commercial research licence whose terms page could not be read; the app grows by
+  66 MB.
+- Failure modes: like every model, it accepts fewer than a third of a child's face pairs three
+  or more years apart; wrong guesses are shown until the user corrects them.
+
+### ArcFace R100
+
+- Good: it keeps a few more pairs three to five years apart above its threshold.
+- Bad: it accepted one wrong child and trails IR-101 on every same-age sibling measure. Its
+  fp16 conversion also drifts ten times more than AdaFace's on the Neural Engine.
+- Failure modes: a child named as a sibling.
+
+### ArcFace R50 and AdaFace IR-50
+
+- Good: smaller, 44 MB each.
+- Bad: each confused siblings, and IR-50 held back a quarter of the hard faces.
+- Failure modes: a child named as a sibling, or not found.
+
+### fp32 weights
+
+- Good: the reference precision.
+- Bad: 261 MB, over the repository's file limit, and no better on any decision.
+- Failure modes: a weight file the repository refuses.
+
+### fp16 on the Neural Engine
+
+- Good: the most faithful variant (no decision changed).
+- Bad: 131 MB is over the file limit. The Neural Engine also departs from ADR 0045's CPU-only
+  rule, and 33 ms a face on the CPU is already small.
+- Failure modes: a weight file the repository refuses.
+
+Which image a still's faces are read from:
+
+### The stored preview, never the original (chosen)
+
+- Good: no downloads for faces, about 66 ms a still; no labelled face goes to the wrong person.
+- Bad: the preview at the original's 0.3 floor loses more faces, so the floor is 0.28; a still
+  without a preview waits for one.
+- Failure modes: 27 of 1,819 placed faces are not found on the preview; they keep their names.
+
+### The original at full resolution
+
+- Good: the 112 px crop the model sees comes from more pixels.
+- Bad: no decision measured better for it, and it downloaded every cloud original and decoded
+  it for about 1.5 s, again at every analysis revision.
+- Failure modes: a library whose originals are in the cloud is downloaded for faces.
+
+### The original downscaled to the preview's size
+
+- Good: the same pixels as the preview for an unedited photo.
+- Bad: read only when the original is local, so a library whose originals are in the cloud
+  would download them for faces, or read the faces of only some.
+- Failure modes: faces read for only part of a library.
+
+### The preview at the original's 0.3 floor
+
+- Good: the bake-off's own floor.
+- Bad: it loses 212 of 5,471 faces against 123 at 0.28, 52 of them faces the user placed
+  against 27, because Vision scores the preview lower.
+- Failure modes: faces the user placed go missing.
+
+Which detections become faces:
+
+### Quality, alignment and a person label from Vision's classifier on a wide square (chosen)
+
+- Good: every face the user named reads 0.28 or more, while objects that passed every other
+  rule read 0.01 to 0.13.
+- Bad: one classification per detected face.
+- Failure modes: a face behind a mask or a net, or printed on a document, can stay unread (3
+  of 5,477 measured).
+
+### AdaFace's feature norm as the admission rule
+
+- Good: AdaFace trains the length of its feature vector to track how recognisable a face is,
+  and the shipped package can expose it without changing a weight.
+- Bad: on the reference catalog it does not separate objects from faces: a cartoon reads 21.9
+  and a mascot 17.8, while a clear frontal face reads 9.99.
+- Failure modes: objects admitted as faces.
+
+### A higher capture-quality floor
+
+- Good: no second model.
+- Bad: 15% of the catalog's faces are under 0.4 and a named adult's median is 0.43, so a floor
+  high enough for the objects would drop real faces.
+- Failure modes: real faces dropped.
+
+### Classifying the aligned crop
+
+- Good: the crop is already made.
+- Bad: the 112 px crop shows the classifier only skin and features. On it a face the user
+  named reads as low as 0.074, and on the wider square 0.279.
+- Failure modes: named faces turned away.
+
+### Turning unrecognisable faces away at admission
+
+- Good: fewer faces for assignment to consider.
+- Bad: they are real faces the user may name. The embedding alone says the model cannot tell
+  who they are, so assignment leaves them alone and nothing is analysed again.
+- Failure modes: a face the user wants to name is gone.
+
+### A direction built from 12 px crops
+
+- Good: some identity survives at 12 px.
+- Bad: it reaches 0.19 on a face the user named and leaves half the wrong group under the
+  limit.
+- Failure modes: a wrong group stays a person.
+
+How faces become people:
+
+### Guesses rebuilt from the user's anchors, with exact comparison over each dated face (chosen)
+
+- Good: a correction moves the guesses chained through it; each year's face is kept.
+- Bad: a face can carry the wrong person until the user corrects it.
+- Failure modes: wrong guesses are shown; the likeness sort puts them first.
+
+### A review to confirm every suggestion
+
+- Good: no guess is shown unconfirmed.
+- Bad: it made the user confirm 521 suggestions by hand to reach the children, and kept
+  unnamed groups as a second kind of entry beside people. Rejected: guesses are made, and
+  corrected where wrong.
+- Failure modes: the user stops before the children are reached.
+
+### Chaining through every guess
+
+- Good: more faces reached from each anchor.
+- Bad: close calls carried as evidence put 7 to 10 siblings wrong (margins 0 to 0.12)
+  against 1 at 0.16.
+- Failure modes: siblings merged.
+
+### Keeping guesses once made (Immich's way)
+
+- Good: guesses stay stable.
+- Bad: a correction would then fix only the faces it names; rebuilding from the anchors makes
+  it move the guesses chained through it.
+- Failure modes: a wrong chain outlives its correction.
+
+### Seeds that anchor until the user moves them, for every person
+
+- Good: a person's seeds never change under the user.
+- Bad: a person Otos found from objects and a few unrecognisable faces outlived the objects'
+  removal through the seeds left, all from one day.
+- Failure modes: a person made of objects persists.
+
+### An average face per person
+
+- Good: one vector per person.
+- Bad: a child's average across years matches neither the baby nor the school-age child. A
+  person's faces, each with its date, keep each year's face.
+- Failure modes: a child missed at every age.
+
+### A vector database or an approximate index
+
+- Good: scales past a family's faces.
+- Bad: exact comparison over a family's faces is cheap, and an index adds an owner and a
+  staleness problem for no measured need.
+- Failure modes: an index stale against the catalog.
+
+Where names live:
+
+### The catalog's overlay (chosen)
+
+- Good: the user's files are never written (ADR 0008).
+- Bad: names are Otos's alone.
+- Failure modes: none beyond that.
+
+### Writing names into the user's files or sidecars
+
+- Good: other apps would see the names.
+- Bad: forbidden by ADR 0008. Names are overlay.
+- Failure modes: writes into the user's media.
+
+### Reading face regions from files' XMP (MWG)
+
+- Good: none the ADR records beyond reusing another app's regions.
+- Bad: never.
+- Failure modes: none recorded.
+
+How a video's faces are read:
+
+### Six sampled frames, read in ranges, one face per person per video (chosen)
+
+- Good: the frames need only the ranges around six points of each file.
+- Bad: a new analysis revision that changes a video's faces downloads every library video
+  again.
+- Failure modes: a re-read that does not find a face the user spoke about keeps its word and
+  loses its frame.
+
+### The first frame, or QuickLook's thumbnail, of a video
+
+- Good: one image a video, already made.
+- Bad: QuickLook made a thumbnail for 15 of 24 measured videos and its frame held a face in 3;
+  any one fixed frame found faces in at most 9 of the 12 videos that hold one.
+- Failure modes: faces in videos missed.
+
+### Downloading an account's videos to read them
+
+- Good: the whole file to read.
+- Bad: 3.0 TB through a staging folder kept until quit would fill the disk long before the
+  account was read, and the frames need only the ranges around six points of each file.
+- Failure modes: a full disk.
+
+### A video's six frames as six faces
+
+- Good: no merging of a video's frames.
+- Bad: each person would be up to six faces of one video, six times the work and counts for
+  one appearance.
+- Failure modes: inflated counts.
+
+### Every sampled frame stored for a video's faces
+
+- Good: every frame available to show.
+- Bad: about 2.4 MB a video against the frames kept, and only the kept faces' frames are
+  shown.
+- Failure modes: storage spent on frames never shown.
 
 ## Decision
 
@@ -589,65 +819,6 @@ with the faces, the column costs 24 M and the 257 photos with copies 47 M (2026-
 - **Attribution:** the MIT text and the AdaFace citation (Kim, Jain and Liu, CVPR 2022) ship in
   `OtosKit/Resources/Licenses`. The conversion is stated there.
 
-## Rejected alternatives
-
-- **ArcFace R100:** it keeps a few more pairs three to five years apart above its threshold. But
-  it accepted one wrong child and trails IR-101 on every same-age sibling measure. Its fp16
-  conversion also drifts ten times more than AdaFace's on the Neural Engine.
-- **ArcFace R50 and AdaFace IR-50:** each confused siblings, and IR-50 held back a quarter of the
-  hard faces.
-- **fp32 weights:** 261 MB, over the repository's file limit, and no better on any decision.
-- **fp16 on the Neural Engine:** the most faithful variant (no decision changed), but 131 MB is
-  over the file limit. The Neural Engine also departs from ADR 0045's CPU-only rule, and 33 ms a
-  face on the CPU is already small.
-- **The original at full resolution (2026-11-10 to 11-12):** the 112 px crop the model sees
-  comes from more pixels, but no decision measured better for it, and it downloaded every
-  cloud original and decoded it for about 1.5 s, again at every analysis revision.
-- **The original downscaled to the preview's size:** the same pixels as the preview for an
-  unedited photo, but read only when the original is local, so a library whose originals are
-  in the cloud would download them for faces, or read the faces of only some.
-- **The preview at the original's 0.3 floor:** it loses 212 of 5,471 faces against 123 at 0.28,
-  52 of them faces the user placed against 27, because Vision scores the preview lower.
-- **An average face per person:** a child's average across years matches neither the baby nor the
-  school-age child. A person's faces, each with its date, keep each year's face.
-- **A vector database or an approximate index:** exact comparison over a family's faces is cheap,
-  and an index adds an owner and a staleness problem for no measured need.
-- **A review to confirm every suggestion (2026-11-10 to 11-12):** it made the user confirm
-  521 suggestions by hand to reach the children, and kept unnamed groups as a second kind of
-  entry beside people. Rejected: guesses are made, and corrected where wrong.
-- **Chaining through every guess:** close calls carried as evidence put 7 to 10 siblings
-  wrong (margins 0 to 0.12) against 1 at 0.16.
-- **Keeping guesses once made (Immich's way):** a correction would then fix only the faces it
-  names; rebuilding from the anchors makes it move the guesses chained through it.
-- **Writing names into the user's files or sidecars:** forbidden by ADR 0008. Names are overlay.
-- **Reading face regions from files' XMP (MWG):** never.
-- **AdaFace's feature norm as the admission rule:** AdaFace trains the length of its feature
-  vector to track how recognisable a face is, and the shipped package can expose it without
-  changing a weight. On the reference catalog it does not separate objects from faces: a cartoon
-  reads 21.9 and a mascot 17.8, while a clear frontal face reads 9.99.
-- **The first frame, or QuickLook's thumbnail, of a video:** QuickLook made a thumbnail for 15
-  of 24 measured videos and its frame held a face in 3; any one fixed frame found faces in at
-  most 9 of the 12 videos that hold one.
-- **Downloading an account's videos to read them:** 3.0 TB through a staging folder kept
-  until quit would fill the disk long before the account was read, and the frames need only
-  the ranges around six points of each file.
-- **A video's six frames as six faces:** each person would be up to six faces of one video,
-  six times the work and counts for one appearance.
-- **Every sampled frame stored for a video's faces:** about 2.4 MB a video against the frames
-  kept, and only the kept faces' frames are shown.
-- **A higher capture-quality floor:** 15% of the catalog's faces are under 0.4 and a named
-  adult's median is 0.43, so a floor high enough for the objects would drop real faces.
-- **Classifying the aligned crop:** the 112 px crop shows the classifier only skin and features.
-  On it a face the user named reads as low as 0.074, and on the wider square 0.279.
-- **Turning unrecognisable faces away at admission:** they are real faces the user may name.
-  The embedding alone says the model cannot tell who they are, so assignment leaves them alone
-  and nothing is analysed again.
-- **A direction built from 12 px crops:** some identity survives at 12 px. It reaches 0.19 on a
-  face the user named and leaves half the wrong group under the limit.
-- **Seeds that anchor until the user moves them, for every person:** a person Otos found from
-  objects and a few unrecognisable faces outlived the objects' removal through the seeds left,
-  all from one day.
-
 ## Consequences
 
 - **Accuracy was measured once on a private labelled set:** the cold start, the seeded run
@@ -682,3 +853,35 @@ with the faces, the column costs 24 M and the 257 photos with copies 47 M (2026-
   the likeness sort puts the faces least like a person first, where the wrong ones are.
 - **Licence check:** WebFace260M's terms are recorded as unread. They are checked when the site
   is reachable, and again if Otos is ever distributed beyond its owner.
+
+### Built
+
+Detection, the analyser and the model (#593), stored faces (#601), faces read from stored
+previews (`PreviewFaceReader`, for Immich accounts in #605 and for every still since), and
+People (`docs/design/people.md`): `PeopleAssignment` gives every face its person and publishes
+the gallery, and every act of the user's is one `PeopleAct` that `CatalogStore.perform`
+applies in one transaction, returning the record that undoes it.
+
+## Confirmation
+
+- The requirements this ADR serves (APP-072, APP-089, ENR-022, ENR-024, ENR-025, ENR-026,
+  ENR-031) are held by their `Validates` tests: `FaceAnalyzerTests`, `FaceEnrichmentTests`,
+  `FaceAssignmentPolicyTests`, `FaceVectorsTests`, `PreviewFaceReaderTests`,
+  `VideoFaceTests`, `PeopleStoreTests`, `PeopleActChainTests`, `PeopleStateTests` and the
+  other `People…` suites in `OtosTests/`. `script/process-check` keeps tags and requirements
+  in step.
+- Review rule: a change to the model, the analysis, the preview's size or renderer, or the
+  assignment rules is measured against a labelled set before it ships (Consequences).
+
+## Retirement proof
+
+A superseding ADR that shows, on a labelled set like this one, a model or an Apple API that
+matches no child to the wrong child and finds as many hard faces, at no larger size, or a
+product change that drops People.
+
+## Reversal plan
+
+Remove the face analysis and People: a catalog migration drops the `face` and
+`face_embedding` tables and the faces stamp columns, and the 66 MB model,
+`PreviewFaceReader`, `PeopleAssignment` and the People surface are deleted. Names are overlay
+only, so nothing in the user's files changes, but the names the user gave are lost.

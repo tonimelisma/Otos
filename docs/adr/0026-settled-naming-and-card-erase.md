@@ -1,7 +1,69 @@
-# ADR 0026: Settled Naming And Explicit Card Erase
+# 0026. Settled Naming And Explicit Card Erase
 
-- Status: Accepted
+- Status: accepted
 - Date: 2026-08-20
+
+## Context and problem
+
+An import names each destination from the photo's date and time, and the destination name is
+also the dedupe key, so a name computed from a fact Otos has not established copies the same
+file twice. An explicit card Erase permanently deletes files from the source, so it must touch
+only files Otos classified, and the catalog must follow the card as each file goes. The
+decision serves ARC-046, ARC-057 and APP-032.
+
+## Decision drivers
+
+- No date is fabricated: a plan is offered only after every naming fact is proven.
+- A source never waits forever for a fact enrichment has already settled.
+- Permanent source deletion has exactly one implementation and touches no unknown file.
+- The catalog row goes with the file, in the same durable write, on proof of deletion.
+- A busy namespace is not reported as a removed card.
+
+## Considered options
+
+### Naming waits for a settled fact, and one erase owner works from a manifest (chosen)
+
+- Good: one name per file, so a later plan finds the earlier copy; the erase set is fixed by
+  the plan and never grows by enumerating the volume.
+- Bad: a source with unread rows waits for enrichment before it is offered.
+- Failure modes: a genuine I/O read failure stays non-terminal; an erase that cannot prove
+  deletion keeps the row and its journal entry for the next attempt.
+
+### Name from the filesystem modification date before enrichment has read the file
+
+- Good: the plan is offered sooner.
+- Bad: on an unread row "no capture wall" means "not yet looked at", so naming from the mtime
+  asserts a fact Otos has not established; a video's mtime is when recording stopped.
+- Failure modes: a later plan computes a different name, finds nothing at that path, and
+  copies again (23 hash-identical video pairs in one library, each pair's names separated by
+  that video's duration).
+
+### Settle naming by the enrichment staleness predicate
+
+- Good: no separate question.
+- Bad: an asset with no filesystem mtime reads stale forever.
+- Failure modes: the source is held in metadata-waiting permanently, even after enrichment
+  supplied its capture wall.
+
+### Leave the erased files' catalog rows to a rescan
+
+- Good: no catalog write in the erase path.
+- Bad: the rescan is deferred behind the erase lease and usually loses the race with Eject.
+- Failure modes: the card's next attachment shows files it no longer holds.
+
+### A second deletion path in the erase sweep
+
+- Good: none the ADR records.
+- Bad: it applies the opposite policy to library roots while the ownership is documented as
+  one.
+- Failure modes: a fixed library root could be deleted from.
+
+### Take the namespace lease before the copy phase
+
+- Good: one lease for the whole batch.
+- Bad: it suppresses the source root's reconcile and scan scheduling for the whole batch.
+- Failure modes: a momentarily busy namespace becomes a failed import announced as "The card
+  was removed".
 
 ## Decision
 
@@ -92,3 +154,35 @@ the copy suppressed the source root's reconcile and scan scheduling for the whol
 batch, and turned a momentarily busy namespace into a failed import announced to
 the user as "The card was removed" — the lease acquisition could not distinguish
 a busy root from an absent one. It now returns a typed result that can.
+
+## Consequences
+
+A source plan can wait on enrichment, bounded on removable volumes because their bytes are
+always local. Erase is the one permanent deletion of media Otos performs outside Trash
+(ADR 0022), and only through `SourceEraser`; unknown files on a card are never touched. An
+erased file's row, companions and derived images leave the catalog in the write that clears its
+journal entry, so recovery settles both together.
+
+## Confirmation
+
+ARC-057 is validated by `OtosTests/ImportPlanningNamingFactsTests.swift`,
+`OtosTests/ImportNamingTests.swift`, `OtosTests/MediaTransferPlannerTests.swift` and
+`OtosTests/ImportSessionMachineTests.swift`; ARC-046 by
+`OtosTests/MediaTransferPlannerTests.swift` and
+`OtosTests/MediaOperationCoordinatorTests.swift`; APP-032 by
+`OtosTests/CatalogStoreRemovablePresenceTests.swift`, `OtosTests/MediaImportExecutorTests.swift`,
+`OtosTests/ImportBarPresentationTests.swift`, `OtosTests/MediaEligibilityTests.swift` and
+`OtosTests/FilesystemNamespaceSemanticsTests.swift`. Review rule: a source deletion outside
+`SourceEraser` contradicts this ADR.
+
+## Retirement proof
+
+Retired only if import naming stops depending on capture facts (a naming policy with no date),
+or if Otos stops erasing cards; either needs a superseding ADR and changed ARC-057 / APP-032.
+
+## Reversal plan
+
+Naming from an unread mtime would bring back the duplicate copies recorded above, so a reversal
+of the naming rule means a different dedupe key, designed in a superseding ADR. Removing card
+Erase deletes `SourceEraser`, the `EraseManifest`, the `active_source_erase` journal and the
+erase outcome UI, and retires APP-032.

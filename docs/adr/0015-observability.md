@@ -1,15 +1,82 @@
-# ADR 0015: Observability (Unified Logging + Instruments)
+# 0015. Observability (Unified Logging + Instruments)
 
-- Status: Accepted
+- Status: accepted
 - Date: 2026-07-09
 
-## Context
+## Context and problem
 
-Otos previously had three overlapping diagnostic sinks: `OtosLog`/signposts,
+Otos had three overlapping diagnostic sinks: `OtosLog`/signposts,
 a bespoke `CatalogDiagnostics` JSONL actor, and `GridTelemetry` scalar counters
 flushed to JSONL. No human reads logs; the agent consumes unified logging, and
 Instruments consumes interval signposts. The extra sinks had no consumer and
 added actor-hop latency plus maintenance cost.
+
+## Decision drivers
+
+- No human reads logs: the agent consumes unified logging, and Instruments consumes interval
+  signposts. A sink without a consumer is cost.
+- A diagnostic contract must be findable in a capture taken after the fact.
+- No actor hops or hot-path work for diagnostics nobody reads.
+- Performance is judged on what the user feels, on the reference library, not on CPU counts
+  alone.
+
+## Considered options
+
+### One facade (`OtosLog`), one sink (unified logging), plus interval signposts (chosen)
+
+- Good: one place to read every line; `.notice` and above persist; Instruments sees exactly
+  the intervals a template inspects.
+- Bad: `.debug` (and, in practice, `.info`) does not persist without a logging profile, so a
+  contract signal must be logged at `.notice` or above; the unified log keeps only about 1,017
+  characters of a message.
+- Failure modes: a busy session's lines rotate out of the log's store before `log show` reads
+  them, so a tour is read from a live capture and labelled `PARTIAL` when it dropped lines.
+
+### Bespoke JSONL sinks (`CatalogDiagnostics`)
+
+- Good: a file the app controls.
+- Bad: no consumer; unified logging already persists `.notice`+.
+- Failure modes: actor-hop latency and maintenance cost for lines nobody reads.
+
+### Bare event signposts (`emitEvent`)
+
+- Good: a point marker on an Instruments timeline.
+- Bad: no Instruments workflow points at them; a log line serves instead.
+- Failure modes: annotations that accumulate without a question they answer.
+
+### Scalar counter snapshot machinery (`GridTelemetry`)
+
+- Good: cheap aggregate counters.
+- Bad: one unread JSONL row; hot-path counters without a reader.
+- Failure modes: hot-path cost with no reader.
+
+### MetricKit hang diagnostics for stall attribution
+
+- Good: system-collected hang reports.
+- Bad: delivered to the app later in a payload, not beside the stall's own log line; the agent
+  reads logs as the stall happens.
+- Failure modes: a stall that cannot be tied to the session's lines.
+
+### Time Profiler as the only way to name a stalled frame
+
+- Good: full stacks with symbols.
+- Bad: a stall at launch, or one that happens once a day, is over before a trace can be
+  attached.
+- Failure modes: the stalls that matter most go unnamed.
+
+### A periodic memory sampler
+
+- Good: a footprint curve over time.
+- Bad: the kernel keeps the lifetime peak footprint, and the events a user feels already
+  checkpoint it.
+- Failure modes: timer work that wakes the process for numbers the kernel already holds.
+
+### The benchmarks as the measure of a performance fix
+
+- Good: deterministic instruction counts.
+- Bad: they count CPU work on a generated catalog; the waits, cold reads and memory the user
+  feels never reach them.
+- Failure modes: a fix that passes the benchmarks and changes nothing the user feels.
 
 ## Decision
 
@@ -264,18 +331,6 @@ or a real backlog, and these can:
   parser is tested there against synthetic lines. Its `FAIL` rows decide a verdict in one place
   only, the weekly run (ADR 0043).
 
-### Explicit rejections
-
-| Rejected | Reason |
-| --- | --- |
-| Bespoke JSONL sinks (`CatalogDiagnostics`) | No consumer; unified logging already persists `.notice`+ |
-| Bare event signposts (`emitEvent`) | No Instruments workflow points at them |
-| Scalar counter snapshot machinery (`GridTelemetry`) | One unread JSONL row; hot-path counters without a reader |
-| MetricKit hang diagnostics for stall attribution | Delivered to the app later in a payload, not beside the stall's own log line; the agent reads logs as the stall happens |
-| Time Profiler as the only way to name a stalled frame | A stall at launch, or one that happens once a day, is over before a trace can be attached |
-| A periodic memory sampler | The kernel keeps the lifetime peak footprint, and the events a user feels already checkpoint it |
-| The benchmarks as the measure of a performance fix | They count CPU work on a generated catalog; the waits, cold reads and memory the user feels never reach them |
-
 ## Consequences
 
 - Smoke `--verify` asserts `op=catalog.library.ensure` via `log show`, not JSONL.
@@ -325,3 +380,29 @@ or a real backlog, and these can:
   indistinguishable at the exit code. Guard self-tests print an expected `FAIL:`
   against a seeded bad oracle; that output is suppressed unless the self-test
   itself fails, so every `FAIL:` in a verify log is real.
+
+## Confirmation
+
+- SwiftLint custom rule `structured_log_via_helper` (`.swiftlint.yml`) makes a hand-rolled
+  `op=` line a build error.
+- `script/check.sh` runs the scorecard parser's tests (`script/lib/scorecard_test.py`) against
+  synthetic lines.
+- `StallStackTests` and `StallReproductionTests` pin the stall watcher's stacks;
+  `ProcessResourcesTests` the resource checkpoints; `BackgroundOwnersIdleTests` fails on any
+  Store transaction left `unnamed`; `SmokeTourTests` and `SmokeTourActWindowTests` the tour.
+- Review rule: a new signpost names the Instruments question it answers, and a signal named in
+  `docs/requirements.md` as a diagnostic contract is logged at `.notice` or above.
+
+## Retirement proof
+
+A consumer other than the agent and Instruments (for example a human reading a log viewer, or
+a crash and hang service the agent reads beside the session's lines), or a unified-logging
+change that persists `.info`/`.debug` for the unhosted test process, shown in a superseding
+ADR.
+
+## Reversal plan
+
+Adding a second sink means a new writer behind `OtosLog` and a reader for it; nothing in the
+`op=` convention has to change. Dropping the scorecard or the tour removes `script/scorecard.sh`,
+`script/lib/scorecard.py`, `SmokeTour` and their tests, and leaves the weekly run (ADR 0043)
+without its measure.

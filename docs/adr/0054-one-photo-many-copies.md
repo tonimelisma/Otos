@@ -1,9 +1,9 @@
-# ADR 0054: Identical copies are one photo wherever the libraries and accounts are combined
+# 0054. Identical copies are one photo wherever the libraries and accounts are combined
 
-- Status: Accepted
+- Status: accepted
 - Date: 2026-11-14
 
-## Context
+## Context and problem
 
 The test Immich server mirrors OneDrive folders that Otos also has as libraries. All
 Media, Places, People, On This Day and search showed every such photo twice: on 2026-11-14,
@@ -30,6 +30,280 @@ Decided on 2026-11-15, from the review of #756, #762 and #768 (#775):
 - a Like, Dislike or named face belongs to the photo, not the copy;
 - with three or more copies and the preferred library offline, only the next best reachable
   copy shows ("The next best copy only").
+
+## Decision drivers
+
+- A mirror the user keeps on purpose is one photo in two places, not waste; a view of one
+  library or folder shows exactly what is on disk there.
+- Identity by facts, never a guess: the same current SHA-1, or the server's own path
+  checksum; a name and size that match are never proof.
+- Reads stay index seeks: the order index cannot hold the digest, and a per-row table read
+  took 17–33 s for All Media.
+- No write path can leave the copies stale: SQLite triggers keep them in every write, and
+  no Swift owner duplicates the rule.
+- An account's original is downloaded only for the user's own work (ADR 0046 §4).
+
+## Considered options
+
+How the shown copy is decided:
+
+### A stored best copy, kept by SQLite triggers in every write (chosen)
+
+- Good: the common test reads no table row; the triggers cover every write by construction;
+  mounting or unmounting a library writes nothing.
+- Bad: only for a row whose shown copy's root is not in the scope does the read ask, through
+  the copy key's index, whether a copy ranked before it is in the scope: a table read for
+  those rows.
+- Failure modes: a trigger that relied on a conflict clause of its own would abort a sync
+  batch under an upsert's ABORT policy; the triggers use `copy_key_touched` and `NOT EXISTS`
+  instead (v81).
+
+### Deciding the shown copy inside each read (`NOT EXISTS` over the digest index)
+
+- Good: nothing stored.
+- Bad: the order index does not hold the digest, so every row costs a table read.
+- Failure modes: 17–33 s for All Media on the reference catalog.
+
+### Computing the hidden set once per window pass
+
+- Good: nothing stored, and one computation per pass.
+- Bad: repeated on every catalog change.
+- Failure modes: 0.6–1.3 s per pass at owner scale.
+
+### A Swift owner that recomputes the column after writes
+
+- Good: the rule in Swift, beside the code that uses it.
+- Bad: every write that moves a digest, a presence or a path would have to call it. The
+  triggers cover every write by construction.
+- Failure modes: a missed path leaves a photo hidden.
+
+### Electing the shown copy in every read
+
+- Good: nothing stored.
+- Bad: the 17–33 s per-row read above. The stored best copy answers every row whose best
+  copy is reachable.
+- Failure modes: All Media takes tens of seconds to read.
+
+### Storing the shown copy per scope's reachable roots
+
+- Good: no read-time check for an unavailable library.
+- Bad: every mount or unmount would rewrite every copied row of the library (16,000 on the
+  reference catalog).
+- Failure modes: a mount becomes a library-sized write.
+
+What makes rows copies:
+
+### The same current SHA-1, and one copy key per photo (chosen)
+
+- Good: Immich speaks SHA-1, so one digest serves both; one key makes every rule of the
+  photo one relation.
+- Bad: migration v60 clears every digest, and every row owes its digest again, read from
+  its bytes once.
+- Failure modes: until a row's digest is read, its copies are not known, and a copy shows
+  beside it.
+
+### Matching by name and size
+
+- Good: no bytes to read.
+- Bad: a guess. Names repeat every 10,000 iPhone photos, and OneDrive's camera upload
+  renames and converts.
+- Failure modes: two different photos shown as one.
+
+### Trusting an external library's checksum as a digest
+
+- Good: it arrives with the listing.
+- Bad: it is the SHA-1 of `path:<path>`, which no library file's bytes can match. It names
+  the asset a mirrored file's path points at instead.
+- Failure modes: no mirrored file ever matches.
+
+### Downloading every external-library original to hash it
+
+- Good: a real digest for every asset.
+- Bad: about 147k downloads on the test Immich account, against ADR 0046 §4: an account's
+  original is downloaded only for the user's own work.
+- Failure modes: a library-sized download.
+
+### Keeping XXH3 and adding SHA-1 beside it
+
+- Good: no digest of every row read again.
+- Bad: two digests answering one question. Immich speaks SHA-1, so one digest serves both.
+- Failure modes: two digests that disagree.
+
+### A second key beside the digest (rows are copies by digest or by pair)
+
+- Good: a pair needs no key of its own.
+- Bad: every rule of the photo — the shown copy, `has_copies`, the choice, faces, Info, the
+  held choice — would ask two relations and close over both; one key makes them one
+  relation.
+- Failure modes: rules that close over one relation and not the other disagree.
+
+### Writing a stand-in digest on the library file
+
+- Good: a pair would group by the digest alone.
+- Bad: the file's digest says what its bytes are, and Duplicates and enrichment read it so.
+- Failure modes: a path checksum there would be a false fact.
+
+### The asset's path checksum as a pair's copy key (v79)
+
+- Good: the server already gives it.
+- Bad: not unique across servers.
+- Failure modes: two accounts with one server path for different files made them one
+  photo.
+
+How a mirrored file is paired with its asset:
+
+### By the server's path for it, under each prefix the server lists the library under (chosen)
+
+- Good: the path checksum makes the path exact, with no download; one request per library
+  per round, with every unanswered candidate remembered, asks each path once.
+- Bad: a walk reads every mirrored file again, a checksum and an index seek each.
+- Failure modes: a file renamed on disk unpairs at the next walk and pairs again once the
+  server lists it at its new path.
+
+### Matching a mirror by name, size and date alone
+
+- Good: no path to learn.
+- Bad: a guess across folders. The path checksum makes the path exact, and the size and
+  date only say the bytes are the same version.
+- Failure modes: two different files paired.
+
+### Pairing a mirror through the file's digest (the asset taking the file's digest, v61 to v78)
+
+- Good: one key, the digest, for every copy.
+- Bad: the pair waited for the file's bytes, read only after a cloud-only file's download,
+  and the walk read only files with a digest. The path checksum already names the asset.
+- Failure modes: on the reference catalog on 2026-11-17, of the 982 files the stored prefix
+  named, 968 had no digest and only 14 were one photo with their asset.
+
+### One prefix per library (v61 to v79)
+
+- Good: one row per library.
+- Bad: the test Immich server lists its library under two prefixes: 982 files under the
+  stored one, and, of the other 15,955, 15,942 under a second exactly, 3 more once the path's
+  normal form is matched, and 10 not on the server yet (read on 2026-11-17 from the
+  catalog's path checksums and one asset's `originalPath`).
+- Failure modes: with one prefix, a prefix that paired any file was kept and the second was
+  never asked.
+
+### Asking up to three candidates every owed walk
+
+- Good: a prefix learned within one walk.
+- Bad: one request per library per round, with every unanswered candidate remembered, asks
+  each path once.
+- Failure modes: the same three paths were asked every walk when none confirmed.
+
+### Comparing server and library paths as bytes
+
+- Good: no normalization rule.
+- Bad: a name with an accented letter can be in either normal form on either disk.
+- Failure modes: three of the reference library's files never paired.
+
+### Normalising paths when the catalog stores them
+
+- Good: the comparison is plain equality.
+- Bad: the checksum is of the server's own bytes, which Otos does not choose, and a library
+  path names a file on disk as it is; the one rule belongs where the two are compared.
+- Failure modes: a stored path that no longer names the file on disk.
+
+### Listing every asset's `originalPath` (`POST /api/search/metadata`)
+
+- Good: every prefix known at once.
+- Bad: it is about 150 requests per resync, and a second record of a path the stream's
+  checksum already names. One path per prefix teaches it.
+- Failure modes: a second record of the path that can disagree with the first.
+
+### Showing a pair as one photo whatever its versions
+
+- Good: a pair shows as one photo sooner.
+- Bad: the copies' rule is identical copies; the pair waits for its versions to agree.
+- Failure modes: a file edited and not yet read again by the server is not the photo the
+  account holds.
+
+Which copy shows:
+
+### A library's before an account's, then the first by root and path (chosen)
+
+- Good: the rule reads only facts that no curation changes, so a tile never swaps under the
+  pointer; a library's copy is the one Otos renders, edits and can trash.
+- Bad: the copy with the user's work is not necessarily the one shown.
+- Failure modes: with the best copy's library not available, only the next best reachable
+  copy shows, which is another item.
+
+### Showing the copy with the user's work (edited, liked) first
+
+- Good: the user's work is what they see.
+- Bad: curation would decide which file a tile is.
+- Failure modes: liking or un-liking would swap which file the tile is, under the pointer.
+
+Where a choice and a face live:
+
+### On the photo: a choice written on every copy, faces read from each copy (chosen)
+
+- Good: every read tests the shown copy's own column, unchanged; a proven deletion of one
+  copy purges that row alone.
+- Bad: a mirrored photo's faces are read and assigned twice.
+- Failure modes: a copy the window does not hold yet, read before the write lands, shows the
+  choice one pass later.
+
+### Keeping a choice on its copy and resolving the photo's choice in each read
+
+- Good: a choice is written once.
+- Bad: every read that tests a choice — the order under a Liked filter, counts, On This Day,
+  the stacks, the tile badge, Info — would need a digest lookup per row; the order index
+  cannot hold the digest, so it is the per-row table read that took 17–33 s.
+- Failure modes: a conflict between copies would also be decided in each read.
+
+### Propagating faces to every copy
+
+- Good: a face named once shows on every copy.
+- Bad: faces are read from each copy's own preview, by two pipelines that draw a photo
+  differently (ADR 0042); there is no face-to-face correspondence to copy along.
+- Failure modes: a copy read later would need it again.
+
+### Reading faces from one copy per photo
+
+- Good: one reading per photo.
+- Bad: the copies are not the same pixels: a library's file is read from Otos's 2560 px
+  rendering, its Immich copy from a 1440 px short-edge preview drawn by libvips, which find
+  different faces and boxes (ADR 0047).
+- Failure modes: the face read from one copy cannot be outlined on the other's pixels, the
+  copy read would change with availability, and the user's acts would have to be carried
+  between readings of different pixels.
+
+### Showing another copy's unidentified faces on the shown copy
+
+- Good: every face any copy found is shown.
+- Bad: they are the shown copy's own faces detected again from other pixels.
+- Failure modes: listing both would show each unnamed face twice.
+
+### A wall-clock time for each choice
+
+- Good: a familiar way to order acts.
+- Bad: which act came last is a fact the catalog can hold as an order.
+- Failure modes: a clock can step back (ADR 0033).
+
+Where copies are one photo:
+
+### Only in the scopes that combine libraries and accounts; Duplicates lists them (chosen)
+
+- Good: one library's view shows exactly what is on disk, and copies can still be cleaned
+  up.
+- Bad: the same file shows once in All Media and twice in its library's view when it has a
+  copy there.
+- Failure modes: none recorded.
+
+### Collapsing copies in one library's or folder's view
+
+- Good: one photo everywhere.
+- Bad: that view shows exactly what is on disk (2026-11-14).
+- Failure modes: a file on disk hidden from its own folder.
+
+### Taking identical copies out of Duplicates
+
+- Good: Duplicates shows only waste.
+- Bad: Duplicates is where copies are cleaned up; only an external library's asset, which
+  holds no bytes of its own, is left out (ADR 0042).
+- Failure modes: copies can no longer be cleaned up.
 
 ## Decision
 
@@ -230,39 +504,6 @@ or account of each other present copy, in the order copies are shown in. It read
 there is none, and `Not Checked Yet` while the item's digest is owed, so a copy not found yet
 is never reported as none.
 
-## Rejected alternatives
-
-| Alternative | Why rejected |
-| --- | --- |
-| Deciding the shown copy inside each read (`NOT EXISTS` over the digest index) | 17–33 s for All Media on the reference catalog. The order index does not hold the digest, so every row costs a table read. |
-| Computing the hidden set once per window pass | 0.6–1.3 s per pass at owner scale, repeated on every catalog change. |
-| A Swift owner that recomputes the column after writes | Every write that moves a digest, a presence or a path would have to call it, and a missed path leaves a photo hidden. The triggers cover every write by construction. |
-| Matching by name and size | A guess. Names repeat every 10,000 iPhone photos, and OneDrive's camera upload renames and converts. |
-| Trusting an external library's checksum as a digest | It is the SHA-1 of `path:<path>`, which no library file's bytes can match. It names the asset a mirrored file's path points at instead. |
-| Downloading every external-library original to hash it | About 147k downloads on the test Immich account, against ADR 0046 §4: an account's original is downloaded only for the user's own work. |
-| Matching a mirror by name, size and date alone | A guess across folders. The path checksum makes the path exact, and the size and date only say the bytes are the same version. |
-| Pairing a mirror through the file's digest (the asset taking the file's digest, v61 to v78) | The pair waited for the file's bytes, read only after a cloud-only file's download, and the walk read only files with a digest: on the reference catalog on 2026-11-17, of the 982 files the stored prefix named, 968 had no digest and only 14 were one photo with their asset. The path checksum already names the asset. |
-| A second key beside the digest (rows are copies by digest or by pair) | Every rule of the photo — the shown copy, `has_copies`, the choice, faces, Info, the held choice — would ask two relations and close over both; one key makes them one relation. |
-| Writing a stand-in digest on the library file | The file's digest says what its bytes are, and Duplicates and enrichment read it so; a path checksum there would be a false fact. |
-| Showing a pair as one photo whatever its versions | A file edited and not yet read again by the server is not the photo the account holds. The copies' rule is identical copies; the pair waits for its versions to agree. |
-| One prefix per library (v61 to v79) | The test Immich server lists its library under two prefixes: 982 files under the stored one, and, of the other 15,955, 15,942 under a second exactly, 3 more once the path's normal form is matched, and 10 not on the server yet (read on 2026-11-17 from the catalog's path checksums and one asset's `originalPath`). With one prefix, a prefix that paired any file was kept and the second was never asked. |
-| Asking up to three candidates every owed walk | The same three paths were asked every walk when none confirmed. One request per library per round, with every unanswered candidate remembered, asks each path once. |
-| Comparing server and library paths as bytes | A name with an accented letter can be in either normal form on either disk; three of the reference library's files never paired. |
-| Normalising paths when the catalog stores them | The checksum is of the server's own bytes, which Otos does not choose, and a library path names a file on disk as it is; the one rule belongs where the two are compared. |
-| The asset's path checksum as a pair's copy key (v79) | Not unique across servers: two accounts with one server path for different files made them one photo. |
-| Listing every asset's `originalPath` (`POST /api/search/metadata`) | It is about 150 requests per resync, and a second record of a path the stream's checksum already names. One path per prefix teaches it. |
-| Showing the copy with the user's work (edited, liked) first | Liking or un-liking would swap which file the tile is, under the pointer. |
-| Keeping a choice on its copy and resolving the photo's choice in each read | Every read that tests a choice — the order under a Liked filter, counts, On This Day, the stacks, the tile badge, Info — would need a digest lookup per row; the order index cannot hold the digest, so it is the per-row table read that took 17–33 s. A conflict between copies would also be decided in each read. |
-| Propagating faces to every copy | Faces are read from each copy's own preview, by two pipelines that draw a photo differently (ADR 0042); there is no face-to-face correspondence to copy along, and a copy read later would need it again. |
-| Reading faces from one copy per photo | The copies are not the same pixels: a library's file is read from Otos's 2560 px rendering, its Immich copy from a 1440 px short-edge preview drawn by libvips, which find different faces and boxes (ADR 0047). The face read from one copy cannot be outlined on the other's pixels, the copy read would change with availability, and the user's acts would have to be carried between readings of different pixels. |
-| Showing another copy's unidentified faces on the shown copy | They are the shown copy's own faces detected again from other pixels; listing both would show each unnamed face twice. |
-| A wall-clock time for each choice | Which act came last is a fact the catalog can hold as an order; a clock can step back (ADR 0033). |
-| Storing the shown copy per scope's reachable roots | Every mount or unmount would rewrite every copied row of the library (16,000 on the reference catalog). |
-| Electing the shown copy in every read | The 17–33 s per-row read above. The stored best copy answers every row whose best copy is reachable. |
-| Keeping XXH3 and adding SHA-1 beside it | Two digests answering one question. Immich speaks SHA-1, so one digest serves both. |
-| Collapsing copies in one library's or folder's view | That view shows exactly what is on disk (2026-11-14). |
-| Taking identical copies out of Duplicates | Duplicates is where copies are cleaned up; only an external library's asset, which holds no bytes of its own, is left out (ADR 0042). |
-
 ## Consequences
 
 - Migration v60 clears every digest. Every library row owes its digest again, read from its
@@ -319,3 +560,34 @@ is never reported as none.
   its 277 changes, one per digest read, and each woke All Media's order, People and Duplicates
   (2026-11-16 scorecard). It notifies `.choices` too when a copy that joined a photo took its
   choice (`choice_sequence.joins`).
+
+## Confirmation
+
+- APP-081 (one copy in the combined scopes) is validated by `OtosTests/OneCopyTests.swift`,
+  `OtosTests/ImmichMirrorTests.swift`, `OtosTests/ImmichMirrorPrefixesTests.swift`,
+  `OtosTests/ImmichMirrorHoldTests.swift`, `OtosTests/ProjectionEnrichmentCoalescingTests.swift`,
+  `OtosTests/CatalogStoreQueryPlanTests.swift` and
+  `OtosTests/CatalogStoreSchemaMigrationTests.swift`.
+- APP-082 by `OtosTests/OneCopyTests.swift`; APP-089 (a choice and a face belong to the
+  photo) by `OtosTests/PhotoCopiesTests.swift`, `OtosTests/OneCopyTests.swift`,
+  `OtosTests/ImmichMirrorTests.swift` and the query-plan and migration suites.
+- `CatalogStoreQueryPlanTests.mirrorReadsSeekTheirIndexes` holds the mirror's reads to index
+  seeks, and `BackgroundOwnersIdleTests` holds that a walk over standing pairs opens no
+  write transaction.
+- Review rule: no Swift owner writes `copy_key`, `shown_copy_root_id` or `has_copies`; the
+  triggers are their one writer.
+
+## Retirement proof
+
+Retired only by a superseding ADR that shows copies can be known another way at the same
+cost (for example Immich reporting a library file's content digest for an external asset), or
+a product change that shows every copy in the combined scopes.
+
+## Reversal plan
+
+Drop the scope clause's one-copy rule and `SidebarSelection.showsOneCopy`, so every scope
+shows every file; drop the copy triggers, `copy_key`, `shown_copy_root_id`, `has_copies`,
+`immich_mirror`, `immich_mirror_pair`, `immich_mirror_asked` and the choice sequence in a
+schema migration, and give `person_photo` its own key again. Choices already written on every
+copy stay on each. Retire APP-081, APP-082 and APP-089. The SHA-1 digest (ADR 0018) stays for
+Duplicates.

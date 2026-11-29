@@ -1,10 +1,9 @@
-# ADR 0009: Enrichment Storage And Staleness
+# 0009. Enrichment Storage And Staleness
 
-## Status
+- Status: accepted
+- Date: 2026-06-28
 
-Accepted
-
-## Context
+## Context and problem
 
 Every cataloged image and video needs two derived products: a thumbnail for the
 grid and parsed media metadata (EXIF and similar). Both require reading bytes,
@@ -31,7 +30,7 @@ idle provider files under disk pressure (ADR 0008).
 
 This decision supports requirements ENR-001 through ENR-014.
 
-## MECE Decision Scope
+### MECE Decision Scope
 
 This ADR owns:
 
@@ -127,6 +126,190 @@ Adjacent decisions requiring separate ADRs or specs:
   preview/original-rendering cache.
 - Additional metadata indexes only if a future cross-asset feature proves them
   with measured query evidence.
+
+## Decision drivers
+
+- The catalog targets large libraries: anything added to hot `MediaAsset` detail rows or grid
+  publication costs that much times the visible or query count.
+- Grid publication carries identities and a scalar generation only (ARC-013, ARC-022); image
+  bytes and large nested metadata never flow through it.
+- Every cataloged image and video gets its products, even when that means downloading
+  dataless originals, but never by an accidental read and never below the free-space floor.
+- A fact change makes a product stale by itself, with no cancellation logic.
+- Work is derived from Store truth rather than kept in a second, maintained state.
+
+## Considered options
+
+Where the derived products live and what is hot:
+
+### Thumbnail files by path, cold queryable metadata, video duration hot (chosen)
+
+- Good: image bytes stay out of the catalog and the publication; likely query fields stay
+  indexable as scalar columns; every visible video has its duration without a join.
+- Bad: thumbnail files have a lifecycle of their own, kept in step with the rows that name
+  them; full metadata is decoded on demand for one asset at a time.
+- Failure modes: a file can outlive every row that named it only when a change to the folder
+  did not finish, and the derived-file reconciliation removes it.
+
+### Video duration left only in `asset_metadata`
+
+Keep `duration_seconds` only in the cold metadata companion row and join that row
+when fetching visible tile details.
+
+- Good:
+  - Keeps the hot media row smaller by one nullable scalar.
+  - Preserves a strict "all metadata is cold" rule.
+- Bad:
+  - Adds a metadata join to the visible tile detail path for a permanent video-tile
+    surface.
+  - Makes scrolling need cold metadata table access for every visible video.
+- Failure modes: a future visible-detail query could accidentally pull more cold metadata into
+  the grid path.
+
+Rejected for the hot duration promotion. Duration is
+small, scalar, and needed by every visible video; other metadata remains cold.
+
+### Metadata inline on `MediaAsset` and resident
+
+Store the parsed metadata as fields on `MediaAsset` (or a resident sparse dict)
+so any feature can read it without a database hit.
+
+- Good:
+  - A future metadata sort/filter/inspector reads memory with no decode.
+  - One representation, no JSON decode.
+- Bad:
+  - Rides the Projection background rebuild and deep `==`; at 1M assets the per-tick copy
+    and compare cost is large even off-main.
+  - Inline optionals cost their full slot whether nil or not (~480 B/asset ≈ 480 MB
+    at 1M) for data nothing currently reads across assets.
+- Failure modes: the cheap-grid invariant (ADR 0007/ARC-022) erodes; a cold enrichment sweep pegs
+  the Projection actor.
+
+Rejected: nothing reads full metadata across all assets today, so it must not be
+resident in the grid path. Scalar columns keep likely query fields indexable, and
+metadata detail JSON preserves long-tail fields for one-asset-at-a-time reads. If a
+cross-asset metadata feature is ever built, that spec adds only the indexes or
+resident structure it proves it needs.
+
+### Thumbnails as SQLite BLOBs
+
+Store thumbnail bytes in the catalog row instead of files.
+
+- Good: one store; no separate file lifecycle to keep in sync with rows.
+- Bad:
+  - Bloats the database and risks thumbnail bytes riding hot detail rows or the
+    publication path if a column is ever read broadly.
+  - Files are simpler to write atomically and to delete on purge.
+- Failure modes: image bytes leak into the Projection pipeline through a careless column read.
+
+Rejected in favor of files-by-path, which keeps bytes entirely out of the catalog
+and the publication.
+
+The thumbnail file format:
+
+### JPEG thumbnail files (chosen)
+
+Write thumbnail files as JPEG.
+
+- Good:
+  - Opaque, 8-bit, broadly supported photo/video thumbnail format.
+  - Avoids the HEIC Main 10/static failure path seen in the latest run.
+  - Compact enough for durable backed-up overlay; the sampled failing MP4 thumbnail
+    was 14 KB at quality 85.
+- Bad: lossy and not alpha-preserving.
+- Failure modes: transparent source images flatten to an opaque thumbnail. The current grid
+  thumbnail is not an alpha-fidelity product.
+
+Selected for `ThumbnailStore`.
+
+### HEIC thumbnail files
+
+Write thumbnail files as HEIC.
+
+- Good:
+  - Compact files.
+  - Native Image I/O support on macOS.
+- Bad:
+  - The observed `bike_to_farmers_market.mp4` failure produced a valid-looking HEIC
+    thumbnail that decoded as static after writing a 10-bit/HDR video-derived
+    `CGImage` through Image I/O.
+  - Correctness would require a careful 8-bit sRGB normalization step before every
+    encode, keeping the app on the same format path that already failed.
+- Failure modes: another high-bit-depth, HDR, or unusual color-layout input silently stores a
+  corrupt thumbnail.
+
+Rejected in favor of JPEG for the grid thumbnail product.
+
+### PNG thumbnail files
+
+Write thumbnail files as PNG.
+
+- Good: lossless and robust for unusual input bit depth and color.
+- Bad: larger than needed for 256 px grid thumbnails. The sampled Quick Look PNG for
+  the failing MP4 was 182 KB, versus 14 KB for a JPEG quality-85 derivative.
+- Failure modes: the durable overlay directory becomes much larger for no visible grid benefit.
+
+Rejected in favor of JPEG.
+
+How enrichment finds its work:
+
+### Derive work from Store truth, with an in-memory walk cursor for derived products (chosen)
+
+- Good: the catalog stays the one truth and no work state is stored; one drain is one walk
+  that visits each row once.
+- Bad: claimed rows sit in a small actor-local queue, and a process exit relies on Store
+  lease expiry to recover them.
+- Failure modes: a row made owed behind a walk's cursor waits for the walk the change that
+  made it owed asks for.
+
+### A maintained work backlog (partition sets or a cursor)
+
+Keep an explicit `extractionPending`/`downloadPending` partition, or a cursor into
+the catalog, instead of deriving work each pass.
+
+- Good: O(1) "next unit" without scanning the snapshot.
+- Bad: scale machinery before measurement says it is needed; the derive-it scan is
+  sub-millisecond (ARC-037 context). A partition is a second source of truth that
+  the coordinator's own batched writes would thrash; a cursor has position gaps and
+  own-write feedback.
+- Failure modes: the partition drifts from `needsEnrichment` truth; the cursor re-processes or
+  skips after a rescan.
+
+Rejected: a durable partition. Deriving work from Store truth is simpler and correct
+(ARC-022 precedent for deriving over maintaining). The enrichment coordinator derives
+its claims from Store truth and batches claimed rows into a small actor-local queue
+after measurement showed writer-queue pressure from many tiny claim transactions. That
+queue is not a maintained catalog partition: if the process exits, Store lease expiry
+is the recovery path.
+
+The cursorless derivation was measured too costly for the derived products at the
+reference library (`docs/research/2026-11-16-stall-reproduction-baseline.md`):
+the render signature, search embedding, text reading and description owners re-ran a
+whole-library candidate query for every page of 8 to 128 — about 3,200 full scans to
+drain 51,000 owed descriptions — and held the main pool's readers for 8 to 33 s. Those
+owners now keep an **in-memory walk cursor** (`CandidateWalk`): one drain is one walk,
+each row visited once, and a request made during a walk (ADR 0032 rule 2) restarts a
+newest-first walk from the top at its next page. The cursor is still not stored state:
+it lives only for one walk, the catalog stays the one truth, and a row made owed behind
+it is found by the walk the change that made it owed asks for. Each walk reads an index
+that holds what it compares (v65): a derived table's `(key, source)`, the asset columns
+each product's stamp is built from in the newest-first order, or a partial index of exactly
+the owed rows where what is owed is one table's fact (render signatures, an account's source
+images). Enrichment claiming keeps its partial indexes and stays cursorless; the products and
+library claim indexes hold only rows no source lists, the only rows those claims take in the
+background.
+
+Rejected with the walk cursor (`docs/research/2026-11-16-plan-0116-due-diligence.md`, P2):
+
+- **A trigger-maintained ledger of owed work.** It stayed correct in 8,000 random operations,
+  but it needs 28 triggers (280 KB of SQL) that copy every predicate's inputs, raises an
+  enrichment flush from 34–43 ms to up to 157 ms, and holds the writer up to 4.7 s on a
+  language switch. Revision constants live in code and root availability is not in SQL, so a
+  ledger cannot hold the whole predicate. Covering indexes and a walk cut a cold count of
+  what is owed from 437k–645k pages to 20k–26k, with no new state.
+- **A per-root path cursor for the newest-first walks.** A keyset over
+  `root IN (…) AND (root, path) > (?, ?)` seeks only on the root, and a path order loses
+  newest capture first (ENR-027, ENR-032).
 
 ## Decision
 
@@ -519,202 +702,39 @@ Adjacent decisions requiring separate ADRs or specs:
       not a digest. No same-algorithm (SHA-1) hash is readable locally; a provider's web API
       is a network source Otos does not use for libraries.
 
-## Alternatives Considered
-
-### Video duration left only in `asset_metadata`
-
-Keep `duration_seconds` only in the cold metadata companion row and join that row
-when fetching visible tile details.
-
-Pros:
-
-- Keeps the hot media row smaller by one nullable scalar.
-- Preserves a strict "all metadata is cold" rule.
-
-Cons:
-
-- Adds a metadata join to the visible tile detail path for a permanent video-tile
-  surface.
-- Makes scrolling need cold metadata table access for every visible video.
-
-Failure modes:
-
-- A future visible-detail query could accidentally pull more cold metadata into
-  the grid path.
-
-Rejected for the hot duration promotion. Duration is
-small, scalar, and needed by every visible video; other metadata remains cold.
-
-### Metadata inline on `MediaAsset` and resident
-
-Store the parsed metadata as fields on `MediaAsset` (or a resident sparse dict)
-so any feature can read it without a database hit.
-
-Pros:
-
-- A future metadata sort/filter/inspector reads memory with no decode.
-- One representation, no JSON decode.
-
-Cons:
-
-- Rides the Projection background rebuild and deep `==`; at 1M assets the per-tick copy
-  and compare cost is large even off-main.
-- Inline optionals cost their full slot whether nil or not (~480 B/asset ≈ 480 MB
-  at 1M) for data nothing currently reads across assets.
-
-Failure modes:
-
-- The cheap-grid invariant (ADR 0007/ARC-022) erodes; a cold enrichment sweep pegs
-  the Projection actor.
-
-Rejected: nothing reads full metadata across all assets today, so it must not be
-resident in the grid path. Scalar columns keep likely query fields indexable, and
-metadata detail JSON preserves long-tail fields for one-asset-at-a-time reads. If a
-cross-asset metadata feature is ever built, that spec adds only the indexes or
-resident structure it proves it needs.
-
-### Thumbnails as SQLite BLOBs
-
-Store thumbnail bytes in the catalog row instead of files.
-
-Pros:
-
-- One store; no separate file lifecycle to keep in sync with rows.
-
-Cons:
-
-- Bloats the database and risks thumbnail bytes riding hot detail rows or the
-  publication path if a column is ever read broadly.
-- Files are simpler to write atomically and to delete on purge.
-
-Failure modes:
-
-- Image bytes leak into the Projection pipeline through a careless column read.
-
-Rejected in favor of files-by-path, which keeps bytes entirely out of the catalog
-and the publication.
-
-### HEIC thumbnail files
-
-Write thumbnail files as HEIC.
-
-Pros:
-
-- Compact files.
-- Native Image I/O support on macOS.
-
-Cons:
-
-- The observed `bike_to_farmers_market.mp4` failure produced a valid-looking HEIC
-  thumbnail that decoded as static after writing a 10-bit/HDR video-derived
-  `CGImage` through Image I/O.
-- Correctness would require a careful 8-bit sRGB normalization step before every
-  encode, keeping the app on the same format path that already failed.
-
-Failure modes:
-
-- Another high-bit-depth, HDR, or unusual color-layout input silently stores a
-  corrupt thumbnail.
-
-Rejected in favor of JPEG for the grid thumbnail product.
-
-### PNG thumbnail files
-
-Write thumbnail files as PNG.
-
-Pros:
-
-- Lossless and robust for unusual input bit depth and color.
-
-Cons:
-
-- Larger than needed for 256 px grid thumbnails. The sampled Quick Look PNG for
-  the failing MP4 was 182 KB, versus 14 KB for a JPEG quality-85 derivative.
-
-Failure modes:
-
-- The durable overlay directory becomes much larger for no visible grid benefit.
-
-Rejected in favor of JPEG.
-
-### JPEG thumbnail files
-
-Write thumbnail files as JPEG.
-
-Pros:
-
-- Opaque, 8-bit, broadly supported photo/video thumbnail format.
-- Avoids the HEIC Main 10/static failure path seen in the latest run.
-- Compact enough for durable backed-up overlay; the sampled failing MP4 thumbnail
-  was 14 KB at quality 85.
-
-Cons:
-
-- Lossy and not alpha-preserving.
-
-Failure modes:
-
-- Transparent source images flatten to an opaque thumbnail. The current grid
-  thumbnail is not an alpha-fidelity product.
-
-Selected for `ThumbnailStore`.
-
-### A maintained work backlog (partition sets or a cursor)
-
-Keep an explicit `extractionPending`/`downloadPending` partition, or a cursor into
-the catalog, instead of deriving work each pass.
-
-Pros:
-
-- O(1) "next unit" without scanning the snapshot.
-
-Cons:
-
-- Scale machinery before measurement says it is needed; the derive-it scan is
-  sub-millisecond (ARC-037 context). A partition is a second source of truth that
-  the coordinator's own batched writes would thrash; a cursor has position gaps and
-  own-write feedback.
-
-Failure modes:
-
-- The partition drifts from `needsEnrichment` truth; the cursor re-processes or
-  skips after a rescan.
-
-Rejected: a durable partition. Deriving work from Store truth is simpler and correct
-(ARC-022 precedent for deriving over maintaining). The enrichment coordinator derives
-its claims from Store truth and batches claimed rows into a small actor-local queue
-after measurement showed writer-queue pressure from many tiny claim transactions. That
-queue is not a maintained catalog partition: if the process exits, Store lease expiry
-is the recovery path.
-
-The cursorless derivation was measured too costly for the derived products at the
-reference library (`docs/research/2026-11-16-stall-reproduction-baseline.md`):
-the render signature, search embedding, text reading and description owners re-ran a
-whole-library candidate query for every page of 8 to 128 — about 3,200 full scans to
-drain 51,000 owed descriptions — and held the main pool's readers for 8 to 33 s. Those
-owners now keep an **in-memory walk cursor** (`CandidateWalk`): one drain is one walk,
-each row visited once, and a request made during a walk (ADR 0032 rule 2) restarts a
-newest-first walk from the top at its next page. The cursor is still not stored state:
-it lives only for one walk, the catalog stays the one truth, and a row made owed behind
-it is found by the walk the change that made it owed asks for. Each walk reads an index
-that holds what it compares (v65): a derived table's `(key, source)`, the asset columns
-each product's stamp is built from in the newest-first order, or a partial index of exactly
-the owed rows where what is owed is one table's fact (render signatures, an account's source
-images). Enrichment claiming keeps its partial indexes and stays cursorless; the products and
-library claim indexes hold only rows no source lists, the only rows those claims take in the
-background.
-
-Rejected with the walk cursor (`docs/research/2026-11-16-plan-0116-due-diligence.md`, P2):
-
-- **A trigger-maintained ledger of owed work.** It stayed correct in 8,000 random operations,
-  but it needs 28 triggers (280 KB of SQL) that copy every predicate's inputs, raises an
-  enrichment flush from 34–43 ms to up to 157 ms, and holds the writer up to 4.7 s on a
-  language switch. Revision constants live in code and root availability is not in SQL, so a
-  ledger cannot hold the whole predicate. Covering indexes and a walk cut a cold count of
-  what is owed from 437k–645k pages to 20k–26k, with no new state.
-- **A per-root path cursor for the newest-first walks.** A keyset over
-  `root IN (…) AND (root, path) > (?, ?)` seeks only on the root, and a path order loses
-  newest capture first (ENR-027, ENR-032).
+### Capture Timestamps: One Stored Truth, Two Projections
+
+`AssetMetadata.timestamps` — the `CaptureTimestampRecord` array persisted in
+`metadata_extra_json` — is the single stored capture-timestamp truth. Every date
+column is a *projection* of it, derived where it is written:
+
+- `CaptureWallClock.select(from:)` → `capture_wall_compact` / `capture_wall_precision`,
+  the naming fact (ENR-012): the library's `captureWallClock`, which takes local-authority
+  times only.
+- `CaptureTimestamps(records:).captureInstant` → `capture_instant_unix`, the library's capture
+  instant (`CaptureTimestamps.instantPrecedence`). `best_capture_local` orders by the
+  capture wall and, where a file has none, reads this instant (else the file's dates) in
+  the zone Otos assumed for it (ENR-003, ADR 0039).
+
+`EnrichmentResult` previously carried a second copy of those four instants as
+`EnrichmentTimestampFacts`, and `ReusableEnrichmentOverlay` carried them again
+alongside the same records. Production could not diverge — both halves derived
+from one upstream `CaptureTimestamps` — but nothing *kept* them in agreement, and
+any constructed value was free to contradict itself. Fixtures did: one asserted
+best-date ordering from an absolute fact while its records said the asset had no
+timestamps at all, and another paired a record with `instant: nil` against a fact
+claiming a specific instant. Both states are unreachable through the enricher.
+
+Roles are named by `CaptureTimestampRole`, shared by the producer and both
+projections. `CaptureTimestampRecord.role` stays a `String` so persisted JSON can
+decode a role this build does not know rather than failing.
+
+Import overlay reuse clones the records and re-derives both projections at the
+destination, rather than copying the source row's already-projected columns.
+`fetchReusableEnrichmentOverlay` already required `metadata_extra_json` to be
+present, and ENR-012's own migration already backfills the capture wall from that
+JSON, so deriving the ordering columns from the same place is the existing
+storage contract rather than a new dependency.
 
 ## Consequences
 
@@ -763,7 +783,47 @@ Rejected with the walk cursor (`docs/research/2026-11-16-plan-0116-due-diligence
   same timeout and attributed in diagnostics, but Otos still cannot guarantee a
   third-party provider will materialize a file before the timeout.
 
-## Retirement Proof
+### Living Documentation Impact
+
+- ADR 0008 — point 6 and the MECE cloud-materialization bullet amended
+  to permit eager full-library materialization and reference this ADR.
+- `CLAUDE.md` — the cloud-materialization baseline paragraph amended the same way.
+- `docs/requirements.md` — add ENR-001…ENR-010 (Current); update APP-001, APP-006,
+  APP-009, APP-010, and ARC-034.
+- The enrichment implementation spec this ADR is the decision record for, the spec that
+  changes the thumbnail private file format to JPEG and documents manual old-thumbnail
+  deletion, and the spec that records the one-second provider re-request cadence and durable
+  result attribution fields: all three were deleted with the specs folder, and their decisions
+  live here and in requirements.
+- `docs/index.md` — register this ADR.
+- `docs/architecture.md` — add the enrichment data flow and the coordinator's role.
+- ENRICHMENT-IMPLEMENTATION-PLAN.md — deleted (its decisions now live here and
+  in requirements).
+
+## Confirmation
+
+- ENR-001 and ENR-011 (every item enriched, viewport first): `EnrichmentCoordinatorTests`,
+  `CatalogStoreEnrichmentClaimTests`, `EnrichmentScheduleTests`.
+- ENR-002 and ENR-010 (tile rendering, no media I/O on the MainActor):
+  `MediaAssetTilePresentationTests`, `TileContentStoreTests`, `ImageMemoryTests`,
+  `MediaGridPaintInvariantTests`.
+- ENR-004 (thumbnails are app-owned files): `ThumbnailStoreTests`,
+  `CatalogStoreThumbnailLifecycleTests`, `DerivedFileLifecycleTests`.
+- ENR-005, ENR-006 and ENR-007 (cold metadata, disjoint columns, per-product staleness):
+  `CatalogStoreEnrichmentTests`, `MetadataRefresherTests`, `MediaEnricherTests`.
+- ENR-008, ENR-009 and ENR-014 (eager materialization, claiming, routing):
+  `MaterializationCoordinatorTests`, `FreeSpaceLedgerTests`, `EnrichmentAdmissionPolicyTests`,
+  `EnrichmentCoordinatorTests`.
+- ENR-012 and ENR-003 (capture timestamps and their projections):
+  `CatalogStoreSchemaMigrationTests`, `CaptureInstantTests`, `CaptureLocalTimeTests`.
+- ENR-029 and ENR-031 (undecodable stills and videos): `DecodeVerdictTests`, `VideoFaceTests`.
+- ENR-034 (a cloud-only original that owes only its digest): `DigestDownloadsTests`.
+- ENR-027 and ENR-032 (walks read covering indexes): `CandidateWalkTests`,
+  `CatalogStoreQueryPlanTests`.
+- ARC-034 (the materialization gate before byte reads): `FileMaterializationTests`,
+  `MediaEnricherTests`.
+
+## Retirement proof
 
 This ADR adds enrichment storage; it retires the placeholder-grid framing that the
 grid shows no derived products. Updated, not deleted: requirements APP-001,
@@ -774,58 +834,12 @@ materialization and to point here for the enrichment specifics. No schema or typ
 was removed by ADR 0010's clean schema reset; there is no migration compatibility
 path for pre-user enrichment schema changes.
 
-## Living Documentation Impact
+Retiring this decision would need a measured case it cannot meet: a cross-asset metadata
+feature whose queries the scalar columns and detail JSON cannot serve, a thumbnail format
+shown correct for every input the JPEG path handles, or a trace showing derived work cannot
+keep up without a maintained backlog, recorded in a superseding ADR.
 
-- ADR 0008 — point 6 and the MECE cloud-materialization bullet amended
-  to permit eager full-library materialization and reference this ADR.
-- `CLAUDE.md` — the cloud-materialization baseline paragraph amended the same way.
-- `docs/requirements.md` — add ENR-001…ENR-010 (Current); update APP-001, APP-006,
-  APP-009, APP-010, and ARC-034.
--  — the enrichment
-  implementation spec this ADR is the decision record for.
--  — changes the thumbnail
-  private file format to JPEG and documents manual old-thumbnail deletion.
-  one-second provider re-request cadence and durable result attribution fields.
-- `docs/index.md` — register this ADR.
-- `docs/architecture.md` — add the enrichment data flow and the coordinator's role.
-- ENRICHMENT-IMPLEMENTATION-PLAN.md — deleted (its decisions now live here and
-  in requirements).
-
-## Capture Timestamps: One Stored Truth, Two Projections
-
-`AssetMetadata.timestamps` — the `CaptureTimestampRecord` array persisted in
-`metadata_extra_json` — is the single stored capture-timestamp truth. Every date
-column is a *projection* of it, derived where it is written:
-
-- `CaptureWallClock.select(from:)` → `capture_wall_compact` / `capture_wall_precision`,
-  the naming fact (ENR-012): the library's `captureWallClock`, which takes local-authority
-  times only.
-- `CaptureTimestamps(records:).captureInstant` → `capture_instant_unix`, the library's capture
-  instant (`CaptureTimestamps.instantPrecedence`). `best_capture_local` orders by the
-  capture wall and, where a file has none, reads this instant (else the file's dates) in
-  the zone Otos assumed for it (ENR-003, ADR 0039).
-
-`EnrichmentResult` previously carried a second copy of those four instants as
-`EnrichmentTimestampFacts`, and `ReusableEnrichmentOverlay` carried them again
-alongside the same records. Production could not diverge — both halves derived
-from one upstream `CaptureTimestamps` — but nothing *kept* them in agreement, and
-any constructed value was free to contradict itself. Fixtures did: one asserted
-best-date ordering from an absolute fact while its records said the asset had no
-timestamps at all, and another paired a record with `instant: nil` against a fact
-claiming a specific instant. Both states are unreachable through the enricher.
-
-Roles are named by `CaptureTimestampRole`, shared by the producer and both
-projections. `CaptureTimestampRecord.role` stays a `String` so persisted JSON can
-decode a role this build does not know rather than failing.
-
-Import overlay reuse clones the records and re-derives both projections at the
-destination, rather than copying the source row's already-projected columns.
-`fetchReusableEnrichmentOverlay` already required `metadata_extra_json` to be
-present, and ENR-012's own migration already backfills the capture wall from that
-JSON, so deriving the ordering columns from the same place is the existing
-storage contract rather than a new dependency.
-
-## Reversal Plan
+## Reversal plan
 
 If metadata must become resident (a cross-asset metadata feature ships), add a
 resident sparse structure or additional SQL indexes in a new spec and keep the

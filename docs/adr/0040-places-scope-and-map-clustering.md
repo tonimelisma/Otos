@@ -1,9 +1,9 @@
-# ADR 0040: Places is a scope whose presentation is a map
+# 0040. Places is a scope whose presentation is a map
 
-- Status: Accepted
+- Status: accepted
 - Date: 2026-10-31
 
-## Context
+## Context and problem
 
 Every enriched asset already carries a stored primary location
 (`asset_metadata.primary_latitude/longitude/altitude_meters`), promoted by
@@ -24,7 +24,7 @@ defaults into it. That is confusing from the user's side — the same map reacha
 ways with slightly different contents, and a mode that inherits sort, zoom and the day
 bar, all meaningless on a map, so every one needs a disabled state.
 
-## MECE Decision Scope
+### MECE Decision Scope
 
 This ADR owns: what the Places and place scopes mean; where the map's content and its
 clusters are computed; how the sidebar, toolbar and view modes behave while the map
@@ -36,6 +36,147 @@ It references but does not own: scope resolution and the sidebar default policy 
 0014); the query descriptor and scope predicate (ADR 0011, ADR 0010); the browser
 place saved at quit (ADR 0031); the owner-state rules the cluster lane follows (ADR
 0032); thumbnail storage (ADR 0009); the no-blank grid rule (ADR 0006).
+
+## Decision drivers
+
+- One path to one map: the user can always predict what the map shows.
+- Scope and presentation stay separate, and one owner decides what the detail pane is.
+- Order and counts never disagree about what Places holds.
+- An area's photos are reachable at whatever zoom the user stopped at.
+- No location services, no reverse geocoding, no inferred locations: unknown stays unknown.
+
+## Considered options
+
+Where the map lives:
+
+### Places is a scope whose presentation is the map (chosen)
+
+- Good: one row, one map; the filter and sort keep their meaning, and nothing is disabled but
+  the view-mode switcher.
+- Bad: "show me where this card or batch was shot" is not reachable; the map always covers the
+  fixed libraries.
+- Failure modes: none the ADR records beyond that gap; a contextual command could add it.
+
+### A fourth view mode, Map, over any scope
+
+- Good: Lightroom's model; "where was this card shot" is answerable.
+- Bad: inherits sort, zoom and the day bar; needs a disabled or empty state for every scope
+  with nothing located; a fourth glyph in the mode picker is not discoverable. Combined with a
+  Places row it is two paths to one map.
+- Failure modes: the user cannot predict which of two maps they are looking at.
+
+### Both a Places row and a Map mode
+
+- Good: both models at once.
+- Bad: rejected for the reason above; this ADR's decision replaced it before any code was
+  written.
+- Failure modes: the same map reachable two ways with slightly different contents.
+
+How a stack is reached and opened:
+
+### A click zooms into a stack, a double-click opens it as its counted members (chosen)
+
+- Good: the easiest gesture does the most; an area's photos open at any zoom; the grid shows
+  exactly what the count said.
+- Bad: the second click needs gesture routing (`MapMouseDownMonitor`), not hit-testing.
+- Failure modes: a stack whose members share one coordinate cannot split, so a click opens it.
+
+### Only one coordinate opens as a grid
+
+- Good: none the ADR records beyond a simpler rule.
+- Bad: photos taken a few meters apart never share a coordinate, so reaching them took one
+  double-click per zoom step — seventeen in one count (2026-11-01). Photos, Mylio and
+  Lightroom Classic's Visible on Map filter all show an area's photos at whatever zoom the
+  user stopped at.
+- Failure modes: an area's photos are out of reach without many zoom steps.
+
+The first build opened a grid only from a stack whose members shared one coordinate, and
+zoomed every other stack by at most a quarter of the viewport.
+
+### Photos' clicks: a click does nothing, a double-click zooms
+
+- Good: Photos' own gestures.
+- Bad: the selection a stack click made was barely visible on the map (an accent border, the
+  per-item controls, where Loupe began), so the easiest gesture did the least, and reaching an
+  area's photos took a zoom per double-click then a mode switch. Every other clustering map
+  zooms on a click.
+- Failure modes: a click that seems to do nothing.
+
+The first build took Photos' double-click to zoom and gave the click to selection.
+
+### Opening a stack as the box of its members
+
+- Good: one leaf kind, `mapArea`, persisted like the visible area.
+- Bad: stacks merge neighbouring cells, so the box of one stack's members can hold another
+  stack's items.
+- Failure modes: the grid would not show what the count said.
+
+### Photos' Map / Grid toggle as its own control
+
+- Good: Photos' exact chrome.
+- Bad: a second segmented control beside the view-mode picker, both choosing what the detail
+  pane shows; Grid would be a fourth way to say what the picker's Grid says. Otos's picker and
+  Back to Map already carry both halves of the toggle.
+- Failure modes: two controls that disagree about what the pane shows.
+
+Where clustering runs:
+
+### A ViewModel-owned cluster lane over Projection's located items, with SwiftUI `Map` (chosen)
+
+- Good: the camera, which changes with every pan, stays window state; `MapClusterPolicy` is
+  pure and unit-tested; pans cluster from memory.
+- Bad: about a hundred lines of clustering Otos owns.
+- Failure modes: if SwiftUI annotations cannot keep up, AppKit's `MKMapView` is the fallback
+  (Reversal plan).
+
+### Clustering in Projection
+
+- Good: one publication path.
+- Bad: couples catalog publication to the camera; every pan would be a Projection pass against
+  the Store's cadence rules; the Store would be asked the same located set repeatedly.
+- Failure modes: pans throttled by publication cadence.
+
+### MapKit's own clustering (`MKAnnotationView.clusteringIdentifier`)
+
+- Good: free, animated.
+- Bad: AppKit only (`MKMapView`), while the macOS 27 SDK's SwiftUI `Map` has `Annotation`,
+  `MapZoomStepper`, `MapScaleView`, `MapCameraPosition` and `onMapCameraChange` but no
+  clustering. ARC-001 prefers SwiftUI; the policy is a hundred lines and unit-tested; AppKit
+  remains the fallback if measurement shows SwiftUI annotations cannot keep up.
+- Failure modes: none the ADR records beyond leaving SwiftUI.
+
+How the located rows are read:
+
+### Through `idx_asset_metadata_location`, one ordered read with the coordinates (chosen)
+
+- Good: 2,778 pages for 50,000 located rows of a reference-shaped catalog of 166,000.
+- Bad: one more index (schema v63).
+- Failure modes: none the ADR records.
+
+### Joining `asset_metadata` by its key alone
+
+- Good: no index; measured on a 16,254-row catalog in 30 ms warm.
+- Bad: at the reference size it is most of Places' first paint: the row that holds the
+  coordinate also holds the metadata record, so the join read nearly the whole table — 59,151
+  pages for 50,000 located rows of a reference-shaped catalog of 166,000, against 2,778 with
+  `idx_asset_metadata_location`, which holds the key and the coordinate of the located rows
+  (`docs/research/2026-11-15-places-first-paint.md`).
+- Failure modes: a slow first paint of Places on a large library.
+
+The first build joined each located row's `asset_metadata` row by key and rejected an index.
+An area joins through the same index and reads a table row, for the virtual place cells it
+tests, only for a row the index finds inside its latitudes.
+
+### Each viewport's stacks read as an aggregate of the visible cells
+
+- Good: a read the size of the stacks drawn rather than of the located rows.
+- Bad: the first paint is the entry fit, which by construction shows every located item, so
+  an aggregate there tests every located row as the order does and read 64,718 pages against
+  the order's 59,151; it would read again on every pan and zoom, which cluster from memory
+  today; and SQL cannot reproduce a stack's identity — its front photo under any sort, the
+  stack and Live Photo rules, a search's ranking — without the rows' order
+  (`docs/research/2026-11-15-places-first-paint.md`).
+- Failure modes: a read on every pan, and stacks whose front photo disagrees with the sort.
 
 ## Decision
 
@@ -136,97 +277,6 @@ Map view mode.
   place names are ADR 0051's), never edits a location, never infers one. Unknown stays
   unknown: an item without a stored location is left off, not placed.
 
-## Alternatives Considered
-
-### A fourth view mode, Map, over any scope
-
-Pros: Lightroom's model; "where was this card shot" is answerable.
-
-Cons: inherits sort, zoom and the day bar; needs a disabled or empty state for every
-scope with nothing located; a fourth glyph in the mode picker is not discoverable.
-Combined with a Places row it is two paths to one map.
-
-Failure mode: the user cannot predict which of two maps they are looking at.
-
-### Both a Places row and a Map mode
-
-Rejected for the reason above; this ADR's decision replaced it before any code was
-written.
-
-### Only one coordinate opens as a grid
-
-The first build opened a grid only from a stack whose members shared one coordinate,
-and zoomed every other stack by at most a quarter of the viewport.
-
-Cons: photos taken a few meters apart never share a coordinate, so reaching them took
-one double-click per zoom step — seventeen in one count (2026-11-01). Photos, Mylio
-and Lightroom Classic's Visible on Map filter all show an area's photos at whatever
-zoom the user stopped at.
-
-### Photos' clicks: a click does nothing, a double-click zooms
-
-The first build took Photos' double-click to zoom and gave the click to selection.
-
-Cons: the selection a stack click made was barely visible on the map (an accent border,
-the per-item controls, where Loupe began), so the easiest gesture did the least, and
-reaching an area's photos took a zoom per double-click then a mode switch. Every other
-clustering map zooms on a click.
-
-### Opening a stack as the box of its members
-
-Pros: one leaf kind, `mapArea`, persisted like the visible area.
-
-Cons: stacks merge neighbouring cells, so the box of one stack's members can hold another
-stack's items, and the grid would not show what the count said.
-
-### Photos' Map / Grid toggle as its own control
-
-Pros: Photos' exact chrome.
-
-Cons: a second segmented control beside the view-mode picker, both choosing what the
-detail pane shows; Grid would be a fourth way to say what the picker's Grid says.
-Otos's picker and Back to Map already carry both halves of the toggle.
-
-### Clustering in Projection
-
-Pros: one publication path.
-
-Cons: couples catalog publication to the camera; every pan would be a Projection pass
-against the Store's cadence rules; the Store would be asked the same located set
-repeatedly.
-
-### MapKit's own clustering (`MKAnnotationView.clusteringIdentifier`)
-
-Pros: free, animated.
-
-Cons: AppKit only (`MKMapView`), while the macOS 27 SDK's SwiftUI `Map` has
-`Annotation`, `MapZoomStepper`, `MapScaleView`, `MapCameraPosition` and
-`onMapCameraChange` but no clustering. ARC-001 prefers SwiftUI; the policy is a
-hundred lines and unit-tested; AppKit remains the fallback if measurement shows
-SwiftUI annotations cannot keep up.
-
-### Joining `asset_metadata` by its key alone
-
-The first build joined each located row's `asset_metadata` row by key and rejected an index,
-measured on a 16,254-row catalog in 30 ms warm. At the reference size it is most of Places'
-first paint: the row that holds the coordinate also holds the metadata record, so the join
-read nearly the whole table — 59,151 pages for 50,000 located rows of a reference-shaped
-catalog of 166,000, against 2,778 with `idx_asset_metadata_location`, which holds the key and
-the coordinate of the located rows (`docs/research/2026-11-15-places-first-paint.md`). An
-area joins through the same index and reads a table row, for the virtual place cells it tests,
-only for a row the index finds inside its latitudes.
-
-### Each viewport's stacks read as an aggregate of the visible cells
-
-Pros: a read the size of the stacks drawn rather than of the located rows.
-
-Cons: the first paint is the entry fit, which by construction shows every located item, so
-an aggregate there tests every located row as the order does and read 64,718 pages against
-the order's 59,151; it would read again on every pan and zoom, which cluster from memory
-today; and SQL cannot reproduce a stack's identity — its front photo under any sort, the
-stack and Live Photo rules, a search's ranking — without the rows' order
-(`docs/research/2026-11-15-places-first-paint.md`).
-
 ## Consequences
 
 - The sidebar gains one top-level row, Places, with the other ways to browse the whole
@@ -243,12 +293,7 @@ stack and Live Photo rules, a search's ranking — without the rows' order
 - Keyboard: the stacks are mouse-driven; the keyboard path to the photos is the grid
   (the place leaf, or any other scope). Tab reaches the zoom stepper and the toolbar.
 
-## Retirement Proof
-
-Nothing is replaced. The empty-state drawing moved from `MediaGridView` to the shared
-`CatalogMediaEmptyStateView`; the badge color moved into `DesignPalette.badge`.
-
-## Living Documentation Impact
+### Living Documentation Impact
 
 - `docs/requirements.md`: APP-057, APP-058 added; APP-002, APP-013, APP-016, APP-019,
   APP-043, ARC-022 amended.
@@ -257,7 +302,27 @@ Nothing is replaced. The empty-state drawing moved from `MediaGridView` to the s
 - `docs/research/2026-10-31-map-views-in-photo-managers.md`.
 - the idea pile ([issue #52](https://github.com/tonimelisma/Otos/issues/52)): reverse geocoding, geotag editing, nearby, show-on-map.
 
-## Reversal Plan
+## Confirmation
+
+APP-057 is validated by `OtosTests/CatalogPlacesScopeTests.swift`,
+`OtosTests/MapClusterPolicyTests.swift`, `OtosTests/SidebarSelectionPolicyTests.swift`,
+`OtosTests/CatalogStoreQueryPlanTests.swift` (the location index) and
+`OtosTests/CatalogWindowViewModelMapTests.swift`; APP-058 by
+`OtosTests/MapMouseDownTests.swift`, `OtosTests/ViewModePickerTests.swift`,
+`OtosTests/MapClusterPolicyTests.swift` and `OtosTests/CatalogWindowViewModelMapTests.swift`.
+Review rule: a location request, reverse geocoding or an inferred location on the map
+contradicts this ADR.
+
+## Retirement proof
+
+Nothing is replaced. The empty-state drawing moved from `MediaGridView` to the shared
+`CatalogMediaEmptyStateView`; the badge color moved into `DesignPalette.badge`.
+
+Retired only if the map must show an arbitrary scope (see Reversal plan), or if the product
+adds location editing or reverse geocoding to the map; either needs APP-057 and APP-058
+changed in a superseding ADR.
+
+## Reversal plan
 
 If the map must show an arbitrary scope, add the location dimension to any scope's
 predicate (the plumbing is scope-agnostic) and a presentation choice on the descriptor

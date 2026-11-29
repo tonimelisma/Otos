@@ -1,9 +1,9 @@
-# ADR 0042: Duplicates are a projection over digests and authored overlay
+# 0042. Duplicates are a projection over digests and authored overlay
 
-- Status: Accepted
+- Status: accepted
 - Date: 2026-10-31
 
-## Context
+## Context and problem
 
 Libraries collect extra copies of the same files: a second import of one card, a Finder
 duplicate, a backup library that mirrors another, a download saved twice. Otos already
@@ -11,6 +11,215 @@ holds a content digest for every library file it has read (ADR 0018) and everyth
 user authored per copy: curation, edit recipes, and `.xmp` / `.srt` companions. The
 design study `docs/research/2026-10-31-duplicate-detection.md` and its two adversarial
 reviews set the product rules, and plan 0109 the increments.
+
+## Decision drivers
+
+- A duplicate is a fact the digests already state; Otos keeps no second identity for it.
+- No default loses work, and no click, rule or default can move a photo's only bytes.
+- A mirror the user keeps on purpose is not waste.
+- Separate captures (a burst) are never grouped as copies; unknown is not agreement.
+- The window never waits for a build, and a build costs what changed.
+
+## Considered options
+
+The alternatives answer five questions. Each group starts with the chosen answer.
+
+Which libraries a group may span:
+
+### Within each library, unless the user widens it in Settings (chosen)
+
+- Good: a mirror the user keeps on purpose adds no groups; the copies within a library that
+  are waste stay visible.
+- Bad: copies across libraries are found only after the user opts in.
+- Failure modes: with the reach widened, a group spanning libraries keeps the best copy in
+  each until a folder rule keeps one side.
+
+### Listing copies across libraries by default (2026-11-14 to 2026-11-15)
+
+- Good: every copy anywhere is found without a setting.
+- Bad: a mirror the user keeps on purpose filled the list with pairs nobody wants removed.
+- Failure modes: it hid the copies within a library that are waste.
+
+### Leaving mirrors out by recognising them (a folder set whose every file has a twin)
+
+- Good: no preference to set.
+- Bad: a guess about intent; a backup library the user is consolidating looks the same. One
+  stated preference decides it.
+- Failure modes: a library the user wants consolidated is silently left out.
+
+### Leaving out only an external asset whose path pairing is recorded
+
+- Good: a narrower exclusion.
+- Bad: the pairing is not stored per asset, and an external asset whose digest came from a
+  download may still be a file a library holds at another path; it holds no bytes of its own
+  either way.
+- Failure modes: a mirror offered as a copy before its pairing is learned.
+
+### Offering a mirror pair one way only (keep the file)
+
+- Good: the mirror could never be kept in place of the file.
+- Bad: the pair is one photo, not waste; a group of one file and its mirror has nothing to
+  clean up.
+- Failure modes: groups that offer nothing to clean up.
+
+### Keeping the reach in the window's query request
+
+- Good: the reach travels with the rest of the request.
+- Bad: the Duplicates scopes and the build would each need it threaded through; the Store
+  already answers what a duplicate is for both.
+- Failure modes: the scope and the build disagree about the reach.
+
+How groups are kept and built:
+
+### A projection over current digests, built by its own owner with an in-process memory (chosen)
+
+- Good: no second identity to go stale; a build costs what changed; the window never waits
+  for a build.
+- Bad: the first build after launch reads everything once.
+- Failure modes: `duplicates` is nil until the first build, and the list draws nothing rather
+  than claiming "No duplicates".
+
+### A duplicate-group table with IDs
+
+- Good: groups addressable without a build.
+- Bad: a second identity for facts the digests already state.
+- Failure modes: it would go stale with every scan.
+
+### Persisting the last build's groups or pairs so a launch reads nothing
+
+- Good: a launch shows groups at once.
+- Bad: a second copy of the catalog's truth (ADR 0005 rejects a persisted last answer); a
+  launch's one narrow read costs what the compared stills are.
+- Failure modes: stale after any change made while the app was closed.
+
+### A trigger-maintained log of the rows whose same-photo inputs changed
+
+- Good: proportional work per changed row.
+- Bad: a second copy of every column the reads name, kept by triggers on every enrichment
+  write; the narrow read already costs what the compared stills are, and a stamp says which
+  evidence moved.
+- Failure modes: a trigger that misses a column the reads name.
+
+### Keeping the copies a group lists with the evidence, by a stamp
+
+- Good: a build that moved nothing would read no copies.
+- Bad: a copy's facts (choice, edit, companions, sizes, dates) span many columns and a second
+  table; a stamp over them would be a second list to keep right. They are read for the
+  group's members alone, every build.
+- Failure modes: a copy shown with a stale choice, edit or companion.
+
+What a group keeps by default:
+
+### Every group has a default, work is carried, and each library keeps its own (chosen)
+
+- Good: the act counts every group from the start, and no default loses work.
+- Bad: groups whose work cannot be combined still wait for a click.
+- Failure modes: none the ADR records beyond a waiting group, whose header names the conflict.
+
+### Preselect across libraries by sidebar order
+
+- Good: a default for every group spanning libraries.
+- Bad: empties a mirror library in one unread bulk act (review finding 1). A library goes only
+  when the user picks it in its folder rule.
+- Failure modes: a whole library moved to the Trash unread.
+
+### Let groups with authored work, or versions of the same photo, wait without a default
+
+- Good: the user decides every group that holds work.
+- Bad: nothing in the act's count until the user decides each group; competitors default
+  every group (Photos, Lightroom web, PhotoSweeper, Mylio). Carrying the work makes a default
+  safe.
+- Failure modes: a list that does nothing until every group is visited.
+
+How the list is laid out and a copy is chosen:
+
+### Sections by attention; one click on a photo, or one rule per folder set (chosen)
+
+- Good: the few groups that need a person come first; a rule sits on the header of what it
+  decides; a tag on the photo says what stays.
+- Bad: three sections and folder-set buckets to lay out on every build.
+- Failure modes: none the ADR records; no act of the user's moves a group in the list.
+
+### One list of every group, newest first, with the folder rules in a block above it (2026-11-04 to 2026-11-14)
+
+- Good: one familiar browsing order.
+- Bad: date is a browsing order: the few groups that need a person sat among hundreds that
+  need nobody, a rule sat a scroll away from what it decided, and identical copies drew the
+  same picture twice with the one thing that differed, the name, in a tooltip.
+- Failure modes: the groups that need a person are missed.
+
+### A folder rule that also decides versions of one photo in that folder
+
+- Good: one rule covers more groups.
+- Bad: the rule's control sits on the exact copies' header; reaching into another section is
+  action at a distance, on the groups whose files differ most.
+- Failure modes: a version of a photo trashed by a rule set for identical copies.
+
+### A Keep checkbox per copy (the 2026-11-02 design)
+
+- Good: an explicit control per copy.
+- Bad: shipped as a list of rows, then as tiles; both were rejected on sight. A tag on the
+  photo and a click on it say the same thing with nothing to read.
+- Failure modes: none beyond the reading it costs.
+
+### Photos' Merge (built 2026-11-04, never merged)
+
+- Good: Photos' own model.
+- Bad: it hides which copy stays and offers no way to choose it short of a context menu, where
+  a clean way to choose was asked for.
+- Failure modes: the user cannot see or choose which copy stays.
+
+### Library pair summary rows
+
+- Good: one row per pair of libraries.
+- Bad: a folder set covers them: two folders in two libraries are one of its cases, with
+  `Both` as the default.
+- Failure modes: none beyond a second way to say a folder rule.
+
+### Hold groups found mid-visit behind `N more found · Show`
+
+- Good: the list does not change under the user.
+- Bad: a second answer to "which groups exist", besides the published state. The list shows
+  every duplicate, always (2026-11-01).
+- Failure modes: it snapshotted the catalog before its first load at launch and hid every
+  group behind `0 photos · 164 more found`.
+
+### Rules that apply across the whole library at once
+
+- Good: one rule clears everything.
+- Bad: a folder is the unit a user knows ("my imports folder", "the backup"); a library-wide
+  rule would decide groups the user has not looked at in folders they did not name.
+- Failure modes: copies trashed in folders the user never named.
+
+How the act is taken:
+
+### One undoable `Move N Copies to Trash`, ⌘⌫ and Space, no confirmation (chosen)
+
+- Good: the ordinary Move to Trash path, its download question, queue and undo; every fate is
+  on screen before the click.
+- Bad: none the ADR records.
+- Failure modes: a wrong move is undone like any Move to Trash.
+
+### Return as the bulk act's key
+
+- Good: a familiar default-button key.
+- Bad: Return opens a group; a bulk move must not be one keystroke from a list.
+- Failure modes: a bulk move by accident.
+
+### A confirmation before the act
+
+- Good: one more chance to stop.
+- Bad: every Keep and Trash is on screen before the click, the act is the ordinary undoable
+  Move to Trash, and the HIG reserves alerts for uncommon acts that cannot be undone
+  (DES-076).
+- Failure modes: an alert the user learns to dismiss.
+
+### Single-letter shortcuts for Keep
+
+- Good: one key per photo.
+- Bad: P, U and X already mean curation choices; one key never means two things. Space keeps
+  the selected photo.
+- Failure modes: a key that curates in one place and keeps in another.
 
 ## Decision
 
@@ -170,42 +379,7 @@ ordinary act and finishes as one: the file goes to the system Trash, and Undo or
 returns it. Two copies of one photo hold one choice (ADR 0054), so identical copies never wait
 on two different choices; versions of one photo still can.
 
-## Rejected alternatives
-
-| Alternative | Why rejected |
-| --- | --- |
-| Listing copies across libraries by default (2026-11-14 to 2026-11-15) | A mirror the user keeps on purpose filled the list with pairs nobody wants removed, and hid the copies within a library that are waste. |
-| Leaving mirrors out by recognising them (a folder set whose every file has a twin) | A guess about intent; a backup library the user is consolidating looks the same. One stated preference decides it. |
-| Leaving out only an external asset whose path pairing is recorded | The pairing is not stored per asset, and an external asset whose digest came from a download may still be a file a library holds at another path; it holds no bytes of its own either way. |
-| Offering a mirror pair one way only (keep the file) | The pair is one photo, not waste; a group of one file and its mirror has nothing to clean up. |
-| Keeping the reach in the window's query request | The Duplicates scopes and the build would each need it threaded through; the Store already answers what a duplicate is for both. |
-| A duplicate-group table with IDs | A second identity for facts the digests already state; it would go stale with every scan. |
-| Persisting the last build's groups or pairs so a launch reads nothing | A second copy of the catalog's truth, stale after any change made while the app was closed (ADR 0005 rejects a persisted last answer); a launch's one narrow read costs what the compared stills are. |
-| A trigger-maintained log of the rows whose same-photo inputs changed | Proportional work per changed row, but a second copy of every column the reads name, kept by triggers on every enrichment write; the narrow read already costs what the compared stills are, and a stamp says which evidence moved. |
-| Keeping the copies a group lists with the evidence, by a stamp | A copy's facts (choice, edit, companions, sizes, dates) span many columns and a second table; a stamp over them would be a second list to keep right. They are read for the group's members alone, every build. |
-| Preselect across libraries by sidebar order | Empties a mirror library in one unread bulk act (review finding 1). A library goes only when the user picks it in its folder rule. |
-| Let groups with authored work, or versions of the same photo, wait without a default | Nothing in the act's count until the user decides each group; competitors default every group (Photos, Lightroom web, PhotoSweeper, Mylio). Carrying the work makes a default safe. |
-| One list of every group, newest first, with the folder rules in a block above it (2026-11-04 to 2026-11-14) | Date is a browsing order: the few groups that need a person sat among hundreds that need nobody, a rule sat a scroll away from what it decided, and identical copies drew the same picture twice with the one thing that differed, the name, in a tooltip. |
-| A folder rule that also decides versions of one photo in that folder | The rule's control sits on the exact copies' header; reaching into another section is action at a distance, on the groups whose files differ most. |
-| A Keep checkbox per copy (the 2026-11-02 design) | Shipped as a list of rows, then as tiles; both were rejected on sight. A tag on the photo and a click on it say the same thing with nothing to read. |
-| Photos' Merge (built 2026-11-04, never merged) | It hides which copy stays and offers no way to choose it short of a context menu, where a clean way to choose was asked for. |
-| Library pair summary rows | A folder set covers them: two folders in two libraries are one of its cases, with `Both` as the default. |
-| Hold groups found mid-visit behind `N more found · Show` | A second answer to "which groups exist", besides the published state. It snapshotted the catalog before its first load at launch and hid every group behind `0 photos · 164 more found`. The list shows every duplicate, always (2026-11-01). |
-| Return as the bulk act's key | Return opens a group; a bulk move must not be one keystroke from a list. |
-| A confirmation before the act | Every Keep and Trash is on screen before the click, the act is the ordinary undoable Move to Trash, and the HIG reserves alerts for uncommon acts that cannot be undone (DES-076). |
-| Rules that apply across the whole library at once | A folder is the unit a user knows ("my imports folder", "the backup"); a library-wide rule would decide groups the user has not looked at in folders they did not name. |
-| Single-letter shortcuts for Keep | P, U and X already mean curation choices; one key never means two things. Space keeps the selected photo. |
-
-## Consequences
-
-- Duplicates appear as digests arrive, because enrichment hashes libraries in the
-  background (ENR-013). A library whose files are not yet hashed shows no groups for
-  them, and the list claims nothing about them. A cloud-only file is downloaded for its
-  digest (ADR 0009 §12), so an exact copy among cloud-only files is found once both copies
-  have been downloaded and read.
-- The bar shows file sizes, as the trash bar does. Whether a move needs a download is
-  asked at act time by APP-045, not predicted in the bar.
-## Same photo
+### Same photo
 
 Versions of one photo — resized, re-encoded, metadata stripped — are different bytes of one
 capture. They are found by pixels, confirmed by pixels, and kept apart from separate
@@ -307,3 +481,38 @@ MediaMetadata 0.9's new fields are backfilled the way new library fields always 
 
 - `DuplicateGroupID.samePhoto` names a group by its members, and its leaf scope selects
   them explicitly (`ContentConstraint.members`).
+
+## Consequences
+
+- Duplicates appear as digests arrive, because enrichment hashes libraries in the
+  background (ENR-013). A library whose files are not yet hashed shows no groups for
+  them, and the list claims nothing about them. A cloud-only file is downloaded for its
+  digest (ADR 0009 §12), so an exact copy among cloud-only files is found once both copies
+  have been downloaded and read.
+- The bar shows file sizes, as the trash bar does. Whether a move needs a download is
+  asked at act time by APP-045, not predicted in the bar.
+
+## Confirmation
+
+APP-060 is validated by `OtosTests/DuplicatesTests.swift`,
+`OtosTests/CatalogStoreQueryPlanTests.swift`, `OtosTests/CatalogProjectionEmptyStateTests.swift`,
+`OtosTests/ImmichAccountCatalogTests.swift` and `OtosTests/BrowserPlaceTests.swift`; APP-061
+(versions of the same photo) by `OtosTests/SamePhotoTests.swift`,
+`OtosTests/DuplicatesBuildTests.swift`, `OtosTests/ImmichAccountCatalogTests.swift` and
+`OtosTests/BrowserPlaceTests.swift`; ENR-021 (render signatures) by
+`OtosTests/SamePhotoTests.swift`, `OtosTests/CatalogStoreQueryPlanTests.swift` and
+`OtosTests/ImmichAccountCatalogTests.swift`. Review rule: a stored group identity, or a
+default that drops work, contradicts this ADR.
+
+## Retirement proof
+
+Retired only if digests stop being current for every library file (ADR 0018), or if the
+product drops Duplicates; a different grouping (a stored group, a cross-library default)
+needs a superseding ADR with the mirror and burst cases shown safe.
+
+## Reversal plan
+
+Remove `DuplicatesProjection`, `DuplicateGroupPolicy`, `DuplicateResolution`, the Duplicates
+scopes and list, and `RenderSignatureRefresher`; a migration drops `duplicate_kept_pair` and
+the render-signature columns and indexes (v11, v67, v71). The digests stay, since ADR 0018
+needs them. APP-060 and APP-061 are retired.
