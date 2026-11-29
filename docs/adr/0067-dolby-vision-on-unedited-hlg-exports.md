@@ -133,7 +133,10 @@ The proof of concept's first version.
   frame without metadata; an `hvcC` length field too short for an RPU; a 32-bit box size,
   sample size or chunk offset that would overflow (a writer that changed box forms would move
   further bytes, so the file is refused rather than reshaped).
-- **Long work.** Generation reports seconds decoded; the export bar shows `Adding Dolby
+- **Long work.** Generation runs on a dispatch queue of its own, set as the task's executor
+  preference: AVFoundation's reader blocks its calling thread for each frame, and a pass on
+  the cooperative pool would hold one of its few threads for minutes (on CI's three-core
+  runner, parallel passes held all of them and starved the rest). It reports seconds decoded; the export bar shows `Adding Dolby
   Vision: 0:12 of 0:45` under its title and fills by them (DES-094). Each export request's
   work is a task the bar's Cancel cancels; generation stops at the next frame, the writer at
   its next 8 MB write, and the item's scratch folder goes with it (ADR 0038), so no partial

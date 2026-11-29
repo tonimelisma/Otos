@@ -2,6 +2,7 @@ import AVFoundation
 import CoreMedia
 import Foundation
 @testable import OtosKit
+import Synchronization
 import Testing
 
 /// The fixtures are local files, so nothing is ever fetched.
@@ -132,6 +133,36 @@ struct DolbyVisionExportTests {
         #expect(export.isCancelled)
         #expect(outcome == .cancelled)
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false)).isEmpty)
+    }
+
+    // Validates: MED-005
+    /// The metadata pass blocks its thread on every frame (AVFoundation's reader waits inside
+    /// each `next()`), so it runs on a queue of its own and never holds one of the cooperative
+    /// pool's threads: on a three-core runner, parallel passes held all of them and starved
+    /// the work they waited on. Its progress, reported from inside the pass, says where it ran.
+    @Test func theMetadataPassRunsOffTheCooperativePool() async throws {
+        let directory = try makeTestDirectory()
+        let original = directory.appending(path: "clip.mp4")
+        try await GeneratedVideoClip().write(to: original)
+        let folder = directory.appending(path: "Out", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let queues = Mutex<[String]>([])
+
+        let outcome = try await MediaExporter.export(
+            item(at: original, in: directory),
+            settings: .default,
+            to: folder,
+            materialization: localOriginals,
+            volumeCapacity: ampleVolumeCapacity,
+            progress: { _ in queues.withLock { $0.append(String(cString: __dispatch_queue_get_label(nil))) } }
+        )
+        guard case .exported = outcome else {
+            Issue.record("export ended \(outcome)")
+            return
+        }
+        let labels = queues.withLock { $0 }
+        #expect(!labels.isEmpty)
+        #expect(labels.allSatisfy { $0 == DolbyVisionExport.metadataQueueLabel }, "ran on \(Set(labels))")
     }
 
     // Validates: MED-005

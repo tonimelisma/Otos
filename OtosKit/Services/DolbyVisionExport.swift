@@ -220,6 +220,26 @@ nonisolated enum DolbyVisionExport {
         configuration.perFrameHDRDisplayMetadataPolicy = .generate
         configuration.sourceTrackIDForFrameTiming = video.trackID
         let duration = try await video.load(.timeRange).duration.seconds
+        // The reader blocks its thread inside every `next()` while the frame decodes, for the
+        // whole pass: minutes for a long 4K video. The pass therefore runs on a queue of its
+        // own, never on one of the cooperative pool's few threads, which every other task in
+        // the process shares (on a three-core machine, three passes held them all).
+        let queue = DispatchQueue(label: metadataQueueLabel, qos: .utility)
+        return try await withTaskExecutorPreference(queue) {
+            try await readFrames(asset: asset, video: video, configuration: configuration, duration: duration, progress: progress)
+        }
+    }
+
+    /// The label of the queue each metadata pass runs on.
+    static let metadataQueueLabel = "net.melisma.Otos.dolbyVision.metadata"
+
+    private static func readFrames(
+        asset: AVURLAsset,
+        video: AVAssetTrack,
+        configuration: AVVideoComposition.Configuration,
+        duration: Double,
+        progress: @Sendable (ExportItemProgress) -> Void
+    ) async throws -> (frames: [Frame], durationSeconds: Double) {
         let reader = try AVAssetReader(asset: asset)
         let output = AVAssetReaderVideoCompositionOutput(videoTracks: [video], videoSettings: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
