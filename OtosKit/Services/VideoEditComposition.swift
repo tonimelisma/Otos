@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreImage
 import Foundation
+import MediaMetadata
 import OSLog
 
 /// Video edit composition guide
@@ -21,54 +22,72 @@ import OSLog
 ///
 /// The composition keeps the source's color primaries, transfer function and matrix, so an
 /// HLG video's edit stays HLG and an SDR video's stays SDR (issue #7's "output matches the
-/// source"). A recipe that changes no pixel — neutral, or only a trim — needs no
-/// composition, and `make` returns nil: the video is drawn as recorded.
+/// source"). A camera log clip is the exception: its frames are converted to HLG BT.2020
+/// first (`LogConversion`, ADR 0066), so the edit acts on the converted picture and the
+/// composition is HLG. A recipe that changes no pixel — neutral, or only a trim — on a clip
+/// that is not log needs no composition, and `make` returns nil: the video is drawn as
+/// recorded.
 nonisolated enum VideoEditComposition {
     /// The composition that draws `asset` with `recipe`, or nil when the recipe changes no
-    /// pixel. Throws when the asset's video track cannot be read.
+    /// pixel and the clip is not log. Throws when the asset's video track cannot be read.
     static func make(for asset: AVAsset, recipe: EditRecipe) async throws -> AVVideoComposition? {
-        guard recipe.editsPixels else {
-            return nil
-        }
-        return try await make(for: VideoTrackFacts.read(asset), recipe: recipe)
+        try await make(for: VideoTrackFacts.read(asset), recipe: recipe)
     }
 
     /// The composition for a video whose track facts are already read: built at once, so a
     /// player can take a new one for every change of the edit.
     static func make(for track: VideoTrackFacts, recipe: EditRecipe) -> AVVideoComposition? {
-        guard recipe.editsPixels else {
+        let conversion = track.logEncoding.map(LogConversion.init)
+        guard recipe.editsPixels || conversion != nil else {
             return nil
         }
         var configuration = AVVideoComposition.Configuration()
         configuration.customVideoCompositorClass = VideoEditCompositor.self
         configuration.frameDuration = track.frameDuration
         configuration.renderSize = renderSize(of: recipe, upright: track.uprightSize)
-        configuration.colorPrimaries = track.colorPrimaries
-        configuration.colorTransferFunction = track.colorTransferFunction
-        configuration.colorYCbCrMatrix = track.colorYCbCrMatrix
+        if conversion != nil {
+            configuration.colorPrimaries = AVVideoColorPrimaries_ITU_R_2020
+            configuration.colorTransferFunction = AVVideoTransferFunction_ITU_R_2100_HLG
+            configuration.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_2020
+        } else {
+            configuration.colorPrimaries = track.colorPrimaries
+            configuration.colorTransferFunction = track.colorTransferFunction
+            configuration.colorYCbCrMatrix = track.colorYCbCrMatrix
+        }
         configuration.sourceTrackIDForFrameTiming = track.trackID
         configuration.instructions = [VideoEditInstruction(
             timeRange: CMTimeRange(start: .zero, duration: track.duration),
             trackID: track.trackID,
             preferredTransform: track.preferredTransform,
-            colorSpace: track.colorSpace,
-            recipe: recipe
+            colorSpace: conversion != nil ? Self.hlgSpace : track.colorSpace,
+            recipe: recipe,
+            logConversion: conversion,
+            fullRange: track.fullRange
         )]
         return AVVideoComposition(configuration: configuration)
     }
 
-    /// The frame that stands for an edited video in the grid and the loupe before it plays:
-    /// the first frame of its trimmed range, drawn through its edit, at most `longEdge`
-    /// pixels on its long edge, in SDR as Otos shows stills.
-    static func poster(of url: URL, recipe: EditRecipe, longEdge: Int) async throws -> CGImage {
+    /// BT.2100 HLG, what a converted log clip's frames are written in.
+    static let hlgSpace = CGColorSpace(name: CGColorSpace.itur_2100_HLG) ?? CGColorSpaceCreateDeviceRGB()
+
+    /// The frame that stands for a composed video in the grid and the loupe before it plays,
+    /// drawn through its composition, at most `longEdge` pixels on its long edge, in SDR as
+    /// Otos shows stills; nil when nothing composes it (its recorded frame is QuickLook's).
+    /// An edited video's is the first frame of its trimmed range; a log clip whose recipe
+    /// changes no pixel shows its first frame, because a trim alone keeps a video's products
+    /// current (`CatalogStore.videoProductsStayCurrent`).
+    static func poster(of url: URL, recipe: EditRecipe, longEdge: Int) async throws -> CGImage? {
         let asset = AVURLAsset(url: url)
+        guard let composition = try await make(for: asset, recipe: recipe) else {
+            return nil
+        }
         let generator = AVAssetImageGenerator(asset: asset)
-        generator.videoComposition = try await make(for: asset, recipe: recipe)
+        generator.videoComposition = composition
         generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: longEdge, height: longEdge)
         generator.requestedTimeToleranceBefore = .zero
         generator.requestedTimeToleranceAfter = .zero
-        let time = CMTime(seconds: recipe.trimStart ?? 0, preferredTimescale: 600)
+        let time = CMTime(seconds: recipe.editsPixels ? recipe.trimStart ?? 0 : 0, preferredTimescale: 600)
         return try await generator.image(at: time).image
     }
 
@@ -106,6 +125,12 @@ nonisolated struct VideoTrackFacts: Equatable, Sendable {
     let colorPrimaries: String?
     let colorTransferFunction: String?
     let colorYCbCrMatrix: String?
+    /// The stream's `FullRangeVideo`: whether its code values span 0…1023 rather than
+    /// 64…940, which a log curve written on code values needs (`LogConversion`).
+    let fullRange: Bool
+    /// The camera log encoding the file records, as MediaMetadata reads it (ADR 0066); nil
+    /// for a clip that records none, or one that is not a local file.
+    let logEncoding: LogEncoding?
 
     var uprightSize: CGSize {
         VideoEditComposition.uprightSize(naturalSize: naturalSize, preferredTransform: preferredTransform)
@@ -124,6 +149,7 @@ nonisolated struct VideoTrackFacts: Equatable, Sendable {
         return CGColorSpace(name: CGColorSpace.itur_709) ?? CGColorSpaceCreateDeviceRGB()
     }
 
+    /// Reads the track, and for a local file the log encoding it records.
     static func read(_ asset: AVAsset) async throws -> VideoTrackFacts {
         guard let track = try await asset.loadTracks(withMediaType: .video).first else {
             throw VideoEditComposition.CompositionError.noVideoTrack
@@ -138,6 +164,10 @@ nonisolated struct VideoTrackFacts: Equatable, Sendable {
         func colorExtension(_ key: CFString) -> String? {
             formats.first.flatMap { CMFormatDescriptionGetExtension($0, extensionKey: key) as? String }
         }
+        let fullRange = formats.first.flatMap {
+            CMFormatDescriptionGetExtension($0, extensionKey: kCMFormatDescriptionExtension_FullRangeVideo) as? Bool
+        } ?? false
+        let logEncoding = await recordedLogEncoding((asset as? AVURLAsset)?.url)
         return VideoTrackFacts(
             trackID: track.trackID,
             naturalSize: naturalSize,
@@ -146,8 +176,23 @@ nonisolated struct VideoTrackFacts: Equatable, Sendable {
             frameDuration: frameDuration,
             colorPrimaries: colorExtension(kCMFormatDescriptionExtension_ColorPrimaries),
             colorTransferFunction: colorExtension(kCMFormatDescriptionExtension_TransferFunction),
-            colorYCbCrMatrix: colorExtension(kCMFormatDescriptionExtension_YCbCrMatrix)
+            colorYCbCrMatrix: colorExtension(kCMFormatDescriptionExtension_YCbCrMatrix),
+            fullRange: fullRange,
+            logEncoding: logEncoding
         )
+    }
+}
+
+nonisolated extension VideoTrackFacts {
+    /// The log encoding a local file records, as MediaMetadata reads it; nil for none, or
+    /// for an asset that is not a local file. Off the caller's actor: the library reads the
+    /// file's boxes synchronously.
+    @concurrent
+    static func recordedLogEncoding(_ url: URL?) async -> LogEncoding? {
+        guard let url, url.isFileURL else {
+            return nil
+        }
+        return MediaMetadataReader.read(url: url).video?.logEncoding
     }
 }
 
@@ -162,19 +207,27 @@ final nonisolated class VideoEditInstruction: NSObject, AVVideoCompositionInstru
     /// The space composed frames are written in when the output buffer names none.
     let colorSpace: CGColorSpace
     let recipe: EditRecipe
+    /// The conversion a log clip's frames go through before the recipe; nil for any other.
+    let logConversion: LogConversion?
+    /// The source's `FullRangeVideo`, which the conversion reads code values with.
+    let fullRange: Bool
 
     init(
         timeRange: CMTimeRange,
         trackID: CMPersistentTrackID,
         preferredTransform: CGAffineTransform,
         colorSpace: CGColorSpace,
-        recipe: EditRecipe
+        recipe: EditRecipe,
+        logConversion: LogConversion? = nil,
+        fullRange: Bool = false
     ) {
         self.timeRange = timeRange
         self.trackID = trackID
         self.preferredTransform = preferredTransform
         self.colorSpace = colorSpace
         self.recipe = recipe
+        self.logConversion = logConversion
+        self.fullRange = fullRange
     }
 
     /// Made on each ask: `NSValue` is not `Sendable`, so the instruction holds the ID itself.
@@ -219,7 +272,19 @@ final nonisolated class VideoEditCompositor: NSObject, AVVideoCompositing, Senda
             return
         }
         let size = request.renderContext.size
-        var image = CIImage(cvPixelBuffer: source).transformed(by: instruction.preferredTransform)
+        var image = CIImage(cvPixelBuffer: source)
+        if let conversion = instruction.logConversion {
+            do {
+                image = try conversion.hlg(from: image, fullRange: instruction.fullRange)
+            } catch {
+                OtosLog.rendering.errorOperation("video.compose", phase: "logConversion", fields: [
+                    "time": "\(request.compositionTime.seconds)", "error": String(describing: error),
+                ])
+                request.finish(with: error)
+                return
+            }
+        }
+        image = image.transformed(by: instruction.preferredTransform)
         image = image.transformed(by: CGAffineTransform(translationX: -image.extent.minX, y: -image.extent.minY))
         image = ImageRenderer.applyingRecipe(instruction.recipe, image)
         // The geometry's size is rounded to even pixels for the encoder: fit the frame to it.

@@ -237,6 +237,12 @@ nonisolated enum AssetEnrichmentSQL {
     WHERE \(AssetKey.exactText("a"))
     """
 
+    /// Makes a row's rendering stale: enrichment renders it again from the file.
+    static let clearRenderingStampSQL = """
+    UPDATE media_asset SET rendered_source_size = NULL, rendered_source_mtime = NULL
+    WHERE \(AssetKey.exactText())
+    """
+
     static let requestEnrichmentDownloadSQL = """
     UPDATE media_asset SET
         metadata_source_size = NULL, metadata_source_mtime = NULL,

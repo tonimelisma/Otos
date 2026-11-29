@@ -649,8 +649,9 @@ nonisolated struct MediaEnricher {
     }
 
     /// Renders a still once (ADR 0009) as its loupe preview and the grid thumbnail drawn from
-    /// it, both staged (ADR 0035); an edited video's from its edited poster frame, an
-    /// unedited video not at all. When the renderer cannot
+    /// it, both staged (ADR 0035); an edited video's, and a log clip's, from its composed
+    /// poster frame (a log clip converted, ADR 0066), any other video not at all. When the
+    /// renderer cannot
     /// decode the file, the caller takes the thumbnail from QuickLook. It throws when nothing
     /// is known about the still, so nothing is stamped and the row is tried again, rather than
     /// stamped with no preview and so no faces (ADR 0047): the file's bytes could not be read,
@@ -662,20 +663,29 @@ nonisolated struct MediaEnricher {
         directory: URL
     ) async throws(StillNotRendered) -> StillRendering {
         let type = UTType(filenameExtension: url.pathExtension)
-        if type?.conforms(to: .movie) == true, recipe.editsPixels {
-            // An edited video's products are its edited poster frame (`VideoEditComposition`);
-            // an unedited one's come from QuickLook.
+        if type?.conforms(to: .movie) == true {
+            // A composed video's products are its poster frame (`VideoEditComposition`): an
+            // edited one's, or a log clip's, converted. Any other's come from QuickLook.
             do {
-                let poster = try await VideoEditComposition.poster(
+                guard let poster = try await VideoEditComposition.poster(
                     of: url, recipe: recipe, longEdge: ThumbnailStore.previewMaxPixelSize
-                )
+                ) else {
+                    return StillRendering(rendering: nil, verdict: nil)
+                }
                 return StillRendering(rendering: Self.stage(poster, decoder: "videoComposition", id: id, directory: directory), verdict: nil)
             } catch {
-                OtosLog.rendering.errorOperation("render.videoPoster", phase: "failed", fields: [
+                // An unedited video whose track AVFoundation cannot read is QuickLook's, as
+                // before it was read here; for an edited one the edit is lost, so it is an error.
+                let fields = [
                     "rootPath": id.libraryRootPath.rawValue,
                     "relativePath": id.relativePath.rawValue,
                     "error": String(describing: error),
-                ])
+                ]
+                if recipe.editsPixels {
+                    OtosLog.rendering.errorOperation("render.videoPoster", phase: "failed", fields: fields)
+                } else {
+                    OtosLog.rendering.noticeOperation("render.videoPoster", phase: "unread", fields: fields)
+                }
                 return StillRendering(rendering: nil, verdict: nil)
             }
         }

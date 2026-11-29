@@ -55,9 +55,9 @@ actor LiveEditRenderer {
         case raw(CIRAWFilter)
         /// A decoded still and the long edge it was decoded at.
         case image(CIImage, decodedLongEdge: Int)
-        /// A video's frame at `seconds`, upright and as recorded, decoded once at the
-        /// preview's size: the histogram, the white balance picker and the crop tool read it
-        /// as they read a still.
+        /// A video's frame at `seconds`, upright and as recorded — a log clip's converted, as
+        /// the player draws it (ADR 0066) — decoded once at the preview's size: the
+        /// histogram, the white balance picker and the crop tool read it as they read a still.
         case frame(CIImage, seconds: Double)
     }
 
@@ -102,6 +102,9 @@ actor LiveEditRenderer {
         let track = try await VideoTrackFacts.read(asset)
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
+        // The edit acts on a log clip's converted picture: its neutral composition is the
+        // conversion alone, and nil for any other clip.
+        generator.videoComposition = VideoEditComposition.make(for: track, recipe: .neutral)
         let longEdge = ThumbnailStore.previewMaxPixelSize
         generator.maximumSize = CGSize(width: longEdge, height: longEdge)
         generator.requestedTimeToleranceBefore = .zero

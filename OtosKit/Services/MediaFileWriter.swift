@@ -77,9 +77,11 @@ nonisolated enum MediaFileWriter {
     }
 
     /// The recipe's range of a video (the whole video when it is untrimmed) as a QuickTime
-    /// movie. A recipe that changes no pixel copies the range without re-encoding; any other
-    /// re-encodes the video drawn through its edit (`VideoEditComposition`), keeping the
-    /// source's dynamic range: HEVC for an HEVC or HDR source, H.264 otherwise. Removing
+    /// movie. A recipe that changes no pixel copies the range without re-encoding, a log clip
+    /// too (an unedited export is the original, issue #7); any other re-encodes the video
+    /// drawn through its edit (`VideoEditComposition`), keeping the source's dynamic range —
+    /// HEVC for an HEVC or HDR source and for a log clip, which its conversion makes HLG
+    /// (ADR 0066), H.264 otherwise. Removing
     /// location applies AVFoundation's sharing filter, which drops location and other
     /// identifying metadata.
     @concurrent
@@ -117,11 +119,14 @@ nonisolated enum MediaFileWriter {
         let duration = try await asset.load(.duration)
         let start = recipe.trimStart.map { CMTime(seconds: $0, preferredTimescale: 600) } ?? .zero
         let end = recipe.trimEnd.map { CMTime(seconds: $0, preferredTimescale: 600) } ?? duration
-        let composition = try await VideoEditComposition.make(for: asset, recipe: recipe)
-        let preset: String = if composition == nil {
-            AVAssetExportPresetPassthrough
+        // Only an edit re-encodes: a log clip's conversion alone is how Otos shows it, not a
+        // change of the file.
+        let composition = recipe.editsPixels ? try await VideoEditComposition.make(for: asset, recipe: recipe) : nil
+        let preset: String = if let composition {
+            try await Self.keepsHEVC(asset, composition: composition)
+                ? AVAssetExportPresetHEVCHighestQuality : AVAssetExportPresetHighestQuality
         } else {
-            try await Self.keepsHEVC(asset) ? AVAssetExportPresetHEVCHighestQuality : AVAssetExportPresetHighestQuality
+            AVAssetExportPresetPassthrough
         }
         guard let session = AVAssetExportSession(asset: asset, presetName: preset) else {
             throw WriteError.exportUnavailable
@@ -131,9 +136,12 @@ nonisolated enum MediaFileWriter {
         return session
     }
 
-    /// Whether a re-encode of `asset` stays HEVC: its video is HEVC already, or HDR, which
-    /// H.264 does not carry.
-    private static func keepsHEVC(_ asset: AVAsset) async throws -> Bool {
+    /// Whether a re-encode of `asset` stays HEVC: its video is HEVC already, or HDR — as
+    /// recorded or as its composition writes it — which H.264 does not carry.
+    private static func keepsHEVC(_ asset: AVAsset, composition: AVVideoComposition) async throws -> Bool {
+        if composition.colorTransferFunction == AVVideoTransferFunction_ITU_R_2100_HLG {
+            return true
+        }
         guard let track = try await asset.loadTracks(withMediaType: .video).first,
               let format = try await track.load(.formatDescriptions).first
         else {
