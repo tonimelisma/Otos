@@ -170,7 +170,7 @@ struct OriginalsReadOnlyTests {
         try await store.start(scansSavedLibraries: false)
         let coordinator = MaterializationCoordinator(
             store: store,
-            executor: { _ in
+            executor: { _, _ in
                 MaterializationResult(outcome: .alreadyMaterialized, rerequestCount: 0, elapsedMs: 0)
             },
             volumeCapacity: ampleVolumeCapacity

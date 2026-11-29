@@ -156,8 +156,9 @@ struct LoupeVideoPreparationTests {
         await source.gate.waitForArrivals(1)
         #expect(model.loupeVideo == .preparing(id))
         #expect(PanePresentation.overlay(
-            paneID: id, isDownloading: false, video: model.loupeVideo.map { ($0.id, $0.phase) }
-        ) == .waiting)
+            paneID: id, isDownloading: false, video: model.loupeVideo.map { ($0.id, $0.phase) },
+            transfers: model.paneTransfers
+        ) == .waiting(nil))
 
         await source.gate.open()
         try await waitForVideoState(model)

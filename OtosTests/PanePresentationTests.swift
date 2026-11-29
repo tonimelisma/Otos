@@ -55,18 +55,37 @@ struct PanePresentationTests {
     @Test func paneOverlayShowsTheWaitOrWhyNeverBoth() {
         let pane = makePaneID("v.mp4")
         let other = makePaneID("w.mp4")
-        #expect(PanePresentation.overlay(paneID: pane, isDownloading: false, video: nil) == .none)
-        #expect(PanePresentation.overlay(paneID: pane, isDownloading: true, video: nil) == .waiting)
-        #expect(PanePresentation.overlay(paneID: pane, isDownloading: false, video: (pane, .preparing)) == .waiting)
-        #expect(PanePresentation.overlay(paneID: pane, isDownloading: false, video: (pane, .ready)) == .none)
+        func overlay(_ downloading: Bool, _ video: (MediaAssetID, LoupeVideoPhase)?) -> PanePresentation.Overlay {
+            PanePresentation.overlay(paneID: pane, isDownloading: downloading, video: video, transfers: [:])
+        }
+        #expect(overlay(false, nil) == .none)
+        #expect(overlay(true, nil) == .waiting(nil))
+        #expect(overlay(false, (pane, .preparing)) == .waiting(nil))
+        #expect(overlay(false, (pane, .ready)) == .none)
+        #expect(overlay(false, (pane, .unavailable(.serverUnreachable))) == .unavailable(.serverUnreachable))
+        #expect(overlay(true, (pane, .unavailable(.serverUnreachable))) == .waiting(nil))
+        #expect(overlay(false, (other, .unavailable(.serverUnreachable))) == .none)
+    }
+
+    // Validates: APP-020
+    /// DES-086: a pane waiting on its own original's download shows that transfer — never
+    /// another asset's, and never a transfer for a photo the pane already shows, which the
+    /// pane is only refining.
+    @Test func aWaitingPaneShowsItsOwnOriginalsTransfer() {
+        let pane = makePaneID("v.mp4")
+        let other = makePaneID("w.mp4")
+        let ownTransfer = TransferProgress(receivedBytes: 10, expectedBytes: 100, elapsed: .seconds(1))
+        let otherTransfer = TransferProgress(receivedBytes: 90, expectedBytes: 100, elapsed: .seconds(1))
+        let transfers = [pane: ownTransfer, other: otherTransfer]
+
         #expect(PanePresentation.overlay(
-            paneID: pane, isDownloading: false, video: (pane, .unavailable(.serverUnreachable))
-        ) == .unavailable(.serverUnreachable))
+            paneID: pane, isDownloading: false, video: (pane, .preparing), transfers: transfers
+        ) == .waiting(ownTransfer))
         #expect(PanePresentation.overlay(
-            paneID: pane, isDownloading: true, video: (pane, .unavailable(.serverUnreachable))
-        ) == .waiting)
+            paneID: pane, isDownloading: true, video: nil, transfers: [other: otherTransfer]
+        ) == .waiting(nil))
         #expect(PanePresentation.overlay(
-            paneID: pane, isDownloading: false, video: (other, .unavailable(.serverUnreachable))
+            paneID: pane, isDownloading: false, video: nil, transfers: transfers
         ) == .none)
     }
 }

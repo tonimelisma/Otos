@@ -194,7 +194,7 @@ private struct Library: Sendable {
         root = try #require(state.testAssets.first).id.libraryRootPath
         materializer = MaterializationCoordinator(
             store: store,
-            executor: { _ in MaterializationResult(outcome: .cancelled, rerequestCount: 0, elapsedMs: 0) },
+            executor: { _, _ in MaterializationResult(outcome: .cancelled, rerequestCount: 0, elapsedMs: 0) },
             volumeCapacity: ampleVolumeCapacity
         )
     }

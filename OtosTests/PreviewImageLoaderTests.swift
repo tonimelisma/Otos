@@ -282,7 +282,7 @@ struct PreviewImageLoaderTests {
         )
         let id = MediaAssetID(libraryRootPath: rootPath, relativePath: MediaRelativePath(rawValue: "DCIM/IMG_0001.JPG"))
         let staged = Mutex<[MediaAssetID]>([])
-        let coordinator = MaterializationCoordinator(store: store, executor: { request in
+        let coordinator = MaterializationCoordinator(store: store, executor: { request, _ in
             do {
                 try FileManager.default.createDirectory(
                     at: request.id.fileURL.deletingLastPathComponent(), withIntermediateDirectories: true

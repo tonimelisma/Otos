@@ -15,6 +15,8 @@ struct LoupeView: View {
     let panePreview: PanePreview?
     let loupeVideo: LoupeVideo?
     let isDownloading: Bool
+    /// The downloads someone waits on, by asset (`MaterializationCoordinator.transfers()`).
+    var transfers: [MediaAssetID: TransferProgress] = [:]
     let stripTileEdge: CGFloat
     let setStripTileEdge: (CGFloat) -> Void
     var thumbnailDirectory: URL?
@@ -93,7 +95,8 @@ struct LoupeView: View {
         let overlay = PanePresentation.overlay(
             paneID: focusedAssetID,
             isDownloading: isDownloading,
-            video: loupeVideo.map { ($0.id, $0.phase) }
+            video: loupeVideo.map { ($0.id, $0.phase) },
+            transfers: transfers
         )
         return MediaChoiceHoverRegion(
             currentChoice: focusedMediaChoice,
@@ -150,11 +153,8 @@ struct LoupeView: View {
                 switch overlay {
                 case .none:
                     EmptyView()
-                case .waiting:
-                    ProgressView()
-                        .controlSize(.large)
-                        .shadow(radius: 8)
-                        .allowsHitTesting(false)
+                case let .waiting(transfer):
+                    PaneWaitView(transfer: transfer)
                 case let .unavailable(reason):
                     VideoUnavailableView(reason: reason, retry: onRetryVideo)
                 }

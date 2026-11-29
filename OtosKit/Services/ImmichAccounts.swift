@@ -284,8 +284,12 @@ actor ImmichAccounts {
     /// its bytes: full-resolution zoom, an edit, export, hand-off. Background and device
     /// demand is refused: an account's originals are downloaded only when the user's work
     /// needs them, never to render a library. A download that lands is
-    /// handed to enrichment, which makes every product the row still owes from it.
-    func downloadOriginal(_ request: MaterializationCoordinator.Request) async -> MaterializationResult {
+    /// handed to enrichment, which makes every product the row still owes from it. `report`
+    /// hears the transfer's bytes as they arrive, for the pane waiting on it (DES-086).
+    func downloadOriginal(
+        _ request: MaterializationCoordinator.Request,
+        report: @escaping MaterializationCoordinator.TransferReport = { _, _ in }
+    ) async -> MaterializationResult {
         let started = ContinuousClock.now
         let id = request.id
         func result(_ outcome: MaterializationOutcome) -> MaterializationResult {
@@ -317,7 +321,9 @@ actor ImmichAccounts {
         }
         let downloaded: URL
         do {
-            downloaded = try await account.client.downloadOriginal(assetID: assetID, token: account.token)
+            downloaded = try await account.client.downloadOriginal(
+                assetID: assetID, token: account.token, progress: report
+            )
         } catch {
             return result(downloadFailed(error, for: id))
         }

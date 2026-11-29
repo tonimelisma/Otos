@@ -52,27 +52,31 @@ nonisolated enum PanePresentation {
         return .thumbnail(paneID)
     }
 
-    /// What sits at the center of the pane, over its picture (DES-086): the one wait
-    /// indicator while its photo's bytes or its video's player are coming, the reason a
-    /// video cannot play once asking found no player, or nothing. Never two at once: a
-    /// wait outranks an older failure, since the asking is still going on.
+    /// What sits at the center of the pane, over its picture (DES-086): the one wait while
+    /// its photo's bytes or its video's player are coming — with its original's transfer
+    /// when one is running — the reason a video cannot play once asking found no player, or
+    /// nothing. Never two at once: a wait outranks an older failure, since the asking is
+    /// still going on.
     nonisolated enum Overlay: Equatable, Sendable {
         case none
-        case waiting
+        case waiting(TransferProgress?)
         case unavailable(LoupeVideoUnavailable)
     }
 
     /// `video` is the loupe video's asset and phase, lifted out of the `@MainActor`
     /// `LoupeVideo` so this decision stays pure; a phase for another asset than the
-    /// pane's is stale and draws nothing.
+    /// pane's is stale and draws nothing. `transfers` are the downloads someone waits on
+    /// (`MaterializationCoordinator.transfers()`); only the pane's own asset's is shown, and
+    /// only while the pane waits, never while it refines a photo it already shows.
     nonisolated static func overlay(
         paneID: MediaAssetID?,
         isDownloading: Bool,
-        video: (id: MediaAssetID, phase: LoupeVideoPhase)?
+        video: (id: MediaAssetID, phase: LoupeVideoPhase)?,
+        transfers: [MediaAssetID: TransferProgress]
     ) -> Overlay {
         let phase = video.flatMap { $0.id == paneID ? $0.phase : nil }
         if isDownloading || phase == .preparing {
-            return .waiting
+            return .waiting(paneID.flatMap { transfers[$0] })
         }
         if case let .unavailable(reason) = phase {
             return .unavailable(reason)

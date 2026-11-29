@@ -402,6 +402,12 @@ final class CatalogWindowViewModel {
     var panePreviews: [PaneSlot: PanePreview] = [:]
     /// Slots currently awaiting deliberate materialization / retry.
     var downloadingSlots: Set<PaneSlot> = []
+    /// The originals' downloads someone waits on, by asset, as the download coordinator
+    /// publishes them (`startPaneTransfers`); a pane shows its own asset's while it waits
+    /// (DES-086).
+    var paneTransfers: [MediaAssetID: TransferProgress] = [:]
+    /// Applies `MaterializationCoordinator.transfers()` to `paneTransfers`.
+    @ObservationIgnored var paneTransfersTask: Task<Void, Never>?
     /// Set when catalog open refuses a future/unrecognized schema. Projection
     /// publications must not clear the incompatible empty surface while this is set.
     @ObservationIgnored private(set) var catalogCompatibilityProblem: CatalogSchemaCompatibility?
@@ -909,7 +915,7 @@ final class CatalogWindowViewModel {
             // iCloud, which refused it as a permission error on a path that did not
             // exist. A device root is never servable by the cloud provider, and a
             // device root with no live session is a state, not a fallback (APP-018).
-            executor: { [weak catalogStore, weak immichAccounts] request in
+            executor: { [weak catalogStore, weak immichAccounts] request, report in
                 switch await catalogStore?.rootKind(for: request.id.libraryRootPath) {
                 case .deviceMTP:
                     guard let result = await deviceStagingRegistry.materialize(request.id.fileURL) else {
@@ -922,7 +928,7 @@ final class CatalogWindowViewModel {
                     guard let immichAccounts else {
                         return MaterializationResult(outcome: .requestFailed, rerequestCount: 0, elapsedMs: 0)
                     }
-                    return await immichAccounts.downloadOriginal(request)
+                    return await immichAccounts.downloadOriginal(request, report: report)
                 case .library, .removableVolume, nil:
                     return await FileMaterialization.materialize(request)
                 }
@@ -1125,6 +1131,7 @@ final class CatalogWindowViewModel {
         photoInfoTask?.cancel()
         readingsRefreshTask?.cancel()
         readingsDoorbell?.finish()
+        paneTransfersTask?.cancel()
         anniversaryTitleTask?.cancel()
         anniversaryTitleRequests?.finish()
         facesReadTask?.cancel()
@@ -1245,6 +1252,7 @@ extension CatalogWindowViewModel {
 
         startQueryForwarding(projection: projection)
         startReadingsRefresh()
+        startPaneTransfers()
         startAnniversaryTitles()
         startFacesReadRefresh()
         // The Store's first command: it compares duplicates as the user chose. A duplicates

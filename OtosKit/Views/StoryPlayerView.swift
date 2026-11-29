@@ -22,6 +22,8 @@ struct StoryPlayerView: View {
     let panePreview: PanePreview?
     let videoState: LoupeVideoState?
     let isDownloading: Bool
+    /// The downloads someone waits on, by asset (`MaterializationCoordinator.transfers()`).
+    var transfers: [MediaAssetID: TransferProgress] = [:]
     var tileContentStore: TileContentStore?
     var thumbnailDirectory: URL?
     var detailReader: MediaTileDetailReader?
@@ -75,11 +77,10 @@ struct StoryPlayerView: View {
                 // Reduce Motion (DES-075).
                 .transition(.opacity)
             // Centered, where a play glyph would sit (DES-086).
-            if isDownloading {
-                ProgressView()
-                    .controlSize(.large)
-                    .shadow(radius: 8)
-                    .allowsHitTesting(false)
+            if case let .waiting(transfer) = PanePresentation.overlay(
+                paneID: item, isDownloading: isDownloading, video: nil, transfers: transfers
+            ) {
+                PaneWaitView(transfer: transfer)
             }
         }
         .animation(.easeOut(duration: reduceMotion ? 0.15 : 0.25), value: item)

@@ -72,7 +72,7 @@ actor RunningBackgroundOwners {
         self.admission = admission
         materializer = MaterializationCoordinator(
             store: store,
-            executor: { _ in MaterializationResult(outcome: .requestFailed, rerequestCount: 0, elapsedMs: 0) },
+            executor: { _, _ in MaterializationResult(outcome: .requestFailed, rerequestCount: 0, elapsedMs: 0) },
             volumeCapacity: ampleVolumeCapacity,
             status: { _ in .dataless }
         )

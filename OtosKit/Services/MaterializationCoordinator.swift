@@ -219,11 +219,16 @@ actor MaterializationCoordinator: MaterializationRequesting, QuiescentOwner {
         let backgroundByRoot: [LibraryRootPath: Int]
     }
 
+    /// How a provider that counts its bytes says how far a transfer has come: the bytes
+    /// received so far, and the size it is sending when it knows one. Called from any thread,
+    /// as often as the provider counts; the coordinator keeps what would change a pane.
+    typealias TransferReport = @Sendable (_ received: Int64, _ expected: Int64?) -> Void
     /// Takes the whole `Request`, not a bare URL: which provider can serve an asset
     /// is a typed fact about its root, and narrowing to a path forced the executor to
     /// re-derive it by string-matching — which silently sent every camera file to the
-    /// cloud provider for the life of the MTP code (APP-018).
-    typealias Executor = @Sendable (Request) async -> MaterializationResult
+    /// cloud provider for the life of the MTP code (APP-018). `report` is the transfer's
+    /// own; a provider that counts no bytes never calls it.
+    typealias Executor = @Sendable (Request, _ report: @escaping TransferReport) async -> MaterializationResult
     typealias DiagnosticSink = @Sendable (AdmissionSnapshot?) -> Void
 
     private struct Waiter {
@@ -246,6 +251,12 @@ actor MaterializationCoordinator: MaterializationRequesting, QuiescentOwner {
         let estimatedBytes: Int64
         let dispatchedAt: ContinuousClock.Instant
         var task: Task<Void, Never>?
+        /// Which dispatch this is, so a provider's late report for an earlier transfer of the
+        /// same original is not taken for this one's.
+        let transfer: UInt64
+        /// How far the provider says it has come; nil until it reports, and always for a
+        /// provider that counts no bytes.
+        var reported: TransferProgress?
         /// What this download committed to its volume's `FreeSpaceLedger`, once the task
         /// has read the volume's figure and been admitted; `nil` before that.
         var floorCommit: (volume: URL, bytes: Int64)?
@@ -297,6 +308,24 @@ actor MaterializationCoordinator: MaterializationRequesting, QuiescentOwner {
 
     /// Subscribers to `landings()`, each a newest-wins doorbell.
     private var landingContinuations: [UUID: AsyncStream<Void>.Continuation] = [:]
+    /// Subscribers to `transfers()`, each given the newest snapshot.
+    private var transferContinuations: [UUID: AsyncStream<[MediaAssetID: TransferProgress]>.Continuation] = [:]
+    /// Providers' byte reports, in the order they were counted, applied by `reportTask`: a
+    /// report arrives on the provider's own thread and reaches this actor only through here
+    /// (ADR 0032 rule 5).
+    private let reports: AsyncStream<TransferReading>
+    private let reportContinuation: AsyncStream<TransferReading>.Continuation
+    private var reportTask: Task<Void, Never>?
+    private var nextTransfer: UInt64 = 0
+
+    /// One byte report, stamped where it was counted.
+    private struct TransferReading: Sendable {
+        let id: MediaAssetID
+        let transfer: UInt64
+        let received: Int64
+        let expected: Int64?
+        let countedAt: ContinuousClock.Instant
+    }
 
     private var supervisor: Task<Void, Never>?
     private var lastBlockedSnapshot: AdmissionSnapshot?
@@ -345,6 +374,7 @@ actor MaterializationCoordinator: MaterializationRequesting, QuiescentOwner {
         let (stream, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         wakeStream = stream
         wakeContinuation = continuation
+        (reports, reportContinuation) = AsyncStream<TransferReading>.makeStream(bufferingPolicy: .unbounded)
     }
 
     func start() {
@@ -353,6 +383,16 @@ actor MaterializationCoordinator: MaterializationRequesting, QuiescentOwner {
         }
         supervisor = Task { [weak self] in
             await self?.runSupervisor()
+        }
+        // Held weakly across each wait for the next report; ends when shutdown finishes the
+        // stream or the coordinator is gone.
+        reportTask = Task { [weak self, reports] in
+            for await reading in reports {
+                guard let self else {
+                    return
+                }
+                await apply(reading)
+            }
         }
         // A change of the room's conditions is a ring of this owner's doorbell, from the
         // thread that delivers it: the next pass reads the room's hold again.
@@ -420,6 +460,74 @@ actor MaterializationCoordinator: MaterializationRequesting, QuiescentOwner {
         landingContinuations[id] = nil
     }
 
+    /// The transfers someone is waiting on (DES-086) — those at interactive priority — and
+    /// how far each has come, newest snapshot first and then each change a pane would show:
+    /// one starting or ending, and its provider's count reaching the next whole percent. A
+    /// transfer whose provider counts nothing carries the size the catalog knows.
+    func transfers() -> AsyncStream<[MediaAssetID: TransferProgress]> {
+        let (stream, continuation) = AsyncStream<[MediaAssetID: TransferProgress]>.makeStream(
+            bufferingPolicy: .bufferingNewest(1)
+        )
+        guard !isShuttingDown else {
+            continuation.finish()
+            return stream
+        }
+        let id = UUID()
+        transferContinuations[id] = continuation
+        continuation.onTermination = { [weak self] _ in
+            Task { await self?.removeTransferContinuation(id) }
+        }
+        continuation.yield(waitedTransfers())
+        return stream
+    }
+
+    private func removeTransferContinuation(_ id: UUID) {
+        transferContinuations[id] = nil
+    }
+
+    /// `transfers()`'s snapshot now.
+    func waitedTransfers() -> [MediaAssetID: TransferProgress] {
+        let now = clock.now
+        var waited: [MediaAssetID: TransferProgress] = [:]
+        for (id, entry) in inFlightByID where entry.effectivePriority == .interactive {
+            waited[id] = entry.reported ?? TransferProgress(
+                receivedBytes: nil,
+                expectedBytes: entry.request.sourceSize,
+                elapsed: now - entry.dispatchedAt
+            )
+        }
+        return waited
+    }
+
+    private func publishTransfers() {
+        guard !transferContinuations.isEmpty else {
+            return
+        }
+        let snapshot = waitedTransfers()
+        for continuation in transferContinuations.values {
+            continuation.yield(snapshot)
+        }
+    }
+
+    /// Applies one byte report to the transfer it counted, if that transfer is still the one
+    /// in flight, and publishes it when a pane would show the change.
+    private func apply(_ reading: TransferReading) {
+        guard var entry = inFlightByID[reading.id], entry.transfer == reading.transfer else {
+            return
+        }
+        let next = TransferProgress(
+            receivedBytes: reading.received,
+            expectedBytes: reading.expected ?? entry.request.sourceSize,
+            elapsed: reading.countedAt - entry.dispatchedAt
+        )
+        let isVisible = entry.reported.map { $0.isVisiblyBehind(next) } ?? true
+        entry.reported = next
+        inFlightByID[reading.id] = entry
+        if isVisible, entry.effectivePriority == .interactive {
+            publishTransfers()
+        }
+    }
+
     func shutdown() async {
         guard !isShuttingDown else {
             if let supervisor {
@@ -435,6 +543,7 @@ actor MaterializationCoordinator: MaterializationRequesting, QuiescentOwner {
             continuation.finish()
         }
         landingContinuations = [:]
+        reportContinuation.finish()
 
         let cancelled = MaterializationResult.cancelled
         for entry in pendingByID.values {
@@ -465,6 +574,14 @@ actor MaterializationCoordinator: MaterializationRequesting, QuiescentOwner {
             await supervisor.value
         }
         supervisor = nil
+        if let reportTask {
+            await reportTask.value
+        }
+        reportTask = nil
+        for continuation in transferContinuations.values {
+            continuation.finish()
+        }
+        transferContinuations = [:]
 
         // Every physical task completes through finishOperation(), which owns the
         // suppression close and incremental counter removal even during shutdown.
@@ -645,6 +762,9 @@ actor MaterializationCoordinator: MaterializationRequesting, QuiescentOwner {
             active.effectivePriority = maximumPriority(in: active.waiters)
             adjustEffectiveInteractive(from: previous, to: active.effectivePriority)
             inFlightByID[request.id] = active
+            if previous != active.effectivePriority, active.effectivePriority == .interactive {
+                publishTransfers()
+            }
             logLifecycle(
                 phase: "joinedInFlight",
                 request: request,
@@ -751,9 +871,12 @@ actor MaterializationCoordinator: MaterializationRequesting, QuiescentOwner {
         // its task ends its wait. A command transfer is bounded, but its waiter leaving
         // means the command was withdrawn (an undone Move to Trash), so it stops too.
         //
-        // Nothing is lost by stopping: the provider download continues regardless (we hold
-        // no handle on it, research 2026-07-14), and the next request finds the file either
-        // materialized or worth watching again. Background entries keep polling on purpose —
+        // What stopping ends depends on who moves the bytes. A cloud folder's provider
+        // download continues regardless (we hold no handle on it, research 2026-07-14), and
+        // the next request finds the file either materialized or worth watching again. An
+        // Immich account's original is Otos's own HTTP transfer: cancelling ends it and
+        // discards what arrived, so bandwidth goes to the original the user moved on to, and
+        // a later visit downloads it again. Background entries keep polling on purpose —
         // ENR-008 wants those bytes whether or not anyone is still asking.
         if active.waiters.isEmpty, previous.cancelsWhenUnwaited, active.request.priority == previous {
             // Cancel only. The entry stays: the cancelled task still unwinds through
@@ -770,6 +893,9 @@ actor MaterializationCoordinator: MaterializationRequesting, QuiescentOwner {
             )
         }
         inFlightByID[id] = active
+        if previous == .interactive, active.effectivePriority != .interactive {
+            publishTransfers()
+        }
         wake()
     }
 
@@ -890,18 +1016,31 @@ actor MaterializationCoordinator: MaterializationRequesting, QuiescentOwner {
             effectiveInteractiveCount += 1
         }
 
+        nextTransfer &+= 1
+        let transfer = nextTransfer
         inFlightByID[request.id] = InFlightEntry(
             request: request,
             effectivePriority: entry.effectivePriority,
             waiters: entry.waiters,
             estimatedBytes: estimatedBytes,
             dispatchedAt: now,
-            task: nil
+            task: nil,
+            transfer: transfer
         )
+        if entry.effectivePriority == .interactive {
+            publishTransfers()
+        }
+        let readings = reportContinuation
+        let report: TransferReport = { received, expected in
+            readings.yield(TransferReading(
+                id: request.id, transfer: transfer, received: received, expected: expected,
+                countedAt: ContinuousClock.now
+            ))
+        }
         let executor = executor
         let volumeCapacity = volumeCapacity
         let store = store
-        let task = Task { [weak self, request, executor, volumeCapacity, store] in
+        let task = Task { [weak self, request, executor, report, volumeCapacity, store] in
             guard !Task.isCancelled else {
                 await self?.finishOperation(
                     request.id,
@@ -927,7 +1066,7 @@ actor MaterializationCoordinator: MaterializationRequesting, QuiescentOwner {
                 return
             }
             await store.beginKnownMaterialization(for: request.id)
-            let result = await executor(request)
+            let result = await executor(request, report)
             await store.endKnownMaterialization(for: request.id, success: result.isMaterialized)
             await self?.finishOperation(
                 request.id,
@@ -1033,6 +1172,9 @@ actor MaterializationCoordinator: MaterializationRequesting, QuiescentOwner {
         )
         removeAccounting(for: entry)
         settleCommitment(of: entry, outcome: result.outcome)
+        if entry.effectivePriority == .interactive {
+            publishTransfers()
+        }
         if result.isMaterialized {
             finishedInRun += 1
             finishedBytesInRun = entry.request.sourceSize.flatMap { size in finishedBytesInRun.map { $0 + size } }
@@ -1068,7 +1210,8 @@ actor MaterializationCoordinator: MaterializationRequesting, QuiescentOwner {
             providerMs=\(providerMs, privacy: .public) completionDeliveryMs=\(completionDeliveryMs, privacy: .public) \
             totalMs=\(totalMs, privacy: .public) outcome=\(outcome, privacy: .public) \
             rerequestCount=\(result.rerequestCount, privacy: .public) inFlight=\(currentInFlight, privacy: .public) \
-            inFlightBytes=\(currentBytes, privacy: .public)
+            inFlightBytes=\(currentBytes, privacy: .public) \
+            countedBytes=\(entry.reported?.receivedBytes ?? -1, privacy: .public)
             """
         )
         wake()

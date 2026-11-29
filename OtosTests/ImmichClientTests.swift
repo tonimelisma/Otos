@@ -155,6 +155,41 @@ final class HeldTransferProtocol: URLProtocol {
     }
 }
 
+/// Sends one original in four parts under its `Content-Length`, as a server's body
+/// arrives over a slow link.
+final class ChunkedOriginalProtocol: URLProtocol {
+    static let body = Data(repeating: 7, count: 400_000)
+
+    static func session() -> URLSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ChunkedOriginalProtocol.self]
+        return URLSession(configuration: configuration)
+    }
+
+    override static func canInit(with _: URLRequest) -> Bool {
+        true
+    }
+
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest {
+        request
+    }
+
+    override func startLoading() {
+        let response = HTTPURLResponse(
+            url: request.url!, statusCode: 200, httpVersion: nil,
+            headerFields: ["Content-Length": "\(Self.body.count)"]
+        )!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        let part = Self.body.count / 4
+        for start in stride(from: 0, to: Self.body.count, by: part) {
+            client?.urlProtocol(self, didLoad: Self.body.subdata(in: start ..< min(start + part, Self.body.count)))
+        }
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
 /// The Immich HTTP client against a stubbed transport. Lines are shaped as Immich 3.3.6
 /// sent them (`docs/research/2026-11-07-immich-api.md`).
 struct ImmichClientTests {
@@ -484,6 +519,26 @@ struct ImmichClientTests {
         }
         #expect(throws: CancellationError.self) { try result.get() }
         try await waitUntil { transfer.stopped }
+    }
+
+    // Validates: APP-020
+    /// DES-086: an original's download counts its bytes as they arrive, against the size the
+    /// server said it is sending, so the pane waiting on it can say how much is left.
+    @Test func anOriginalsDownloadReportsItsBytesAsTheyArrive() async throws {
+        let client = try ImmichClient(
+            server: #require(URL(string: "http://chunks.test")), session: ChunkedOriginalProtocol.session()
+        )
+        let reports = Mutex<[(received: Int64, expected: Int64?)]>([])
+        let file = try await client.downloadOriginal(assetID: "a", token: "tok") { received, expected in
+            reports.withLock { $0.append((received, expected)) }
+        }
+        defer { try? FileManager.default.removeItem(at: file) }
+        #expect(FileManager.default.contents(atPath: file.path(percentEncoded: false)) == ChunkedOriginalProtocol.body)
+        let seen = reports.withLock { $0 }
+        #expect(!seen.isEmpty)
+        #expect(seen.allSatisfy { $0.expected == Int64(ChunkedOriginalProtocol.body.count) })
+        #expect(seen.allSatisfy { $0.received > 0 && $0.received <= Int64(ChunkedOriginalProtocol.body.count) })
+        #expect(seen.map(\.received) == seen.map(\.received).sorted())
     }
 
     // Validates: APP-063

@@ -179,17 +179,26 @@ nonisolated struct ImmichClient: Sendable {
     }
 
     /// Downloads an asset's original to a temporary file the caller moves into place
-    /// (ADR 0046 §4). A read.
-    func downloadOriginal(assetID: String, token: String) async throws -> URL {
+    /// (ADR 0046 §4). A read. `progress` hears the bytes received so far and the size the
+    /// server said it is sending (nil when it gave none) as they arrive, on the session's
+    /// own queue, and never after this returns. Cancelling the calling task cancels the
+    /// transfer, and the bytes received so far are not kept.
+    func downloadOriginal(
+        assetID: String,
+        token: String,
+        progress: @escaping @Sendable (_ received: Int64, _ expected: Int64?) -> Void = { _, _ in }
+    ) async throws -> URL {
         var request = URLRequest(
             url: server.appending(path: "api").appending(path: "assets").appending(path: assetID)
                 .appending(path: "original")
         )
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        let counter = DownloadProgressCounter(report: progress)
+        defer { counter.stop() }
         let file: URL
         let response: URLResponse
         do {
-            (file, response) = try await session.download(for: request)
+            (file, response) = try await session.download(for: request, delegate: counter)
         } catch {
             throw ImmichClientError.transportFailure(error)
         }
@@ -262,6 +271,41 @@ nonisolated struct ImmichClient: Sendable {
         task.delegate = RangeReadDelegate(completion: completion)
         task.resume()
         return RemoteRangeRead { task.cancel() }
+    }
+
+    /// Counts one download's bytes as they arrive. The async `download(for:delegate:)` never
+    /// calls a task delegate's `didWriteData`; it does hand over the task it creates, whose
+    /// `countOfBytesReceived` is observable (`docs/research/2026-11-28-download-progress.md`).
+    private final class DownloadProgressCounter: NSObject, URLSessionTaskDelegate, Sendable {
+        private let report: @Sendable (Int64, Int64?) -> Void
+        /// The task's observation, until the download returns; nil after `stop`, so a
+        /// creation that loses the race with it observes nothing.
+        private let observation = Mutex<(stopped: Bool, observation: NSKeyValueObservation?)>((false, nil))
+
+        init(report: @escaping @Sendable (Int64, Int64?) -> Void) {
+            self.report = report
+        }
+
+        func urlSession(_: URLSession, didCreateTask task: URLSessionTask) {
+            let report = report
+            observation.withLock { state in
+                guard !state.stopped else {
+                    return
+                }
+                state.observation = task.observe(\.countOfBytesReceived, options: [.new]) { task, _ in
+                    let expected = task.countOfBytesExpectedToReceive
+                    report(task.countOfBytesReceived, expected > 0 ? expected : nil)
+                }
+            }
+        }
+
+        func stop() {
+            observation.withLock { state in
+                state.stopped = true
+                state.observation?.invalidate()
+                state.observation = nil
+            }
+        }
     }
 
     /// One ranged read's transfer: the status judged at the headers, the body gathered as it

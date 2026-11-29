@@ -16,6 +16,8 @@ struct CompareView: View {
     let rightPreview: PanePreview?
     let leftIsDownloading: Bool
     let rightIsDownloading: Bool
+    /// The downloads someone waits on, by asset (`MaterializationCoordinator.transfers()`).
+    var transfers: [MediaAssetID: TransferProgress] = [:]
     /// Most recently replaced slot's asset — centered in the strip.
     var focusTargetID: MediaAssetID?
     let stripTileEdge: CGFloat
@@ -161,11 +163,10 @@ struct CompareView: View {
                         .accessibilityHidden(true)
                     }
                     // Centered like the loupe pane (DES-086) — one pane idiom for waiting.
-                    if isDownloading {
-                        ProgressView()
-                            .controlSize(.large)
-                            .shadow(radius: 8)
-                            .allowsHitTesting(false)
+                    if case let .waiting(transfer) = PanePresentation.overlay(
+                        paneID: id, isDownloading: isDownloading, video: nil, transfers: transfers
+                    ) {
+                        PaneWaitView(transfer: transfer)
                     }
                 }
                 .contentShape(Rectangle())

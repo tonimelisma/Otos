@@ -60,7 +60,7 @@ struct MaterializationCoordinatorTests {
         for (status, locality) in [(FileMaterializationStatus.dataless, OriginalLocality.fetchable), (.materialized, .local)] {
             let coordinator = MaterializationCoordinator(
                 store: makeTestStore(location: .inMemory),
-                executor: { _ in .cancelled },
+                executor: { _, _ in .cancelled },
                 volumeCapacity: { _ in nil },
                 status: { _ in status }
             )
@@ -93,7 +93,7 @@ struct MaterializationCoordinatorTests {
         let available = Mutex<Int64?>(FreeSpaceFloor.bytes + 1000)
         let coordinator = MaterializationCoordinator(
             store: makeTestStore(location: .inMemory),
-            executor: { request in
+            executor: { request, _ in
                 started.withLock { $0.append(request.id.relativePath.rawValue) }
                 return MaterializationResult(outcome: .materialized, rerequestCount: 0, elapsedMs: 0)
             },
@@ -125,7 +125,7 @@ struct MaterializationCoordinatorTests {
         let held = HeldInteractiveExecutor()
         let coordinator = MaterializationCoordinator(
             store: makeTestStore(location: .inMemory),
-            executor: { request in
+            executor: { request, _ in
                 switch request.id.relativePath.rawValue {
                 case "held.jpg":
                     await held.run(request.id.fileURL)
@@ -168,7 +168,7 @@ struct MaterializationCoordinatorTests {
         )
         let coordinator = MaterializationCoordinator(
             store: makeTestStore(location: .inMemory),
-            executor: { await FileMaterialization.materialize($0, providers: refusing) },
+            executor: { request, _ in await FileMaterialization.materialize(request, providers: refusing) },
             volumeCapacity: ampleVolumeCapacity
         )
         await coordinator.start()
@@ -182,7 +182,7 @@ struct MaterializationCoordinatorTests {
         let executor = ControlledMaterializationExecutor()
         let coordinator = MaterializationCoordinator(
             store: makeTestStore(location: .inMemory),
-            executor: { await executor.run($0.id.fileURL) },
+            executor: { request, _ in await executor.run(request.id.fileURL) },
             volumeCapacity: ampleVolumeCapacity
         )
         let shared = request("shared.jpg", priority: .background)
@@ -209,7 +209,7 @@ struct MaterializationCoordinatorTests {
         let executor = ControlledMaterializationExecutor()
         let coordinator = MaterializationCoordinator(
             store: makeTestStore(location: .inMemory),
-            executor: { await executor.run($0.id.fileURL) },
+            executor: { request, _ in await executor.run(request.id.fileURL) },
             volumeCapacity: ampleVolumeCapacity
         )
         let landings = await coordinator.landings()
@@ -224,6 +224,71 @@ struct MaterializationCoordinatorTests {
         #expect(await rings.next() == nil)
     }
 
+    // Validates: APP-020
+    /// DES-086: a transfer someone waits on is published with how far it has come — the
+    /// bytes a counting provider reports, else the size alone — and leaves when it ends.
+    /// Background work nobody waits on is never published.
+    @Test func aWaitedTransferPublishesItsProgressUntilItEnds() async throws {
+        let executor = ControlledMaterializationExecutor()
+        let reports = Mutex<[String: MaterializationCoordinator.TransferReport]>([:])
+        let coordinator = MaterializationCoordinator(
+            store: makeTestStore(location: .inMemory),
+            executor: { request, report in
+                reports.withLock { $0[request.id.relativePath.rawValue] = report }
+                return await executor.run(request.id.fileURL)
+            },
+            volumeCapacity: ampleVolumeCapacity
+        )
+        var snapshots = await coordinator.transfers().makeAsyncIterator()
+
+        let backlog = Task { await coordinator.materialize(request("backlog.jpg", priority: .background)) }
+        try await executor.waitForStarts(1)
+        let counted = Task {
+            await coordinator.materialize(request("counted.mp4", priority: .interactive, sourceSize: 1000))
+        }
+        let uncounted = Task {
+            await coordinator.materialize(request("uncounted.mp4", priority: .interactive, sourceSize: 2000))
+        }
+        try await executor.waitForStarts(3)
+
+        // Before a byte is counted each shows the size the catalog knows.
+        var sized: [String: TransferProgress] = [:]
+        while sized.count != 2, let snapshot = await snapshots.next() {
+            sized = Self.named(snapshot)
+        }
+        #expect(sized["counted.mp4"]?.expectedBytes == 1000)
+        #expect(sized["counted.mp4"]?.receivedBytes == nil)
+        #expect(sized["uncounted.mp4"]?.expectedBytes == 2000)
+        #expect(sized["backlog.jpg"] == nil)
+
+        // The server's own size replaces the catalog's.
+        let report = try #require(reports.withLock { $0["counted.mp4"] })
+        report(250, 1200)
+        var quarter: [String: TransferProgress] = [:]
+        while quarter["counted.mp4"]?.receivedBytes != 250, let snapshot = await snapshots.next() {
+            quarter = Self.named(snapshot)
+        }
+        #expect(quarter["counted.mp4"]?.expectedBytes == 1200)
+        #expect(quarter["uncounted.mp4"]?.receivedBytes == nil)
+
+        try await executor.releaseNext()
+        try await executor.releaseNext()
+        try await executor.releaseNext()
+        _ = await (backlog.value, counted.value, uncounted.value)
+        var ended = quarter
+        while !ended.isEmpty, let snapshot = await snapshots.next() {
+            ended = Self.named(snapshot)
+        }
+        #expect(ended.isEmpty)
+        await coordinator.shutdown()
+        #expect(await snapshots.next() == nil)
+    }
+
+    /// A snapshot of `transfers()` by file name.
+    private static func named(_ snapshot: [MediaAssetID: TransferProgress]) -> [String: TransferProgress] {
+        Dictionary(uniqueKeysWithValues: snapshot.map { ($0.key.relativePath.rawValue, $0.value) })
+    }
+
     @Test func queuedBackgroundRequestIsPromotedWithoutDuplicateTransfer() async throws {
         var policy = MaterializationAdmissionPolicy.production
         policy.globalConcurrency = 2
@@ -235,7 +300,7 @@ struct MaterializationCoordinatorTests {
         let executor = ControlledMaterializationExecutor()
         let coordinator = MaterializationCoordinator(
             store: makeTestStore(location: .inMemory),
-            executor: { await executor.run($0.id.fileURL) },
+            executor: { request, _ in await executor.run(request.id.fileURL) },
             volumeCapacity: ampleVolumeCapacity,
             policy: policy
         )
@@ -296,7 +361,7 @@ struct MaterializationCoordinatorTests {
         let executor = ControlledMaterializationExecutor()
         let coordinator = MaterializationCoordinator(
             store: makeTestStore(location: .inMemory),
-            executor: { await executor.run($0.id.fileURL) },
+            executor: { request, _ in await executor.run(request.id.fileURL) },
             volumeCapacity: ampleVolumeCapacity
         )
         let first = Task { await coordinator.materialize(request("first.arw", priority: .device)) }
@@ -324,7 +389,7 @@ struct MaterializationCoordinatorTests {
         let executor = ControlledMaterializationExecutor()
         let coordinator = MaterializationCoordinator(
             store: makeTestStore(location: .inMemory),
-            executor: { await executor.run($0.id.fileURL) },
+            executor: { request, _ in await executor.run(request.id.fileURL) },
             volumeCapacity: ampleVolumeCapacity
         )
         let device = Task { await coordinator.materialize(request("card.arw", priority: .device)) }
@@ -346,7 +411,7 @@ struct MaterializationCoordinatorTests {
         let executor = ControlledMaterializationExecutor()
         let coordinator = MaterializationCoordinator(
             store: makeTestStore(location: .inMemory),
-            executor: { await executor.run($0.id.fileURL) },
+            executor: { request, _ in await executor.run(request.id.fileURL) },
             volumeCapacity: ampleVolumeCapacity
         )
         let admitted = (0 ..< cap).map { "admitted-\($0).jpg" }
@@ -379,7 +444,7 @@ struct MaterializationCoordinatorTests {
         let executor = ControlledMaterializationExecutor()
         let coordinator = MaterializationCoordinator(
             store: makeTestStore(location: .inMemory),
-            executor: { await executor.run($0.id.fileURL) },
+            executor: { request, _ in await executor.run(request.id.fileURL) },
             volumeCapacity: ampleVolumeCapacity
         )
         var tasks: [Task<MaterializationResult, Never>] = []
@@ -410,7 +475,7 @@ struct MaterializationCoordinatorTests {
         let executor = ControlledMaterializationExecutor()
         let coordinator = MaterializationCoordinator(
             store: makeTestStore(location: .inMemory),
-            executor: { await executor.run($0.id.fileURL) },
+            executor: { request, _ in await executor.run(request.id.fileURL) },
             volumeCapacity: ampleVolumeCapacity,
             policy: policy
         )
@@ -453,7 +518,7 @@ struct MaterializationCoordinatorTests {
         let executor = ControlledMaterializationExecutor()
         let coordinator = MaterializationCoordinator(
             store: makeTestStore(location: .inMemory),
-            executor: { await executor.run($0.id.fileURL) },
+            executor: { request, _ in await executor.run(request.id.fileURL) },
             volumeCapacity: ampleVolumeCapacity,
             policy: policy
         )
@@ -476,7 +541,7 @@ struct MaterializationCoordinatorTests {
         let executor = ControlledMaterializationExecutor()
         let coordinator = MaterializationCoordinator(
             store: makeTestStore(location: .inMemory),
-            executor: { await executor.run($0.id.fileURL) },
+            executor: { request, _ in await executor.run(request.id.fileURL) },
             volumeCapacity: ampleVolumeCapacity,
             policy: policy
         )
@@ -514,7 +579,7 @@ struct MaterializationCoordinatorTests {
         let executor = ControlledMaterializationExecutor()
         let coordinator = MaterializationCoordinator(
             store: makeTestStore(location: .inMemory),
-            executor: { await executor.run($0.id.fileURL) },
+            executor: { request, _ in await executor.run(request.id.fileURL) },
             volumeCapacity: ampleVolumeCapacity,
             policy: policy
         )
@@ -553,7 +618,7 @@ struct MaterializationCoordinatorTests {
         let started = Mutex<[String]>([])
         let coordinator = MaterializationCoordinator(
             store: makeTestStore(location: .inMemory),
-            executor: { request in
+            executor: { request, _ in
                 started.withLock { $0.append(request.id.relativePath.rawValue) }
                 return MaterializationResult(outcome: .materialized, rerequestCount: 0, elapsedMs: 0)
             },
@@ -591,7 +656,7 @@ struct MaterializationCoordinatorTests {
         let executor = ControlledMaterializationExecutor()
         let coordinator = MaterializationCoordinator(
             store: makeTestStore(location: .inMemory),
-            executor: { await executor.run($0.id.fileURL) },
+            executor: { request, _ in await executor.run(request.id.fileURL) },
             volumeCapacity: ampleVolumeCapacity
         )
         var tasks: [Task<MaterializationResult, Never>] = []
@@ -634,7 +699,7 @@ struct MaterializationCoordinatorTests {
         let executor = ControlledMaterializationExecutor()
         let coordinator = MaterializationCoordinator(
             store: makeTestStore(location: .inMemory),
-            executor: { await executor.run($0.id.fileURL) },
+            executor: { request, _ in await executor.run(request.id.fileURL) },
             volumeCapacity: ampleVolumeCapacity
         )
         await coordinator.showOnScreen([id("tile.heic")])
@@ -667,7 +732,7 @@ struct MaterializationCoordinatorTests {
         let executor = ControlledMaterializationExecutor()
         let coordinator = MaterializationCoordinator(
             store: makeTestStore(location: .inMemory),
-            executor: { await executor.run($0.id.fileURL) },
+            executor: { request, _ in await executor.run(request.id.fileURL) },
             volumeCapacity: ampleVolumeCapacity,
             policy: policy
         )
@@ -704,7 +769,7 @@ struct MaterializationCoordinatorTests {
         let executor = ControlledMaterializationExecutor()
         let coordinator = MaterializationCoordinator(
             store: makeTestStore(location: .inMemory),
-            executor: { await executor.run($0.id.fileURL) },
+            executor: { request, _ in await executor.run(request.id.fileURL) },
             volumeCapacity: ampleVolumeCapacity
         )
         let tiles = (0 ..< cap).map { "tile-\($0).heic" }
@@ -736,7 +801,7 @@ struct MaterializationCoordinatorTests {
         let started = Mutex<[String]>([])
         let coordinator = MaterializationCoordinator(
             store: makeTestStore(location: .inMemory),
-            executor: { request in
+            executor: { request, _ in
                 started.withLock { $0.append(request.id.relativePath.rawValue) }
                 return MaterializationResult(outcome: .materialized, rerequestCount: 0, elapsedMs: 0)
             },
@@ -820,7 +885,7 @@ struct MaterializationCoordinatorTests {
         let executor = HeldInteractiveExecutor()
         let coordinator = MaterializationCoordinator(
             store: store,
-            executor: { await executor.run($0.id.fileURL) },
+            executor: { request, _ in await executor.run(request.id.fileURL) },
             volumeCapacity: ampleVolumeCapacity
         )
         await coordinator.start()

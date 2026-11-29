@@ -499,6 +499,24 @@ extension CatalogWindowViewModel {
         paneRequestTasks.removeAll()
     }
 
+    /// Keeps `paneTransfers` current: one loop over the download coordinator's snapshots of
+    /// the transfers someone waits on, holding the view model weakly across each wait and
+    /// ending with it or with the coordinator's shutdown. A snapshot equal to the one shown
+    /// changes nothing, so a pane redraws only when its numbers move.
+    func startPaneTransfers() {
+        let materialization = materializationCoordinator
+        paneTransfersTask = Task { [weak self] in
+            for await snapshot in await materialization.transfers() {
+                guard let self else {
+                    return
+                }
+                if paneTransfers != snapshot {
+                    paneTransfers = snapshot
+                }
+            }
+        }
+    }
+
     // MARK: - Loupe video (prepared on focus, loupe only)
 
     /// The one implementation path for "make the focused video playable". `setFocus`

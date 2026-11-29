@@ -41,7 +41,7 @@ struct MaterializationCoordinatorProviderBreakerTests {
         // must not dispatch until the cooldown fires.
         let root = "/Library/RootA"
         let executorCalls = AtomicCounter()
-        let coordinator = makeCoordinator { _ in
+        let coordinator = makeCoordinator { _, _ in
             executorCalls.increment()
             return MaterializationResult(outcome: .providerUnavailable, rerequestCount: 2, elapsedMs: 2000)
         }
@@ -93,7 +93,7 @@ struct MaterializationCoordinatorProviderBreakerTests {
     @Test func mixedOutcomeResetsStreakAndDoesNotOpenBreaker() async throws {
         let root = "/Library/RootA"
         let callCount = AtomicCounter()
-        let coordinator = makeCoordinator { _ in
+        let coordinator = makeCoordinator { _, _ in
             let callNumber = callCount.incrementAndGet()
             // Alternate: providerUnavailable, then success → streak never reaches 2.
             return callNumber == 1
@@ -141,7 +141,7 @@ struct MaterializationCoordinatorProviderBreakerTests {
     @Test func breakerIsPerRoot() async throws {
         // providerUnavailable on root A must not block root B.
         let callsByRoot = Mutex<[String: Int]>([:])
-        let coordinator = makeCoordinator { request in
+        let coordinator = makeCoordinator { request, _ in
             let path = request.id.fileURL.path
             callsByRoot.withLock { $0[path, default: 0] += 1 }
             // All files on A fail, files on B succeed.

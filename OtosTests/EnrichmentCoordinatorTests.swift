@@ -502,7 +502,7 @@ struct EnrichmentCoordinatorTests {
         let executor = HeldMaterializationExecutor()
         let materializer = MaterializationCoordinator(
             store: store,
-            executor: { await executor.run($0.id.fileURL) },
+            executor: { request, _ in await executor.run(request.id.fileURL) },
             volumeCapacity: ampleVolumeCapacity,
             status: { _ in .dataless }
         )
@@ -928,7 +928,7 @@ struct EnrichmentCoordinatorTests {
         let executor = HeldMaterializationExecutor()
         let materializer = MaterializationCoordinator(
             store: store,
-            executor: { await executor.run($0.id.fileURL) },
+            executor: { request, _ in await executor.run(request.id.fileURL) },
             volumeCapacity: ampleVolumeCapacity
         )
         #expect(await materializer.locality(of: id) == .fetchable)
@@ -1004,7 +1004,7 @@ struct EnrichmentCoordinatorTests {
         let executor = HeldMaterializationExecutor()
         let materializer = MaterializationCoordinator(
             store: store,
-            executor: { await executor.run($0.id.fileURL) },
+            executor: { request, _ in await executor.run(request.id.fileURL) },
             volumeCapacity: ampleVolumeCapacity,
             status: { _ in .dataless }
         )
