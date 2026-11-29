@@ -24,6 +24,9 @@ behavior, `docs/adr/` the decisions, and `docs/design/design-system.md` the desi
   decisions that block nothing: take the next step.
 - Stop only when nothing can move forward without the user, or when what blocks you is
   deliberately protected (a permission, a ruleset, a secret). Then say exactly what is needed.
+- Otos is built for every user's library, not the maintainer's. No design depends on one
+  library's sources, server settings, link speed or file types, and no fix depends on a setting
+  only one user can change; the maintainer's library is one sample, described by its size.
 - Still confirm destructive or irreversible actions outside the normal flow (deleting data,
   rewriting history, changing settings); the normal flow (branch, commit, PR, merge, release) is
   not one of them.
