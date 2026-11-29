@@ -37,7 +37,7 @@ nonisolated enum VideoEditComposition {
     /// The composition for a video whose track facts are already read: built at once, so a
     /// player can take a new one for every change of the edit.
     static func make(for track: VideoTrackFacts, recipe: EditRecipe) -> AVVideoComposition? {
-        let conversion = track.logEncoding.map(LogConversion.init)
+        let conversion = LogConversion(recorded: track.logEncoding, choice: recipe.logEncoding)
         guard recipe.editsPixels || conversion != nil else {
             return nil
         }

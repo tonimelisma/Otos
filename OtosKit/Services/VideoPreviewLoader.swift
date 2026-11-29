@@ -237,7 +237,9 @@ struct LoupeVideoState: Equatable {
         let previous = self.recipe
         self.recipe = recipe
         guard let item = player.currentItem else { return }
-        if let track, !hasApplied || previous.pixelEdit != recipe.pixelEdit {
+        // A change of the edit's pixels or of how the recording is read (ADR 0066) is a new
+        // composition.
+        if let track, !hasApplied || previous.pixelEdit != recipe.pixelEdit || previous.logEncoding != recipe.logEncoding {
             let composition = VideoEditComposition.make(for: track, recipe: recipe)
             item.videoComposition = composition
             displaySize = composition?.renderSize ?? recordedSize

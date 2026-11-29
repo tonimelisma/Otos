@@ -443,6 +443,18 @@ final class EditSession {
         ])
     }
 
+    /// The Edit pane's Log line: how the video's recording is read — nil for Automatic, what
+    /// its file records (ADR 0066) — saved as one step.
+    func setLogEncoding(_ choice: LogEncodingChoice?) {
+        guard canEdit, editTarget?.isVideo == true, editDraft.logEncoding != choice else { return }
+        editDraft.logEncoding = choice
+        requestLiveEditRender()
+        commitEdit(actionName: "Log")
+        OtosLog.ui.noticeOperation("edit.logEncoding", phase: "chosen", fields: [
+            "choice": choice.map { String(describing: $0) } ?? "automatic",
+        ])
+    }
+
     /// The Optics section's Lens Correction checkbox.
     func setLensCorrection(_ enabled: Bool) {
         guard canEdit, editDraft.lensCorrection != enabled else { return }
@@ -812,7 +824,8 @@ final class EditSession {
         guard let target = editTarget, target.isVideo, window.loupeVideoState()?.id == target.id else { return }
         var recipe = shownRecipe
         if isShowingOriginal {
-            recipe = EditRecipe(trimStart: recipe.trimStart, trimEnd: recipe.trimEnd)
+            // Without its edit, but read as the person chose: still converted (ADR 0066).
+            recipe = EditRecipe(trimStart: recipe.trimStart, trimEnd: recipe.trimEnd, logEncoding: recipe.logEncoding)
         }
         window.updateLoupeVideoState { $0.apply(recipe) }
     }
@@ -965,9 +978,11 @@ final class EditSession {
                 self?.applySavedEdit(command, saved: saved, previous: result.previous?.recipe ?? .neutral)
                 if result.isVideo, !saved.recipe.editsPixels {
                     // A video's trim changes nothing the catalog renders: its products show
-                    // the recorded frame (the store marked them current), unless the edit
-                    // before this one changed pixels, whose poster enrichment now replaces.
-                    if (result.previous?.recipe ?? .neutral).editsPixels {
+                    // the recorded frame, or a log clip's converted first frame (the store
+                    // marked them current), unless the edit before this one changed pixels or
+                    // the log choice changed, and enrichment now makes them again (ADR 0066).
+                    let previous = result.previous?.recipe ?? .neutral
+                    if previous.editsPixels || previous.logEncoding != saved.recipe.logEncoding {
                         await pipeline.handToEnrichment(command.id)
                     }
                     continue
@@ -1200,7 +1215,7 @@ nonisolated struct EditPipeline: Sendable {
         do {
             // A video's frame at `videoTime` is what its histogram, crop tool and picker read.
             let opened = if let videoTime {
-                try await renderer.openVideoFrame(id.fileURL, at: videoTime)
+                try await renderer.openVideoFrame(id.fileURL, at: videoTime, logChoice: recipe.logEncoding)
             } else {
                 try await renderer.open(id.fileURL)
             }
@@ -1286,7 +1301,7 @@ nonisolated struct EditPipeline: Sendable {
         }
         do {
             if let videoTime {
-                _ = try await renderer.openVideoFrame(id.fileURL, at: videoTime)
+                _ = try await renderer.openVideoFrame(id.fileURL, at: videoTime, logChoice: shown.logEncoding)
             }
             return try await renderer.neutralWhiteBalance(id.fileURL, at: point, shown: shown)
         } catch {
