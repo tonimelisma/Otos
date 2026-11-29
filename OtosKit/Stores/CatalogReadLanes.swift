@@ -249,6 +249,10 @@ extension CatalogReads {
 /// Reads only the window asks for.
 extension CatalogReads where Lane == WindowLane {
     /// The owed rows among those on screen: their images are what the window paints next.
+    func screenImageCandidates(among ids: [MediaAssetID]) async throws -> [ScreenImageCandidate] {
+        try await store.screenImageCandidates(among: ids, lane: lane)
+    }
+
     func sourceProductCandidates(rootPath: LibraryRootPath, among ids: [MediaAssetID]) async throws -> [SourceProductCandidate] {
         try await store.sourceProductCandidates(rootPath: rootPath, among: ids, lane: lane)
     }

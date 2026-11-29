@@ -104,6 +104,7 @@ Reversal plan).
 | [0061](adr/0061-ci-is-the-only-mac.md) | CI is the only Mac |
 | [0062](adr/0062-release-overlaps-ci-and-main-skips-a-tested-tree.md) | The release overlaps CI, and main skips a tree its pull request tested |
 | [0063](adr/0063-curation-without-ratings-labels-or-albums.md) | Curation without star ratings, color labels or albums |
+| [0064](adr/0064-the-screens-images-from-a-cloud-folders-provider.md) | The screen's images come from a cloud folder's provider |
 
 ## Research
 

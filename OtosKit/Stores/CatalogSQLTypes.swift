@@ -430,6 +430,34 @@ nonisolated enum SourceProductsSQL {
     }
 }
 
+/// The rows on screen with no image to show (ADR 0064): a file of a folder library whose row
+/// holds no thumbnail of any kind, Otos's or a source's, and is shown. `ScreenImages` gives
+/// each one an image fast, from its provider or by a download the materializer starts first.
+/// An Immich row is not among them: its server's own images paint it (ADR 0046 §7).
+nonisolated enum ScreenImagesSQL {
+    static let missingPredicate = """
+    source_item_id IS NULL
+      AND thumbnail_path IS NULL
+      AND byte_size IS NOT NULL
+      AND hidden_by_source = 0
+      AND awaiting_presence = 0
+      AND pending_trash_batch_unix_ms IS NULL
+      AND \(AssetEnrichmentSQL.showsSourceProductsSQL)
+    """
+
+    /// The rows among `count` paths of one root with no image; binds the root, then the paths.
+    /// Pinned to the key, as the Immich account's screen read is (`SourceProductsSQL`).
+    static func missingAmongSQL(count: Int) -> String {
+        """
+        SELECT relative_path, kind, byte_size, CAST(content_modified_at_unix AS INTEGER) AS mtime
+        FROM media_asset INDEXED BY sqlite_autoindex_media_asset_1
+        WHERE library_root_id = ?
+          AND relative_path IN (\(Array(repeating: "?", count: count).joined(separator: ",")))
+          AND \(missingPredicate)
+        """
+    }
+}
+
 /// The last row a walk over the asset key read; the next page starts after it.
 nonisolated struct AssetKeyCursor: Equatable, Sendable {
     let rootID: Int64

@@ -327,6 +327,10 @@ final class CatalogWindowViewModel {
     /// Immich accounts (ADR 0046): the one owner of their sessions and syncs. Nil for a
     /// window that starts no background work.
     @ObservationIgnored let immichAccounts: ImmichAccounts?
+    /// How each row on screen with no image gets one fast (ADR 0064): its provider's image, or
+    /// a download the materializer starts first. Nil for a window that starts no background
+    /// work.
+    @ObservationIgnored let screenImages: ScreenImages?
     @ObservationIgnored let immichIntentStream: AsyncStream<ImmichAccountIntent>
     @ObservationIgnored let immichIntentContinuation: AsyncStream<ImmichAccountIntent>.Continuation
     @ObservationIgnored var immichIntentTask: Task<Void, Never>?
@@ -928,6 +932,9 @@ final class CatalogWindowViewModel {
             room: backgroundRoom
         )
         self.materializationCoordinator = materializationCoordinator
+        screenImages = startsEnrichment
+            ? ScreenImages(store: catalogStore, materializer: materializationCoordinator)
+            : nil
         // A test hands in its own, to hold a preparation where it wants it.
         self.handOffPreparer = handOffPreparer ?? HandOffPreparer(
             directory: catalogStore.handOffDirectory,
@@ -1174,6 +1181,7 @@ final class CatalogWindowViewModel {
         let materialization = materializationCoordinator
         let refresher = metadataRefresher
         let immich = immichAccounts
+        let screenImages = screenImages
         let searchIndex = photoSearchIndex
         let derivedFolder = derivedFolderLoad
         let activityBoard = activityBoard
@@ -1183,6 +1191,7 @@ final class CatalogWindowViewModel {
                 group.addTask { await activityBoard.shutdown() }
                 group.addTask { await derivedFolder?.shutdown() }
                 group.addTask { await immich?.shutdown() }
+                group.addTask { await screenImages?.shutdown() }
                 group.addTask { await searchIndex?.shutdown() }
                 group.addTask { await mediaOps?.shutdown() }
                 group.addTask { await mediaTrash.shutdown() }
@@ -1371,12 +1380,12 @@ extension CatalogWindowViewModel {
         photoSearchIndex?.prepareWhenAdmitted()
         // updateViewport is delivered newest-value; the coordinator is the single owner of
         // the priority hint, so this forwards verbatim with no main-actor work.
-        viewportForwardingTask = Task { [coordinator, viewportStream, immichAccounts, materializationCoordinator] in
+        viewportForwardingTask = Task { [coordinator, viewportStream, immichAccounts, screenImages] in
             for await ids in viewportStream {
                 await coordinator.updateViewport(ids)
-                // The materializer starts the screen's downloads first and keeps room for them
-                // (ENR-018).
-                await materializationCoordinator.showOnScreen(ids)
+                // The rows on screen with no image get one fast: their provider's, or a download
+                // the materializer starts first (ADR 0064, ENR-018).
+                screenImages?.showVisible(ids)
                 // An account row on screen paints from its server's own images, fetched ahead
                 // of the backlog: enrichment reads its original only in ranges, for metadata.
                 await immichAccounts?.showVisible(ids)
@@ -1388,6 +1397,7 @@ extension CatalogWindowViewModel {
             materialization: materializationCoordinator,
             enrichment: coordinator,
             immich: immichAccounts,
+            screenImages: screenImages,
             renderSignatures: renderSignatureRefresher,
             previewFaces: previewFaceReader,
             placeNames: placeNameReader,

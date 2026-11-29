@@ -115,6 +115,7 @@ actor RunningBackgroundOwners {
             materialization: materializer,
             enrichment: enrichment,
             immich: nil,
+            screenImages: nil,
             renderSignatures: renderSignatures,
             previewFaces: previewFaces,
             placeNames: placeNames,

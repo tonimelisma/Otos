@@ -1053,10 +1053,8 @@ actor ImmichCatalogSync: QuiescentOwner {
         volumeCapacity(directory)
     }
 
-    /// Decodes the server's preview and stages Otos's products from it, off the actor: a
-    /// still gets the preview at the server's size and the thumbnail drawn from it; a
-    /// video, whose preview is one frame, gets only the thumbnail (ADR 0035: videos have no
-    /// stored preview). Nil, logged, when the data is no image.
+    /// Decodes the server's preview and stages Otos's products from it, off the actor
+    /// (`SourceProducts`). Nil, logged, when the data is no image.
     @concurrent
     static func products(
         from data: Data,
@@ -1072,21 +1070,13 @@ actor ImmichCatalogSync: QuiescentOwner {
             return nil
         }
         do {
-            let preview = candidate.kind == .video ? nil : try ThumbnailStore.stagePreview(
-                image, finalRelativeName: ThumbnailStore.previewRelativeName(for: candidate.id), in: directory
-            )
-            let thumbnail = try ThumbnailStore.stage(
-                ThumbnailStore.scaled(image, toLongEdge: ThumbnailStore.maxPixelSize),
-                finalRelativeName: ThumbnailStore.relativeName(for: candidate.id),
+            return try SourceProducts.stage(
+                image,
+                for: candidate.id,
+                kind: candidate.kind,
+                byteSize: candidate.byteSize,
+                contentModifiedAtSeconds: candidate.contentModifiedAtSeconds,
                 in: directory
-            )
-            return EnrichmentResult(
-                id: candidate.id,
-                metadata: nil,
-                rendering: EnrichedRendering(generatedThumbnail: thumbnail, generatedPreview: preview, origin: .source),
-                sourceSize: candidate.byteSize,
-                sourceMTimeSeconds: candidate.contentModifiedAtSeconds,
-                contentHash: nil
             )
         } catch {
             OtosLog.thumbnails.errorOperation("immich.products", phase: "stageFailed", fields: [

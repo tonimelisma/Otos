@@ -491,6 +491,18 @@ actor MaterializationCoordinator: MaterializationRequesting, QuiescentOwner {
         )
     }
 
+    /// The rows whose downloads are the screen's now, in screen order (`showOnScreen`).
+    var screenRows: [MediaAssetID] {
+        onScreenOrder
+    }
+
+    /// Whether a transfer of `id` is pending or running: a file that turns local now may be
+    /// this coordinator's doing, not someone else's (`ScreenImages`' check that asking a
+    /// provider for its image downloaded nothing).
+    func hasTransfer(for id: MediaAssetID) -> Bool {
+        pendingByID[id] != nil || inFlightByID[id] != nil
+    }
+
     func queuedRequestCount() -> Int {
         pendingByID.count
     }

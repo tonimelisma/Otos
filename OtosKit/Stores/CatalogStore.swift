@@ -7091,6 +7091,35 @@ extension CatalogStore {
         }
     }
 
+    /// Of `ids`, the rows with no image to show (`ScreenImagesSQL`), by key, root by root.
+    func screenImageCandidates(among ids: [MediaAssetID], lane: CatalogReadLane) async throws -> [ScreenImageCandidate] {
+        let rootIDs = roots.rowIDSnapshot()
+        let byRoot = Dictionary(exactlyGrouping: ids.filter { rootIDs[$0.libraryRootPath] != nil }, by: \.libraryRootPath)
+        guard !byRoot.isEmpty else {
+            return []
+        }
+        return try await reader(for: lane).readFreeingConnection { db in
+            var found: [ScreenImageCandidate] = []
+            for (rootPath, rows) in byRoot {
+                guard let rootID = rootIDs[rootPath] else {
+                    continue
+                }
+                let paths = Array(Set(rows.map(\.relativePath.rawValue)))
+                let arguments: StatementArguments = [rootID] + StatementArguments(paths)
+                for row in try Row.fetchAll(db, sql: ScreenImagesSQL.missingAmongSQL(count: paths.count), arguments: arguments) {
+                    let kind: String? = row["kind"]
+                    found.append(ScreenImageCandidate(
+                        id: MediaAssetID(libraryRootPath: rootPath, relativePath: MediaRelativePath(rawValue: row["relative_path"])),
+                        kind: kind.flatMap(MediaKind.init(rawValue:)),
+                        byteSize: row["byte_size"],
+                        contentModifiedAtSeconds: row["mtime"]
+                    ))
+                }
+            }
+            return found
+        }
+    }
+
     /// Of `ids`, the rows of `rootPath` owed their source's own images, by key: what the rows
     /// on screen ask for ahead of the walk. Empty for a root the Store does not hold.
     func sourceProductCandidates(

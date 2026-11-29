@@ -9,7 +9,7 @@ import OSLog
 /// among them wait for the window's `LoadAdmission`, which the window opens at the same grid.
 ///
 /// The order: the derived folder's once-a-launch load (it waits behind every admitted load),
-/// enrichment and the materializer it feeds (the visible tiles' thumbnails), the Immich
+/// enrichment, the materializer it feeds and the screen's missing images (`ScreenImages`), the Immich
 /// accounts' sync, the walks that read stored thumbnails, the search index, descriptions, and
 /// the metadata re-read last, which `start()` runs to its end. Every owner's tasks run below
 /// the window's priority (`TaskPriority.backgroundOwner`), inherited from the caller.
@@ -22,6 +22,9 @@ nonisolated struct BackgroundOwnerSet: Sendable {
     let materialization: MaterializationCoordinator
     let enrichment: EnrichmentCoordinator?
     let immich: ImmichAccounts?
+    /// The screen's missing images (ADR 0064), started with enrichment and the materializer it
+    /// tells which downloads are the screen's.
+    let screenImages: ScreenImages?
     let renderSignatures: RenderSignatureRefresher?
     let previewFaces: PreviewFaceReader?
     let placeNames: PlaceNameReader?
@@ -38,6 +41,7 @@ nonisolated struct BackgroundOwnerSet: Sendable {
         if starts.starts(.enrichment), let enrichment {
             await materialization.start()
             await enrichment.start()
+            await screenImages?.start()
         }
         if starts.starts(.immich) {
             await immich?.start()
@@ -78,6 +82,9 @@ nonisolated struct BackgroundOwnerSet: Sendable {
         }
         if starts.starts(.enrichment), let enrichment {
             owners += [materialization, enrichment]
+            if let screenImages {
+                owners.append(screenImages)
+            }
         }
         if starts.starts(.immich), let immich {
             owners += await immich.quiescentOwners()

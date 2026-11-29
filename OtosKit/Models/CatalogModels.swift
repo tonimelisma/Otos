@@ -2703,6 +2703,15 @@ nonisolated struct SourceItemRow: Equatable, Sendable {
 
 /// A row whose source's own thumbnail and preview are missing or older than its file
 /// (ADR 0046 §7).
+/// A row on screen with no image to show (`ScreenImagesSQL`), with the stamp an image made
+/// for it is stamped with.
+nonisolated struct ScreenImageCandidate: Equatable, Sendable {
+    let id: MediaAssetID
+    let kind: MediaKind?
+    let byteSize: Int64
+    let contentModifiedAtSeconds: Int?
+}
+
 nonisolated struct SourceProductCandidate: Equatable, Sendable {
     let id: MediaAssetID
     /// The source's own ID for the item, which its images are asked for by.
