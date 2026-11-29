@@ -1222,6 +1222,19 @@ extension CatalogStoreQueryPlanTests {
             #expect(!pair.contains("SCAN"), "\(pair)")
             let asked = try explainPlan(db, sql: MirrorGateway.recordAskedSQL, arguments: [1, "a", 2, "b", checksum])
             #expect(!asked.contains("SCAN"), "\(asked)")
+
+            // A pair made in the write that brings its second row (ADR 0054): the listing write
+            // seeks a library's free files of the asset's name and whether the asset is paired,
+            // and a scan write the accounts mirroring its library; each a seek, never a walk.
+            let named = try explainPlan(db, sql: MirrorGateway.freeFilesNamedSQL, arguments: [1, "img_0000000000000000001.jpg"])
+            #expect(named.contains("SEARCH media_asset USING COVERING INDEX idx_media_asset_name_root_asc (library_root_id=? AND name_sort_key=?)"), "\(named)")
+            #expect(!named.contains("SCAN"), "\(named)")
+            let assetPaired = try explainPlan(db, sql: MirrorGateway.assetPairedSQL, arguments: [2, "b"])
+            #expect(assetPaired.contains("SEARCH immich_mirror_pair USING"), "\(assetPaired)")
+            #expect(!assetPaired.contains("SCAN"), "\(assetPaired)")
+            let ofLibrary = try explainPlan(db, sql: MirrorGateway.mirrorsOfLibrarySQL, arguments: [1])
+            #expect(ofLibrary.contains("SEARCH immich_mirror USING"), "\(ofLibrary)")
+            #expect(!ofLibrary.contains("SCAN"), "\(ofLibrary)")
         }
     }
 }

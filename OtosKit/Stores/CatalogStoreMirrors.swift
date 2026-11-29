@@ -13,7 +13,10 @@ import GRDB
 /// form (`ImmichPathChecksum.everyForm`). That is the pair (`immich_mirror_pair`), a fact
 /// read from the listing alone: no byte of either file is read and nothing is downloaded.
 /// The catalog's triggers make the pair's two rows one photo unless both have read digests
-/// that differ (`media_asset.copy_key`, schema v79, v80 and v85).
+/// that differ (`media_asset.copy_key`, schema v79, v80 and v85). A pair is made in the write
+/// that brings its second row — the listing of the asset, or the scan of the file — when the
+/// library's prefix is known (`pairListedAsset`, `pairArrivedFile`); the walk (`owedPairs`, `writePairs`)
+/// reconciles the rest: unpairing, renames, and what a newly learned prefix explains.
 nonisolated enum MirrorGateway {
     /// A library file no prefix pairs that may be one of the account's assets: an external
     /// library's asset with its name, size and modification time, neither paired, and not
@@ -296,6 +299,146 @@ nonisolated enum MirrorGateway {
             }
         }
         return (paired, unpaired)
+    }
+
+    // MARK: - A pair made in the write that brings its second row
+
+    /// One pair a write made when it brought the pair's second row: whether a choice joined
+    /// between its two rows (`choice_sequence.joins`), which the write announces.
+    struct Arrival: Equatable, Sendable {
+        let choicesJoined: Bool
+    }
+
+    /// The prefixes of each account mirroring a library (bound), in the order a walk tries
+    /// them: a seek of the mirror table's library index.
+    static let mirrorsOfLibrarySQL = """
+    SELECT account_root_id, server_prefix FROM immich_mirror
+    WHERE library_root_id = ?
+    ORDER BY account_root_id, server_prefix
+    """
+
+    /// The prefixes of each account mirroring `libraryRootID`, in the order a walk tries them:
+    /// what a file arriving in the library can pair through.
+    static func mirrors(ofLibrary libraryRootID: Int64, db: Database) throws -> [(accountRootID: Int64, serverPrefixes: [String])] {
+        let rows = try Row.fetchAll(db.cachedStatement(sql: mirrorsOfLibrarySQL), arguments: [libraryRootID])
+        var mirrors: [(accountRootID: Int64, serverPrefixes: [String])] = []
+        for row in rows {
+            let account: Int64 = row[0]
+            if mirrors.last?.accountRootID == account {
+                mirrors[mirrors.count - 1].serverPrefixes.append(row[1])
+            } else {
+                mirrors.append((account, [row[1]]))
+            }
+        }
+        return mirrors
+    }
+
+    /// Whether the account's asset (account and path bound) is paired already: a seek of the
+    /// pair table's asset key.
+    static let assetPairedSQL = """
+    SELECT 1 FROM immich_mirror_pair WHERE account_root_id = ? AND asset_path = ?
+    """
+
+    /// A library's files (first argument) whose name sorts as the second, that no asset is
+    /// paired with: a seek of the library's name index, and of the pair table's key.
+    static let freeFilesNamedSQL = """
+    SELECT relative_path FROM media_asset INDEXED BY idx_media_asset_name_root_asc
+    WHERE library_root_id = ? AND name_sort_key = ?
+      AND NOT EXISTS (
+          SELECT 1 FROM immich_mirror_pair AS p
+          WHERE p.library_root_id = media_asset.library_root_id AND p.file_path = media_asset.relative_path
+      )
+    """
+
+    /// Pairs an account's asset that a listing just wrote with the library file its path
+    /// names under one of the account's mirrors (`mirrors(ofAccount:)`), in the listing's own
+    /// write, so a mirrored asset is never shown unpaired beside its file. The asset's path is
+    /// known only as its checksum, so the files it can name are the mirrored libraries' free
+    /// files of its name, in either Unicode normal form; each is proven by its own path's
+    /// checksum under a prefix (`ImmichPathChecksum.everyForm`), never by the name. Nil when
+    /// the asset is paired already or names no free file.
+    static func pairListedAsset(
+        at assetPath: MediaRelativePath,
+        named name: String,
+        checksum: ImmichPathChecksum,
+        accountRootID: Int64,
+        mirrors: [(libraryRootID: Int64, serverPrefixes: [String])],
+        db: Database
+    ) throws -> Arrival? {
+        guard try Bool.fetchOne(db.cachedStatement(sql: assetPairedSQL), arguments: [accountRootID, assetPath.rawValue]) == nil else {
+            return nil
+        }
+        var keys: [String] = []
+        for form in [name, name.precomposedStringWithCanonicalMapping, name.decomposedStringWithCanonicalMapping] {
+            let key = MediaSortKey.naturalKey(form)
+            if !keys.contains(key) {
+                keys.append(key)
+            }
+        }
+        let named = try db.cachedStatement(sql: freeFilesNamedSQL)
+        for mirror in mirrors {
+            for key in keys {
+                for file in try String.fetchAll(named, arguments: [mirror.libraryRootID, key]) {
+                    let names = mirror.serverPrefixes.contains { prefix in
+                        ImmichPathChecksum.everyForm(ofServerPath: prefix + file).contains(checksum)
+                    }
+                    if names, let arrival = try pair(
+                        file: file, libraryRootID: mirror.libraryRootID,
+                        asset: assetPath.rawValue, accountRootID: accountRootID, checksum: checksum, db: db
+                    ) {
+                        return arrival
+                    }
+                }
+            }
+        }
+        return nil
+    }
+
+    /// Pairs a library file a write just inserted with the free asset its path names under one
+    /// of the prefixes of an account mirroring its library (`mirrors(ofLibrary:)`), in that
+    /// write, so the file never shows beside the asset already listed for it. The same seek as
+    /// the walk's (`owedPairs`). Nil when no free asset is named.
+    static func pairArrivedFile(
+        at relativePath: MediaRelativePath,
+        libraryRootID: Int64,
+        mirrors: [(accountRootID: Int64, serverPrefixes: [String])],
+        db: Database
+    ) throws -> Arrival? {
+        let free = try db.cachedStatement(sql: freeAssetAtChecksumSQL)
+        for mirror in mirrors {
+            for checksum in mirror.serverPrefixes.flatMap({ ImmichPathChecksum.everyForm(ofServerPath: $0 + relativePath.rawValue) }) {
+                if let asset = try String.fetchOne(free, arguments: [mirror.accountRootID, checksum.data]),
+                   let arrival = try pair(
+                       file: relativePath.rawValue, libraryRootID: libraryRootID,
+                       asset: asset, accountRootID: mirror.accountRootID, checksum: checksum, db: db
+                   )
+                {
+                    return arrival
+                }
+            }
+        }
+        return nil
+    }
+
+    /// Writes one pair under `pairSQL`'s own conditions; nil when it wrote none.
+    private static func pair(
+        file: String,
+        libraryRootID: Int64,
+        asset: String,
+        accountRootID: Int64,
+        checksum: ImmichPathChecksum,
+        db: Database
+    ) throws -> Arrival? {
+        let joinsBefore = try CatalogSchema.choiceJoins(db)
+        try db.cachedStatement(sql: pairSQL).execute(
+            arguments: AssetKey(rootID: libraryRootID, path: MediaRelativePath(rawValue: file)).arguments
+                + AssetKey(rootID: accountRootID, path: MediaRelativePath(rawValue: asset)).arguments
+                + [checksum.data]
+        )
+        guard db.changesCount > 0 else {
+            return nil
+        }
+        return try Arrival(choicesJoined: CatalogSchema.choiceJoins(db) != joinsBefore)
     }
 
     /// Why a candidate's server path taught no new prefix, for the probe's log and its memory

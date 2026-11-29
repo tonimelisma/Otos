@@ -179,6 +179,37 @@ struct ImmichMirrorTests {
     }
 
     // Validates: APP-081
+    /// With the library's prefix known, an asset is paired with the file its path names in the
+    /// listing's own write: once the listing has landed, before the walk runs, All Media shows
+    /// the library's file alone, and no request asks the server for the asset's path.
+    @Test func aMirroredAssetIsPairedInTheWriteThatListsIt() async throws {
+        let fixture = try await fixture(digested: false)
+        try await fixture.store.recordMirror(account: fixture.account, library: fixture.library, serverPrefix: Self.serverPrefix)
+        let listing = try Self.listing("a", of: fixture.file, at: Self.serverPrefix + "2024/IMG_1.JPG")
+        let server = MirrorServer([listing.events + [Self.complete]], details: ["a": listing.detail])
+        let sync = ImmichCatalogSync(
+            rootPath: fixture.account, source: server, store: fixture.store, volumeCapacity: ampleVolumeCapacity
+        )
+        let shownWhenListed = Mutex<Set<MediaAssetID>?>(nil)
+        let store = fixture.store
+        let library = fixture.library
+        let account = fixture.account
+
+        #expect(await sync.pass { report in
+            guard case .listed = report else {
+                return
+            }
+            let shown = try? await Set(store.windowReads.orderedAssetIDs(
+                for: CatalogQueryDescriptor(scope: .allMedia), availableLibraryPaths: [library, account]
+            ).ids)
+            shownWhenListed.withLock { $0 = shown }
+        } == .synced(listed: 1, deleted: 0, full: false))
+        #expect(shownWhenListed.withLock { $0 } == [fixture.file.id])
+        #expect(server.requestedDetails.isEmpty)
+        await fixture.store.shutdown()
+    }
+
+    // Validates: APP-081
     /// A file's digest read after the pair agrees with it: the pair stays one photo, and the
     /// asset is given no digest of its own.
     @Test func aDigestReadAfterThePairKeepsItOnePhoto() async throws {
