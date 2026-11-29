@@ -41,8 +41,7 @@ https://github.com/immich-app/immich/pull/28675; `web/src/routes/(user)/memories
 - Top row: Close and the title (`1 year ago`) at the leading edge. Then Play/Pause, a
   segment bar (one dash per asset) and the position `1/20`, then mute.
 - The stage is a rounded black panel. The date and place sit at its top left in white
-  (the photo's date, then its city and country), with a heart and a menu at its top
-  right.
+  (the photo's date, then its city and country), with a heart and a menu at its top right.
 - A Next chevron, plus an `UP NEXT · 2 years ago` peek of the next memory at 25% opacity
   at the trailing edge.
 - A chevron below the stage scrolls to a grid of the memory's assets.
