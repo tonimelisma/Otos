@@ -4197,6 +4197,9 @@ extension CatalogStore {
             let held = try DuplicatesHoldSQL.holds(libraryRootID: rootID, relativePath: id.relativePath.rawValue, db: db)
             let modified: Double? = row["content_modified_at_unix"]
             let isVideo = (row["best_kind"] as String?) == MediaKind.video.rawValue
+            let productsStayCurrent = Self.videoProductsStayCurrent(
+                isVideo: isVideo, previous: previous?.recipe ?? .neutral, next: recipe
+            )
             // The row's revision, not the saved edit's: a photo with no edit saved (a reset, an
             // undone first edit) still counts on from its last revision, so a revision never
             // names two edits and a rendering of one is never taken for the other.
@@ -4204,7 +4207,7 @@ extension CatalogStore {
             try Self.writeEditRecipe(
                 json: json,
                 revision: revision,
-                isVideo: isVideo,
+                productsStayCurrent: productsStayCurrent,
                 rootID: rootID,
                 relativePath: id.relativePath.rawValue,
                 db: db
@@ -4341,20 +4344,27 @@ extension CatalogStore {
 
     /// The recipe as `edit_recipe_json` stores it: sorted-key JSON, so one recipe always
     /// encodes to the same text.
-    /// Saves `json` (nil: no edit) as a photo's edit under the given revision. A video's
-    /// products do not carry its edit, so they are current as soon as it is saved;
-    /// otherwise enrichment would download the video again to re-render them.
+    /// Whether a video's products — its thumbnail and preview — stay current across an
+    /// edit: they show the recorded frame, so they do while neither edit changes a pixel
+    /// (a trim, or none); otherwise enrichment would download the video again for nothing.
+    /// A still's products always carry its edit.
+    nonisolated static func videoProductsStayCurrent(isVideo: Bool, previous: EditRecipe, next: EditRecipe) -> Bool {
+        isVideo && !previous.editsPixels && !next.editsPixels
+    }
+
+    /// Saves `json` (nil: no edit) as a photo's edit under the given revision, marking its
+    /// products current at once when `productsStayCurrent`.
     nonisolated static func writeEditRecipe(
         json: String?,
         revision: Int64,
-        isVideo: Bool,
+        productsStayCurrent: Bool,
         rootID: Int64,
         relativePath: String,
         db: Database
     ) throws {
         try db.execute(
             sql: AssetRowSQL.writeEditRecipeSQL,
-            arguments: [json, revision, isVideo, revision]
+            arguments: [json, revision, productsStayCurrent, revision]
                 + AssetKey(rootID: rootID, path: MediaRelativePath(rawValue: relativePath)).arguments
         )
     }
@@ -4378,7 +4388,11 @@ extension CatalogStore {
         try writeEditRecipe(
             json: json,
             revision: revision + 1,
-            isVideo: (row["best_kind"] as String?) == MediaKind.video.rawValue,
+            productsStayCurrent: videoProductsStayCurrent(
+                isVideo: (row["best_kind"] as String?) == MediaKind.video.rawValue,
+                previous: editRecipe(json: row["edit_recipe_json"]) ?? .neutral,
+                next: editRecipe(json: json) ?? .neutral
+            ),
             rootID: rootID,
             relativePath: relativePath,
             db: db
