@@ -4309,19 +4309,37 @@ extension CatalogStore {
     /// Hands a photo whose saved edit the edit panel could not render to enrichment, which
     /// renders thumbnails and previews with the current recipe (ADR 0036). A photo whose
     /// products already carry its edit is left alone.
+    ///
+    /// Clearing the rendering stamp is an image change of the row (`StoredThumbnailSQL`), as
+    /// `requestEnrichmentDownload`'s is: it names the row to what reads a thumbnail's
+    /// identity, a face's tile and Duplicates when they hold it.
     func handUnrenderedEditToEnrichment(_ id: MediaAssetID) async throws {
         guard let rootID = roots.rowIDSnapshot()[id.libraryRootPath] else {
             return
         }
-        let released = try await database().write { db in
-            try Self.releaseUnrenderedEdits(db: db, rootID: rootID, relativePath: id.relativePath)
+        let relativePath = id.relativePath
+        let (released, facts) = try await database().write { db -> (Bool, CatalogChangedFacts) in
+            let heldBefore = try DuplicatesHoldSQL.holds(libraryRootID: rootID, relativePath: relativePath.rawValue, db: db)
+            guard try Self.releaseUnrenderedEdits(db: db, rootID: rootID, relativePath: relativePath) else {
+                return (false, [])
+            }
+            var facts: CatalogChangedFacts = [.detail, .images]
+            if try DuplicatesHoldSQL.changesDuplicates(
+                .images, heldBefore: heldBefore, libraryRootID: rootID, relativePath: relativePath.rawValue, db: db
+            ) {
+                facts.insert(.duplicateFacts)
+            }
+            if try Self.holdsFace(libraryRootID: rootID, relativePath: relativePath, db: db) {
+                facts.insert(.faceTiles)
+            }
+            return (true, facts)
         }
         OtosLog.catalog.noticeOperation("catalog.editProducts", phase: "handedToEnrichment", fields: [
-            "relativePath": id.relativePath.rawValue,
+            "relativePath": relativePath.rawValue,
             "released": "\(released)",
         ])
         if released {
-            notifyCatalogChanged(.changed(.detail))
+            notifyCatalogChanged(.changed(facts, rows: .rows([id])))
         }
     }
 
