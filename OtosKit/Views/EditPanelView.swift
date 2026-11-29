@@ -48,6 +48,10 @@ struct EditPanelView: View {
     /// The edited sections turned off in the loupe, and the intent that turns one off or on.
     var sectionsOff: Set<EditSection> = []
     var toggleSection: @MainActor (EditSection) -> Void = { _ in }
+    /// A video's Trim section: whether its trim UI can be shown now, and the intent that
+    /// shows it (Photo ▸ Trim Video…, ⌘T).
+    var canTrim = false
+    var trim: @MainActor () -> Void = {}
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -122,7 +126,7 @@ struct EditPanelView: View {
     /// Why the controls are disabled, or nil when they act.
     private var unavailableHelp: String? {
         if photoName == nil {
-            return "Select one photo to edit"
+            return "Select one photo or video to edit"
         }
         if isOriginalUnreadable {
             return EditHistogramView.unreadableTitle
@@ -215,7 +219,9 @@ struct EditPanelView: View {
 
     @ViewBuilder
     private func sectionControls(_ section: EditSection) -> some View {
-        if section == .crop {
+        if section == .trim {
+            trimControls
+        } else if section == .crop {
             cropControls
         } else {
             VStack(alignment: .leading, spacing: 4) {
@@ -237,20 +243,61 @@ struct EditPanelView: View {
     /// Crop & Straighten panel groups Aspect and Angle (DES-092). The row labels name the
     /// groups; no sub-headings.
     private var cropControls: some View {
-        VStack(alignment: .leading, spacing: Self.cropGroupSpacing) {
+        // A video is turned, flipped and cropped but never straightened, levelled or given
+        // a suggested crop (issue #7): those rows are a still's, as Detail's are a RAW's.
+        let isVideo = facts?.isVideo == true
+        return VStack(alignment: .leading, spacing: Self.cropGroupSpacing) {
             cropTool
-            VStack(alignment: .leading, spacing: 4) {
-                ForEach(EditSection.crop.controls) { control in
-                    sliderRow(control)
+            if !isVideo {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(EditSection.crop.controls.filter { $0.isAvailable(facts ?? .still) }) { control in
+                        sliderRow(control)
+                    }
+                    levelRow
                 }
-                levelRow
             }
             orientationButtons
             VStack(alignment: .leading, spacing: 4) {
                 aspectRow
-                suggestionsRow
+                if !isVideo {
+                    suggestionsRow
+                }
             }
         }
+    }
+
+    /// A video's trimmed range, start and end on one line each as the other controls read
+    /// (DES-017), and the button that shows the player's trim UI.
+    private var trimControls: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            trimRow("Start", value: recipe.trimStart.map(Self.formattedTime) ?? "Beginning")
+            trimRow("End", value: recipe.trimEnd.map(Self.formattedTime) ?? "End")
+            HStack {
+                Spacer()
+                Button("Trim…", action: trim)
+                    .controlSize(.small)
+                    .disabled(unavailableHelp != nil || !canTrim)
+                    .help(unavailableHelp ?? (canTrim ? "Trim the video" : "Open the video in the loupe to trim it"))
+            }
+        }
+    }
+
+    private func trimRow(_ title: String, value: String) -> some View {
+        let untouched = recipe.trimStart == nil && recipe.trimEnd == nil
+        return HStack {
+            Text(title)
+            Spacer()
+            Text(value)
+                .monospacedDigit()
+        }
+        .foregroundStyle(untouched ? .secondary : .primary)
+        .accessibilityElement(children: .combine)
+    }
+
+    /// Seconds as minutes, seconds and tenths: `0:07.4`, `12:03.0`.
+    static func formattedTime(_ seconds: Double) -> String {
+        let tenths = Int((max(0, seconds) * 10).rounded())
+        return String(format: "%d:%02d.%d", tenths / 600, (tenths / 10) % 60, tenths % 10)
     }
 
     private func sliderRow(_ control: EditControl) -> some View {

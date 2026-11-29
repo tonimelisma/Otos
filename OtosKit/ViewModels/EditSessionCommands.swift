@@ -47,6 +47,7 @@ extension EditSession {
         guard isShowingOriginal || editOriginalPreview != nil else { return }
         isShowingOriginal = false
         editOriginalPreview = nil
+        drawVideoEdit()
     }
 
     // MARK: - Revert to Original
