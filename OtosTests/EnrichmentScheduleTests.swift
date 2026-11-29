@@ -324,10 +324,35 @@ struct EnrichmentScheduleTests {
             globalLimit: 16, backgroundPerRoot: 2, viewport: [visible, visible], now: start
         ).map(\.id)
 
-        // The visible row is background work on /library, so it takes one of its two slots.
-        #expect(submitted == [visible, newer, older, video, background[0]])
-        #expect(schedule.inFlightCount == 5)
-        #expect(schedule.waitingCount == 2)
+        // The visible row takes none of /library's two hand-off places: the materializer
+        // decides when it runs.
+        #expect(submitted == [visible, newer, older, video, background[0], background[1]])
+        #expect(schedule.inFlightCount == 6)
+        #expect(schedule.waitingCount == 1)
+    }
+
+    // Validates: ENR-018
+    /// ENR-018 (2026-11-28, installed 1.0.12): four background videos held four of a root's
+    /// five hand-off places, two of them only waiting in the materializer for its large-video
+    /// cap, and the photos on screen were handed off one at a time behind them. Every visible
+    /// row is handed off at once, whatever the background holds; the materializer, which owns
+    /// transfer capacity, decides when each runs.
+    @Test func visibleRowsAreHandedOffWhateverTheBackgroundHolds() {
+        var schedule = EnrichmentSchedule(retrySchedule: .production)
+        let videos = (0 ..< 4).map { id("backlog-\($0).mov") }
+        for video in videos {
+            schedule.demand(work(video, sourceSize: 300_000_000, isVideo: true), ownsStoreClaim: true, outstandingLimit: 16)
+        }
+        let handedOff = schedule.takeSubmissions(globalLimit: 16, backgroundPerRoot: 5, viewport: [], now: start)
+        #expect(handedOff.count == 4)
+
+        let visible = (0 ..< 6).map { id("visible-\($0).heic") }
+        for row in visible {
+            schedule.demand(work(row), ownsStoreClaim: true, outstandingLimit: 16)
+        }
+        let submitted = schedule.takeSubmissions(globalLimit: 16, backgroundPerRoot: 5, viewport: visible, now: start)
+
+        #expect(submitted.map(\.id) == visible)
     }
 
     // Validates: ENR-011

@@ -268,12 +268,16 @@ Adjacent decisions requiring separate ADRs or specs:
    an owned signal rather than treated as ready.
 
    Producer flow control and physical admission are deliberately separate.
-   Enrichment hands off at most 16 requests globally, derived from the physical
-   scheduler's 16-slot capacity, and at most two per root, derived from the one
-   active background slot plus one look-ahead request. Those are not second
-   provider-admission rules: the materializer remains the only actor that decides
-   what physically starts. The bounded handoff prevents a 25,000-placeholder
-   library from becoming 25,000 suspended tasks, continuations, and claims.
+   The materializer alone owns transfer capacity and decides what physically starts;
+   the hand-off bounds only how many of enrichment's requests wait in it. A root may
+   have as many waiting as the materializer has slots (16), so every slot it could start
+   has work whichever requests its caps hold back, and the whole hand-off twice that
+   (32). Every visible row's request is handed off beyond both bounds. The bounded
+   hand-off prevents a 25,000-placeholder library from becoming 25,000 suspended
+   tasks, continuations, and claims. A hand-off that also counted capacity, five per
+   root, let four background videos hold four of a root's five places, two of them
+   only waiting for the large-video cap, while the photos on screen went one at a
+   time (research 2026-11-28, `docs/research/2026-11-28-on-screen-download-scheduling.md`).
 
    Materialization priority is interactive, then device, then background. A single
    owned supervisor is the only dispatcher; request registration only mutates
@@ -282,9 +286,29 @@ Adjacent decisions requiring separate ADRs or specs:
    promotes queued work or joins an in-flight transfer, and effective priority is
    derived from current waiters so cancellation cannot leave a stale barrier.
    Global admission is
-   16 transfers and 2 GiB logical bytes with two large videos (at least 256 MiB),
-   one slot reserved from background work, and one active background transfer per
-   root. Unknown size counts as 4 MiB; an oversized request may run alone.
+   16 transfers and 2 GiB logical bytes, one slot reserved from background work, four
+   active background transfers per root, and one large video (at least 256 MiB) at a
+   time for the backlog. Unknown size counts as 4 MiB; an oversized request may run
+   alone.
+
+   **The screen's downloads.** A background request of a row on screen (the window's
+   viewport, `showOnScreen`) is work a person is looking at. The materializer offers
+   those first, in screen order, choosing at each admission against the screen as it is
+   then, so a scroll never leaves the new screen behind the rows it passed (late binding).
+   No background cap holds them: not the root's four, not the backlog's large video, not
+   the background room; they keep the reserved interactive slot, the byte budget, the
+   free-space floor, the breaker and one large video of their own. While the screen has a
+   download pending or running, the backlog starts nothing beyond the one transfer it
+   keeps, because every request issued to the provider joins a queue Otos can neither
+   reorder nor cancel, which the screen's next request waits behind (a still asked after
+   32 others took 6.0 s against 0.9 s alone). The one it keeps means a screen download
+   the provider never answers cannot stop the backlog for good. A transfer whose row
+   leaves the screen counts as the backlog's from the next admission on: it keeps
+   running, since nothing stops the provider's transfer, and holds a background slot of
+   its root. Rejected: exempting the screen's downloads from the caps without gating the
+   backlog, which still leaves the screen behind everything already issued; reserving a
+   fixed number of slots for the screen, which protects its place but not its wait; and
+   cancelling background work to make room, which no API offers.
 
    Apple's public `startDownloadingUbiquitousItem` API has no priority or reorder
    parameter. Otos cannot promise to reorder an already-issued provider request;

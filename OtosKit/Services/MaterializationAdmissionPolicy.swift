@@ -16,14 +16,24 @@ nonisolated struct MaterializationAdmissionPolicy: Equatable, Sendable {
         case interactivePriority
         /// The background room holds background downloads now (ADR 0057).
         case machineHeld
+        /// A row on screen waits for or runs its download, and the backlog already has one
+        /// running: no more starts until the screen's downloads end (ENR-018).
+        case screenFirst
     }
 
+    /// The transfers in flight, as the next admission sees them. A transfer of a row on
+    /// screen counts in `count`, `bytes` and `onScreenLargeVideoCount`, never in the backlog's
+    /// counts, and moves to them when its row leaves the screen.
     struct Snapshot: Equatable, Sendable {
         var count: Int
         var bytes: Int64
+        /// Large videos in flight that are not on screen.
         var largeVideoCount: Int
         var deviceCount: Int
+        /// Background transfers of rows not on screen, by root.
         var backgroundByRoot: [LibraryRootPath: Int]
+        /// Large videos in flight for rows on screen.
+        var onScreenLargeVideoCount = 0
 
         static let empty = Snapshot(
             count: 0, bytes: 0, largeVideoCount: 0, deviceCount: 0, backgroundByRoot: [:]
@@ -50,7 +60,13 @@ nonisolated struct MaterializationAdmissionPolicy: Equatable, Sendable {
     var deviceConcurrency: Int
     var byteBudget: Int64
     var largeVideoThresholdBytes: Int64
+    /// How many large videos not on screen may download at once. One: a large video holds its
+    /// transfer for half a minute or more (research 2026-11-28), and nobody waits on it.
     var largeVideoCap: Int
+    /// How many large videos of rows on screen may download at once, beside the backlog's.
+    /// One: the provider has no image of a video this large to show instead
+    /// (research 2026-11-28), so the screen's video is downloaded, one at a time.
+    var onScreenLargeVideoCap: Int
     /// How many background transfers one root may hold at once. Four is chosen
     /// for draining a cloud library's backlog faster; interactive
     /// work is exempt and keeps its reserved global slot.
@@ -61,13 +77,19 @@ nonisolated struct MaterializationAdmissionPolicy: Equatable, Sendable {
         deviceConcurrency: 1,
         byteBudget: 2 * 1024 * 1024 * 1024,
         largeVideoThresholdBytes: 256 * 1024 * 1024,
-        largeVideoCap: 2,
+        largeVideoCap: 1,
+        onScreenLargeVideoCap: 1,
         backgroundPerRootCap: 4
     )
 
+    /// Whether `request` may start beside `inFlight`. `onScreen` says the request is the
+    /// download of a row on screen (ENR-018): background work a person is looking at, which no
+    /// background cap holds. It keeps the slot reserved for interactive work, the byte budget
+    /// and its own large-video cap.
     func rejection(
         for request: MaterializationCoordinator.Request,
-        inFlight: Snapshot
+        inFlight: Snapshot,
+        onScreen: Bool
     ) -> Rejection? {
         guard inFlight.count < globalConcurrency else {
             return .globalConcurrency
@@ -83,15 +105,19 @@ nonisolated struct MaterializationAdmissionPolicy: Equatable, Sendable {
         {
             return .backgroundReserve
         }
-        if request.priority == .background,
+        if request.priority == .background, !onScreen,
            inFlight.backgroundByRoot[request.id.libraryRootPath, default: 0] >= backgroundPerRootCap
         {
             return .rootBackgroundCap
         }
-        if isLargeVideo(request), inFlight.largeVideoCount >= largeVideoCap,
-           !allowsOversizedSolo(request, inFlight: inFlight)
-        {
-            return .largeVideoCap
+        if isLargeVideo(request) {
+            if onScreen {
+                if inFlight.onScreenLargeVideoCount >= onScreenLargeVideoCap {
+                    return .largeVideoCap
+                }
+            } else if inFlight.largeVideoCount >= largeVideoCap, !allowsOversizedSolo(request, inFlight: inFlight) {
+                return .largeVideoCap
+            }
         }
         let bytes = estimatedBytes(request.sourceSize)
         if !inFlight.isEmpty, inFlight.bytes + bytes > byteBudget,

@@ -435,7 +435,7 @@ struct MaterializationCoordinatorTests {
         let background = request("background.jpg", priority: .background)
         var snapshot = MaterializationAdmissionPolicy.Snapshot.empty
         snapshot.count = 3
-        #expect(policy.rejection(for: background, inFlight: snapshot) == .backgroundReserve)
+        #expect(policy.rejection(for: background, inFlight: snapshot, onScreen: false) == .backgroundReserve)
 
         snapshot = .empty
         let huge = MaterializationCoordinator.Request(
@@ -444,7 +444,7 @@ struct MaterializationCoordinatorTests {
             isVideo: true,
             priority: .background
         )
-        #expect(policy.rejection(for: huge, inFlight: snapshot) == nil)
+        #expect(policy.rejection(for: huge, inFlight: snapshot, onScreen: false) == nil)
     }
 
     @Test func cancellingLastQueuedWaiterDropsPhysicalRequest() async throws {
@@ -572,19 +572,227 @@ struct MaterializationCoordinatorTests {
         await coordinator.shutdown()
     }
 
+    // MARK: - The screen's downloads (ENR-018, research 2026-11-28)
+
+    private func id(_ name: String, root: String = "/library") -> MediaAssetID {
+        MediaAssetID(libraryRootPath: LibraryRootPath(rawValue: root), relativePath: MediaRelativePath(rawValue: name))
+    }
+
+    private func bigVideo(_ name: String) -> MaterializationCoordinator.Request {
+        request(name, priority: .background, sourceSize: 300 * 1024 * 1024, isVideo: true)
+    }
+
+    // Validates: ENR-018
+    /// The installed app's 2026-11-28 failure, at the materializer: background videos held
+    /// the root's slots and the photos on screen waited one at a time. Each download of a row
+    /// on screen starts at once, past the root's background cap and the large-video cap that
+    /// hold the backlog, while the backlog's own queued work keeps waiting.
+    @Test func onScreenDownloadsStartPastEveryBackgroundCap() async throws {
+        let executor = ControlledMaterializationExecutor()
+        let coordinator = MaterializationCoordinator(
+            store: makeTestStore(location: .inMemory),
+            executor: { await executor.run($0.id.fileURL) },
+            volumeCapacity: ampleVolumeCapacity
+        )
+        var tasks: [Task<MaterializationResult, Never>] = []
+        let cap = MaterializationAdmissionPolicy.production.backgroundPerRootCap
+        for index in 0 ..< cap {
+            tasks.append(Task { await coordinator.materialize(request("backlog-\(index).jpg", priority: .background)) })
+        }
+        try await executor.waitForStarts(cap)
+        tasks.append(Task { await coordinator.materialize(bigVideo("queued.mov")) })
+        try await waitForAdmission(coordinator) { await coordinator.queuedRequestCount() == 1 }
+
+        let visible = (0 ..< 6).map { "visible-\($0).heic" }
+        await coordinator.showOnScreen(visible.map { id($0) } + [id("visible.mov")])
+        for name in visible {
+            tasks.append(Task { await coordinator.materialize(request(name, priority: .background)) })
+        }
+        tasks.append(Task { await coordinator.materialize(bigVideo("visible.mov")) })
+        try await executor.waitForStarts(cap + visible.count + 1)
+        let started = await executor.startedNames()
+        #expect(Set(visible + ["visible.mov"]).isSubset(of: Set(started)))
+        #expect(!started.contains("queued.mov"))
+
+        await coordinator.showOnScreen([])
+        for _ in 0 ..< (cap + visible.count + 1) {
+            try await executor.releaseNext()
+        }
+        try await executor.waitForStarts(cap + visible.count + 2)
+        try await executor.releaseNext()
+        for task in tasks {
+            _ = await task.value
+        }
+        await coordinator.shutdown()
+    }
+
+    // Validates: ENR-018
+    /// While a row on screen waits for or runs its download, no new background download
+    /// starts, beyond the one the backlog always keeps, so the provider's queue in front of
+    /// the screen stays short; the backlog resumes when the screen's downloads end.
+    @Test func theBacklogStartsNothingNewWhileTheScreenDownloads() async throws {
+        let executor = ControlledMaterializationExecutor()
+        let coordinator = MaterializationCoordinator(
+            store: makeTestStore(location: .inMemory),
+            executor: { await executor.run($0.id.fileURL) },
+            volumeCapacity: ampleVolumeCapacity
+        )
+        await coordinator.showOnScreen([id("tile.heic")])
+        let tile = Task { await coordinator.materialize(request("tile.heic", priority: .background)) }
+        try await executor.waitForStarts(1)
+        // The backlog keeps one transfer of its own while the screen downloads.
+        let first = Task { await coordinator.materialize(request("backlog-0.jpg", priority: .background)) }
+        try await executor.waitForStarts(2)
+        let second = Task { await coordinator.materialize(request("backlog-1.jpg", priority: .background)) }
+        try await waitForAdmission(coordinator) { await coordinator.queuedRequestCount() == 1 }
+        #expect(await executor.startedNames() == ["tile.heic", "backlog-0.jpg"])
+
+        try await executor.releaseNext()
+        _ = await tile.value
+        try await executor.waitForStarts(3)
+        #expect(await executor.startedNames().last == "backlog-1.jpg")
+        try await executor.releaseNext()
+        try await executor.releaseNext()
+        _ = await (first.value, second.value)
+        await coordinator.shutdown()
+    }
+
+    // Validates: ENR-018
+    /// Which row gets a freed slot is decided when it frees, against the screen as it is then:
+    /// after a scroll the new screen's rows go first, and the rows scrolled past wait as
+    /// backlog.
+    @Test func aFreedSlotGoesToTheScreenAsItIsNow() async throws {
+        var policy = MaterializationAdmissionPolicy.production
+        policy.globalConcurrency = 3
+        let executor = ControlledMaterializationExecutor()
+        let coordinator = MaterializationCoordinator(
+            store: makeTestStore(location: .inMemory),
+            executor: { await executor.run($0.id.fileURL) },
+            volumeCapacity: ampleVolumeCapacity,
+            policy: policy
+        )
+        let before = (0 ..< 4).map { "before-\($0).heic" }
+        await coordinator.showOnScreen(before.map { id($0) })
+        var tasks = before.map { name in Task { await coordinator.materialize(request(name, priority: .background)) } }
+        try await executor.waitForStarts(2)
+        try await waitForAdmission(coordinator) { await coordinator.queuedRequestCount() == 2 }
+
+        let after = ["after-0.heic", "after-1.heic"]
+        await coordinator.showOnScreen(after.map { id($0) })
+        tasks += after.map { name in Task { await coordinator.materialize(request(name, priority: .background)) } }
+        try await waitForAdmission(coordinator) { await coordinator.queuedRequestCount() == 4 }
+        try await executor.releaseNext()
+        try await executor.waitForStarts(3)
+        #expect(await executor.startedNames().last == "after-0.heic")
+
+        await coordinator.showOnScreen([])
+        for _ in 0 ..< 5 {
+            try await executor.releaseNext()
+        }
+        for task in tasks {
+            _ = await task.value
+        }
+        await coordinator.shutdown()
+    }
+
+    // Validates: ENR-018
+    /// A download already running when its row scrolls away keeps running, and counts as the
+    /// backlog's from then on: it holds a background slot of its root, so new background work
+    /// waits for it rather than joining it.
+    @Test func aDownloadThatScrollsAwayCountsAsBacklog() async throws {
+        let cap = MaterializationAdmissionPolicy.production.backgroundPerRootCap
+        let executor = ControlledMaterializationExecutor()
+        let coordinator = MaterializationCoordinator(
+            store: makeTestStore(location: .inMemory),
+            executor: { await executor.run($0.id.fileURL) },
+            volumeCapacity: ampleVolumeCapacity
+        )
+        let tiles = (0 ..< cap).map { "tile-\($0).heic" }
+        await coordinator.showOnScreen(tiles.map { id($0) })
+        var tasks = tiles.map { name in Task { await coordinator.materialize(request(name, priority: .background)) } }
+        try await executor.waitForStarts(cap)
+
+        await coordinator.showOnScreen([])
+        tasks.append(Task { await coordinator.materialize(request("backlog.jpg", priority: .background)) })
+        try await waitForAdmission(coordinator) { await coordinator.queuedRequestCount() == 1 }
+        #expect(await executor.startedNames().count == cap)
+
+        try await executor.releaseNext()
+        try await executor.waitForStarts(cap + 1)
+        for _ in 0 ..< cap {
+            try await executor.releaseNext()
+        }
+        for task in tasks {
+            _ = await task.value
+        }
+        await coordinator.shutdown()
+    }
+
+    // Validates: ENR-033
+    /// ADR 0057: the download of a row on screen is one a person waits on, so the
+    /// background room never holds it, while the backlog's waits.
+    @Test func theRoomHoldsTheBacklogButNotTheScreen() async throws {
+        let room = BackgroundRoom(conditions: MachineConditions(memory: .warning, thermal: .nominal, lowPower: false))
+        let started = Mutex<[String]>([])
+        let coordinator = MaterializationCoordinator(
+            store: makeTestStore(location: .inMemory),
+            executor: { request in
+                started.withLock { $0.append(request.id.relativePath.rawValue) }
+                return MaterializationResult(outcome: .materialized, rerequestCount: 0, elapsedMs: 0)
+            },
+            volumeCapacity: { _ in nil },
+            room: room
+        )
+        let backlog = Task { await coordinator.materialize(request("backlog.jpg", priority: .background)) }
+        try await waitUntil { await coordinator.status.heldBy == .memoryWarning }
+        await coordinator.showOnScreen([id("tile.heic")])
+        #expect(await coordinator.materialize(request("tile.heic", priority: .background)).isMaterialized)
+        #expect(started.withLock { $0 } == ["tile.heic"])
+
+        room.deliver(.roomy)
+        #expect(await backlog.value.isMaterialized)
+        await coordinator.shutdown()
+    }
+
+    // Validates: ENR-018
+    /// The admission rules for a download on screen: no background cap holds it, but the
+    /// slot reserved for the photo the user opened, the byte budget and the screen's own
+    /// one large video do.
+    @Test func onScreenAdmissionKeepsTheReserveTheBudgetAndOneLargeVideo() {
+        let policy = MaterializationAdmissionPolicy.production
+        let root = LibraryRootPath(rawValue: "/library")
+        let video = MaterializationCoordinator.Request(
+            id: id("clip.mov"), sourceSize: 300 * 1024 * 1024, isVideo: true, priority: .background
+        )
+        var snapshot = MaterializationAdmissionPolicy.Snapshot.empty
+        snapshot.count = policy.backgroundPerRootCap
+        snapshot.bytes = 600 * 1024 * 1024
+        snapshot.largeVideoCount = policy.largeVideoCap
+        snapshot.backgroundByRoot = [root: policy.backgroundPerRootCap]
+        #expect(policy.rejection(for: video, inFlight: snapshot, onScreen: true) == nil)
+        #expect(policy.rejection(for: video, inFlight: snapshot, onScreen: false) == .rootBackgroundCap)
+
+        snapshot.onScreenLargeVideoCount = 1
+        #expect(policy.rejection(for: video, inFlight: snapshot, onScreen: true) == .largeVideoCap)
+        snapshot.onScreenLargeVideoCount = 0
+        snapshot.count = policy.globalConcurrency - 1
+        #expect(policy.rejection(for: video, inFlight: snapshot, onScreen: true) == .backgroundReserve)
+        snapshot.count = 1
+        snapshot.bytes = policy.byteBudget
+        #expect(policy.rejection(for: video, inFlight: snapshot, onScreen: true) == .byteBudget)
+    }
+
     private func request(
         _ name: String,
         root: String = "/library",
         priority: MaterializationCoordinator.Priority,
-        sourceSize: Int64 = 1
+        sourceSize: Int64 = 1,
+        isVideo: Bool = false
     ) -> MaterializationCoordinator.Request {
         MaterializationCoordinator.Request(
-            id: MediaAssetID(
-                libraryRootPath: LibraryRootPath(rawValue: root),
-                relativePath: MediaRelativePath(rawValue: name)
-            ),
+            id: id(name, root: root),
             sourceSize: sourceSize,
-            isVideo: false,
+            isVideo: isVideo,
             priority: priority
         )
     }

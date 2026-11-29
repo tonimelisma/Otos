@@ -516,14 +516,16 @@ struct EnrichmentCoordinatorTests {
         await coordinator.start()
         try await executor.waitForStarts(1)
 
+        let handoff = EnrichmentMaterializationHandoffPolicy.production()
+        let perRoot = MaterializationAdmissionPolicy.production.backgroundPerRootCap
         try await waitUntil(every: .milliseconds(10)) {
-            await coordinator.workStateSnapshot().materializing >= 2
+            await coordinator.workStateSnapshot().materializing >= handoff.backgroundOutstandingPerRoot
         }
 
         let state = await coordinator.workStateSnapshot()
         #expect(state.claimed <= 32)
-        #expect(state.materializing == 2)
-        #expect(await materializer.stateSnapshot().inFlight == 1)
+        #expect(state.materializing == handoff.backgroundOutstandingPerRoot)
+        #expect(await materializer.stateSnapshot().inFlight == perRoot)
 
         await coordinator.shutdown()
         #expect(await materializer.stateSnapshot().waiters == 0)

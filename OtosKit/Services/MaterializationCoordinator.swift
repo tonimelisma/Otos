@@ -285,13 +285,15 @@ actor MaterializationCoordinator: MaterializationRequesting, QuiescentOwner {
     /// nothing was pending or in flight, and their bytes, nil once one had no size on record.
     private var finishedInRun = 0
     private var finishedBytesInRun: Int64? = 0
-    private var inFlightLargeVideos = 0
     /// Device transfers currently handed to ImageCaptureCore. Capped at one by
     /// `MaterializationAdmissionPolicy.deviceConcurrency` because the framework serialises
     /// them anyway; counting them here is what lets the policy see that.
     private var inFlightDeviceCount = 0
     private var effectiveInteractiveCount = 0
-    private var backgroundByRoot: [LibraryRootPath: Int] = [:]
+    /// The rows on screen, in screen order, and as a set (`showOnScreen`): the window's newest
+    /// viewport. A background request of one of these rows is the screen's download (ENR-018).
+    private var onScreenOrder: [MediaAssetID] = []
+    private var onScreen: Set<MediaAssetID> = []
 
     /// Subscribers to `landings()`, each a newest-wins doorbell.
     private var landingContinuations: [UUID: AsyncStream<Void>.Continuation] = [:]
@@ -511,8 +513,8 @@ actor MaterializationCoordinator: MaterializationRequesting, QuiescentOwner {
     /// person waits on, a command needs or a device stages.
     var worksBacklog: Bool {
         activity.owesNothing
-            && pendingByID.values.allSatisfy { $0.effectivePriority == .background }
-            && inFlightByID.values.allSatisfy { $0.effectivePriority == .background }
+            && pendingByID.values.allSatisfy { $0.effectivePriority == .background && !isOnScreen($0.request) }
+            && inFlightByID.values.allSatisfy { $0.effectivePriority == .background && !isOnScreen($0.request) }
     }
 
     /// What stops downloads now: the libraries whose provider's failures opened their breaker,
@@ -548,6 +550,75 @@ actor MaterializationCoordinator: MaterializationRequesting, QuiescentOwner {
             bytesTotal: finishedBytesInRun.flatMap { done in bytesAsked.map { done + $0 } },
             purpose: purpose
         ))
+    }
+
+    /// The rows on screen now, in screen order. Which pending download gets a freed slot is
+    /// decided at each admission against this list (late binding, research 2026-11-28): the
+    /// screen's rows first, in screen order, so a scroll never leaves the new screen behind the
+    /// rows it passed, and a transfer whose row leaves the screen counts as the backlog's from
+    /// the next admission on.
+    func showOnScreen(_ ids: [MediaAssetID]) {
+        guard ids != onScreenOrder else {
+            return
+        }
+        onScreenOrder = ids
+        onScreen = Set(ids)
+        wake()
+    }
+
+    /// Whether `request` is the download of a row on screen: background work the window shows
+    /// now. An interactive, command or device request is never counted as the screen's.
+    private func isOnScreen(_ request: Request) -> Bool {
+        request.priority == .background && onScreen.contains(request.id)
+    }
+
+    /// Background transfers of rows not on screen, by root: what a root's background cap
+    /// counts. Read from the transfers and the screen as they are now, so a transfer whose row
+    /// scrolled away counts here at once.
+    private var backgroundByRoot: [LibraryRootPath: Int] {
+        inFlightByID.values.reduce(into: [:]) { counts, entry in
+            if entry.request.priority == .background, !onScreen.contains(entry.request.id) {
+                counts[entry.request.id.libraryRootPath, default: 0] += 1
+            }
+        }
+    }
+
+    private var inFlightLargeVideos: Int {
+        inFlightByID.values.count { policy.isLargeVideo($0.request) }
+    }
+
+    /// The screen waits on downloads: a row on screen has one pending or in flight.
+    private var screenDownloads: Bool {
+        inFlightByID.values.contains { isOnScreen($0.request) }
+            || backgroundQueue.contains { onScreen.contains($0) }
+    }
+
+    /// While the screen downloads, the backlog keeps the one transfer it has and starts no
+    /// more (foreground gating, research 2026-11-28): every request issued to the provider is
+    /// one more the screen's next request may wait behind, and the provider cannot reorder or
+    /// cancel them. One stays so a screen download the provider never answers cannot stop the
+    /// backlog for good.
+    private var screenHoldsTheBacklog: Bool {
+        guard screenDownloads else {
+            return false
+        }
+        let backlogInFlight = inFlightByID.values.count {
+            $0.request.priority == .background && !onScreen.contains($0.request.id)
+        }
+        return backlogInFlight >= 1
+    }
+
+    /// The order a pass offers a priority's pending requests in. Background requests of rows on
+    /// screen come first, in screen order; the rest keep the order they were asked in.
+    private func admissionOrder(for priority: Priority) -> [MediaAssetID] {
+        let queued = queue(for: priority)
+        guard priority == .background, !onScreen.isEmpty else {
+            return queued
+        }
+        let pending = Set(queued)
+        var seen: Set<MediaAssetID> = []
+        let screen = onScreenOrder.filter { pending.contains($0) && seen.insert($0).inserted }
+        return screen + queued.filter { !onScreen.contains($0) }
     }
 
     /// Nothing outside a request rings admission: a wake with nothing pending admits nothing.
@@ -719,14 +790,13 @@ actor MaterializationCoordinator: MaterializationRequesting, QuiescentOwner {
         let selectedPriority = selectedPendingPriority()
 
         if let selectedPriority {
-            var index = 0
-            while index < queue(for: selectedPriority).count {
-                let id = queue(for: selectedPriority)[index]
+            for id in admissionOrder(for: selectedPriority) {
                 guard let entry = pendingByID[id], !entry.waiters.isEmpty else {
                     removeFromQueue(id, priority: selectedPriority)
                     pendingByID[id] = nil
                     continue
                 }
+                let screenRow = isOnScreen(entry.request)
                 // The breaker exists to stop a background storm on a dead provider — it must never
                 // swallow a direct user action. An interactive request is both the thing the user
                 // is waiting on and the cheapest probe of whether the provider recovered; suppressing
@@ -736,19 +806,22 @@ actor MaterializationCoordinator: MaterializationRequesting, QuiescentOwner {
                    isBreakerOpen(for: entry.request.id.libraryRootPath)
                 {
                     rejections[.providerBreakerOpen, default: 0] += 1
-                    index += 1
                     continue
                 }
-                if entry.effectivePriority == .background, let hold = room?.hold(for: .download) {
+                if entry.effectivePriority == .background, !screenRow, screenHoldsTheBacklog {
+                    rejections[.screenFirst, default: 0] += 1
+                    continue
+                }
+                // A row on screen is a download a person waits on, which the room never holds
+                // (ADR 0057).
+                if entry.effectivePriority == .background, !screenRow, let hold = room?.hold(for: .download) {
                     rejections[.machineHeld, default: 0] += 1
                     held = hold
-                    index += 1
                     continue
                 }
                 let snapshot = currentAdmissionSnapshot()
-                if let rejection = policy.rejection(for: entry.request, inFlight: snapshot) {
+                if let rejection = policy.rejection(for: entry.request, inFlight: snapshot, onScreen: screenRow) {
                     rejections[rejection, default: 0] += 1
-                    index += 1
                     continue
                 }
                 removeFromQueue(id, priority: selectedPriority)
@@ -798,14 +871,8 @@ actor MaterializationCoordinator: MaterializationRequesting, QuiescentOwner {
         let floorApplies = entry.effectivePriority == .background || entry.effectivePriority == .device
         inFlightCount += 1
         inFlightBytes += estimatedBytes
-        if policy.isLargeVideo(request) {
-            inFlightLargeVideos += 1
-        }
         if request.priority == .device {
             inFlightDeviceCount += 1
-        }
-        if request.priority == .background {
-            backgroundByRoot[request.id.libraryRootPath, default: 0] += 1
         }
         if entry.effectivePriority == .interactive {
             effectiveInteractiveCount += 1
@@ -862,6 +929,7 @@ actor MaterializationCoordinator: MaterializationRequesting, QuiescentOwner {
         let currentInFlight = inFlightCount
         let currentBytes = inFlightBytes
         let sameRootBackground = backgroundByRoot[request.id.libraryRootPath, default: 0]
+        let onScreenTransfer = isOnScreen(request)
         OtosLog.mediaIO.notice(
             """
             op=materialization.request phase=dispatched priority=\(request.priority.description, privacy: .public) \
@@ -870,7 +938,8 @@ actor MaterializationCoordinator: MaterializationRequesting, QuiescentOwner {
             relativePath=\(request.id.relativePath.rawValue, privacy: .public) \
             queueWaitMs=\(queueWaitMs, privacy: .public) inFlight=\(currentInFlight, privacy: .public) \
             inFlightBytes=\(currentBytes, privacy: .public) \
-            sameRootBackground=\(sameRootBackground, privacy: .public)
+            sameRootBackground=\(sameRootBackground, privacy: .public) \
+            onScreen=\(onScreenTransfer, privacy: .public)
             """
         )
     }
@@ -976,9 +1045,10 @@ actor MaterializationCoordinator: MaterializationRequesting, QuiescentOwner {
         let phase = result.isMaterialized ? "completed" : result.outcome == .cancelled ? "cancelled" : "failed"
         let currentInFlight = inFlightCount
         let currentBytes = inFlightBytes
+        let onScreenTransfer = isOnScreen(entry.request)
         OtosLog.mediaIO.notice(
             """
-            op=materialization.request phase=\(phase, privacy: .public) \
+            op=materialization.request phase=\(phase, privacy: .public) onScreen=\(onScreenTransfer, privacy: .public) \
             priority=\(entry.request.priority.description, privacy: .public) \
             effectivePriority=\(entry.effectivePriority.description, privacy: .public) \
             rootPath=\(id.libraryRootPath.rawValue, privacy: .public) \
@@ -995,20 +1065,8 @@ actor MaterializationCoordinator: MaterializationRequesting, QuiescentOwner {
     private func removeAccounting(for entry: InFlightEntry) {
         inFlightCount -= 1
         inFlightBytes -= entry.estimatedBytes
-        if policy.isLargeVideo(entry.request) {
-            inFlightLargeVideos -= 1
-        }
         if entry.request.priority == .device {
             inFlightDeviceCount -= 1
-        }
-        if entry.request.priority == .background {
-            let root = entry.request.id.libraryRootPath
-            let next = backgroundByRoot[root, default: 0] - 1
-            if next > 0 {
-                backgroundByRoot[root] = next
-            } else {
-                backgroundByRoot[root] = nil
-            }
         }
         if entry.effectivePriority == .interactive {
             effectiveInteractiveCount -= 1
@@ -1125,12 +1183,15 @@ actor MaterializationCoordinator: MaterializationRequesting, QuiescentOwner {
     }
 
     private func currentAdmissionSnapshot() -> MaterializationAdmissionPolicy.Snapshot {
-        MaterializationAdmissionPolicy.Snapshot(
+        let largeVideos = inFlightByID.values.filter { policy.isLargeVideo($0.request) }
+        let onScreenLargeVideos = largeVideos.count { isOnScreen($0.request) }
+        return MaterializationAdmissionPolicy.Snapshot(
             count: inFlightCount,
             bytes: inFlightBytes,
-            largeVideoCount: inFlightLargeVideos,
+            largeVideoCount: largeVideos.count - onScreenLargeVideos,
             deviceCount: inFlightDeviceCount,
-            backgroundByRoot: backgroundByRoot
+            backgroundByRoot: backgroundByRoot,
+            onScreenLargeVideoCount: onScreenLargeVideos
         )
     }
 

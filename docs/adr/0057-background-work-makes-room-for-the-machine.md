@@ -15,7 +15,7 @@ what Otos's background work drives in other processes and in the file cache
 
 | Owner | What it runs | Concurrency | Memory it causes elsewhere | CPU | What bounded it |
 | --- | --- | --- | --- | --- | --- |
-| Enrichment's downloads (hashing cloud originals) | the provider's download, then a whole read | up to 4 per root, 2 GB in flight, 2 large videos, a file over 1 GB alone | the file cache: 13.0 GB downloaded and read in 609 s (470 files), served by the provider's process | SHA-1 in Otos, the provider's process | per-root cap, byte budget, free-space floor |
+| Enrichment's downloads (hashing cloud originals) | the provider's download, then a whole read | up to 4 per root, 2 GB in flight, 2 large videos (one large video since 2026-11-28, ADR 0009), a file over 1 GB alone | the file cache: 13.0 GB downloaded and read in 609 s (470 files), served by the provider's process | SHA-1 in Otos, the provider's process | per-root cap, byte budget, free-space floor |
 | Descriptions | one request to the system language model's service | one at a time, continuous (143 in 609 s) | that service: about 411 MB at rest, 857–925 MB while describing | model service 10–59 % | none beyond one at a time |
 | Text reading | one helper process (`Otos --read-text`) | one at a time, kept alive between pages | the helper: 35–132 MB, each cold start compiling the text model (3–116 s) | the helper | one helper |
 | Renders, faces, embeddings | in Otos | the decode budget, enrichment's caps | in Otos's own footprint | 1.3 cores median in a new 2,000-photo library | decode budget, LoadAdmission |

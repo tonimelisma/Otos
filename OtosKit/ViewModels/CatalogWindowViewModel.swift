@@ -1371,9 +1371,12 @@ extension CatalogWindowViewModel {
         photoSearchIndex?.prepareWhenAdmitted()
         // updateViewport is delivered newest-value; the coordinator is the single owner of
         // the priority hint, so this forwards verbatim with no main-actor work.
-        viewportForwardingTask = Task { [coordinator, viewportStream, immichAccounts] in
+        viewportForwardingTask = Task { [coordinator, viewportStream, immichAccounts, materializationCoordinator] in
             for await ids in viewportStream {
                 await coordinator.updateViewport(ids)
+                // The materializer starts the screen's downloads first and keeps room for them
+                // (ENR-018).
+                await materializationCoordinator.showOnScreen(ids)
                 // An account row on screen paints from its server's own images, fetched ahead
                 // of the backlog: enrichment reads its original only in ranges, for metadata.
                 await immichAccounts?.showVisible(ids)

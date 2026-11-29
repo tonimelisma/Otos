@@ -71,9 +71,13 @@ nonisolated struct EnrichmentAdmissionPolicy: Equatable, Sendable {
     }
 }
 
-/// Bounds enrichment-originated demand before it crosses into physical scheduling.
-/// The defaults are derived from materialization admission: one look-ahead beyond
-/// each root's active cap, and no more global waiters than global physical slots.
+/// Bounds how many of enrichment's downloads wait in the materializer, not which run:
+/// `MaterializationCoordinator` alone owns transfer capacity and decides when each starts
+/// (ADR 0009). A root may have as many waiting as the materializer has slots, so every slot it
+/// could start has work whichever waiting requests its caps hold back; the whole hand-off twice
+/// that. The rows on screen are handed off beyond both bounds (`EnrichmentSchedule.takeSubmissions`).
+/// A hand-off that also counted capacity held the screen's photos behind videos waiting for
+/// the large-video cap (research 2026-11-28).
 nonisolated struct EnrichmentMaterializationHandoffPolicy: Equatable, Sendable {
     let globalOutstandingLimit: Int
     let backgroundOutstandingPerRoot: Int
@@ -82,8 +86,8 @@ nonisolated struct EnrichmentMaterializationHandoffPolicy: Equatable, Sendable {
         materialization: MaterializationAdmissionPolicy = .production
     ) -> EnrichmentMaterializationHandoffPolicy {
         EnrichmentMaterializationHandoffPolicy(
-            globalOutstandingLimit: materialization.globalConcurrency,
-            backgroundOutstandingPerRoot: materialization.backgroundPerRootCap + 1
+            globalOutstandingLimit: 2 * materialization.globalConcurrency,
+            backgroundOutstandingPerRoot: materialization.globalConcurrency
         )
     }
 }

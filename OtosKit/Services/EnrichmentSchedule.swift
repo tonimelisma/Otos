@@ -354,14 +354,18 @@ nonisolated struct EnrichmentSchedule: Sendable {
     /// Picks the demands to hand to the materializer now and marks them in flight:
     /// visible rows first, then device staging, then background work, each ordered still
     /// before video, newest capture first. A demand whose retry has not come due at `now`
-    /// waits, and background work stays within `backgroundPerRoot` transfers per root.
+    /// waits. Every visible row is handed off, beyond both bounds: the materializer decides
+    /// when it runs (ENR-018). The rest stay within `globalLimit` handed off in all, and
+    /// background work within `backgroundPerRoot` per root, counting only what is not
+    /// visible.
     mutating func takeSubmissions(
         globalLimit: Int,
         backgroundPerRoot: Int,
         viewport: [MediaAssetID],
         now: ContinuousClock.Instant
     ) -> [DownloadWork] {
-        var available = max(globalLimit - inFlightCount, 0)
+        let visibleNow = Set(viewport)
+        var available = max(globalLimit - materializations.count { $0.value.isInFlight && !visibleNow.contains($0.key) }, 0)
         let ready = materializations.values
             .filter { !$0.isInFlight && $0.work.isDue(at: now) }
             .map(\.work)
@@ -375,9 +379,14 @@ nonisolated struct EnrichmentSchedule: Sendable {
             + rest.filter(\.isDeviceStaging).sorted(by: Self.downloadPrecedes)
             + rest.filter { !$0.isDeviceStaging }.sorted(by: Self.downloadPrecedes)
         var selected: [DownloadWork] = []
-        for work in ordered where available > 0 {
+        for work in visible {
+            materializations[work.id]?.isInFlight = true
+            materializations[work.id]?.hold = nil
+            selected.append(work)
+        }
+        for work in ordered.dropFirst(visible.count) where available > 0 {
             if !work.isDeviceStaging,
-               backgroundInFlightCount(under: work.id.libraryRootPath) >= backgroundPerRoot
+               backgroundInFlightCount(under: work.id.libraryRootPath, excluding: visibleNow) >= backgroundPerRoot
             {
                 continue
             }
@@ -521,9 +530,9 @@ nonisolated struct EnrichmentSchedule: Sendable {
         )
     }
 
-    private func backgroundInFlightCount(under rootPath: LibraryRootPath) -> Int {
+    private func backgroundInFlightCount(under rootPath: LibraryRootPath, excluding visible: Set<MediaAssetID>) -> Int {
         materializations.count { id, record in
-            record.isInFlight && !record.work.isDeviceStaging && id.libraryRootPath == rootPath
+            record.isInFlight && !record.work.isDeviceStaging && id.libraryRootPath == rootPath && !visible.contains(id)
         }
     }
 
