@@ -400,8 +400,7 @@ final nonisolated class ImageRenderer: Sendable {
         guard !recipe.isNeutral else {
             return decoded
         }
-        let developed = applying(recipe, toDevelopedRAW: false, CIImage(cgImage: decoded.image))
-        let adjusted = applyingEffects(recipe, applyingGeometry(recipe, developed))
+        let adjusted = applyingRecipe(recipe, CIImage(cgImage: decoded.image))
         return try Rendered(
             image: bitmap(adjusted), decoder: decoded.decoder, nativePixelSize: decoded.nativePixelSize, shown: nil
         )
@@ -633,6 +632,12 @@ final nonisolated class ImageRenderer: Sendable {
     }
 
     private static let d65Mired = 1_000_000 / 6500.0
+
+    /// The whole recipe applied to an upright image that is not a RAW — a decoded still or
+    /// a video's frame (`VideoEditComposition`): adjustments, then geometry, then effects.
+    static func applyingRecipe(_ recipe: EditRecipe, _ image: CIImage) -> CIImage {
+        applyingEffects(recipe, applyingGeometry(recipe, applying(recipe, toDevelopedRAW: false, image)))
+    }
 
     /// Applies the recipe's geometry (`EditGeometry`) to a developed, oriented image.
     static func applyingGeometry(_ recipe: EditRecipe, _ image: CIImage) -> CIImage {

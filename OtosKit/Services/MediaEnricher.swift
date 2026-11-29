@@ -649,7 +649,8 @@ nonisolated struct MediaEnricher {
     }
 
     /// Renders a still once (ADR 0009) as its loupe preview and the grid thumbnail drawn from
-    /// it, both staged (ADR 0035). A video is not rendered here. When the renderer cannot
+    /// it, both staged (ADR 0035); an edited video's from its edited poster frame, an
+    /// unedited video not at all. When the renderer cannot
     /// decode the file, the caller takes the thumbnail from QuickLook. It throws when nothing
     /// is known about the still, so nothing is stamped and the row is tried again, rather than
     /// stamped with no preview and so no faces (ADR 0047): the file's bytes could not be read,
@@ -660,7 +661,25 @@ nonisolated struct MediaEnricher {
         recipe: EditRecipe,
         directory: URL
     ) async throws(StillNotRendered) -> StillRendering {
-        guard UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true else {
+        let type = UTType(filenameExtension: url.pathExtension)
+        if type?.conforms(to: .movie) == true, recipe.editsPixels {
+            // An edited video's products are its edited poster frame (`VideoEditComposition`);
+            // an unedited one's come from QuickLook.
+            do {
+                let poster = try await VideoEditComposition.poster(
+                    of: url, recipe: recipe, longEdge: ThumbnailStore.previewMaxPixelSize
+                )
+                return StillRendering(rendering: Self.stage(poster, decoder: "videoComposition", id: id, directory: directory), verdict: nil)
+            } catch {
+                OtosLog.rendering.errorOperation("render.videoPoster", phase: "failed", fields: [
+                    "rootPath": id.libraryRootPath.rawValue,
+                    "relativePath": id.relativePath.rawValue,
+                    "error": String(describing: error),
+                ])
+                return StillRendering(rendering: nil, verdict: nil)
+            }
+        }
+        guard type?.conforms(to: .image) == true else {
             return StillRendering(rendering: nil, verdict: nil)
         }
         // Staged on the lane while its pixels are held: the encodes are bounded with the decodes.
@@ -669,7 +688,7 @@ nonisolated struct MediaEnricher {
             staged = try await ImageRenderer.background.render(
                 url, longEdge: ThumbnailStore.previewMaxPixelSize, recipe: recipe
             ) { rendered in
-                StagedRendering(Self.stage(rendered, id: id, directory: directory))
+                StagedRendering(Self.stage(rendered.image, decoder: rendered.decoder.rawValue, id: id, directory: directory))
             }.value
         } catch is ImageRenderer.RenderError {
             // The decoder's verdict, not the photo's: it is stored with the decoder that
@@ -701,20 +720,21 @@ nonisolated struct MediaEnricher {
     /// Stages a rendering as the loupe preview and the grid thumbnail drawn from it; nil
     /// when either cannot be written, with nothing left staged.
     private static func stage(
-        _ rendered: ImageRenderer.Rendered,
+        _ image: CGImage,
+        decoder: String,
         id: MediaAssetID,
         directory: URL
     ) -> (thumbnail: StagedDerivedImage, preview: StagedDerivedImage)? {
         var preview: StagedDerivedImage?
         do {
             let stagedPreview = try ThumbnailStore.stagePreview(
-                rendered.image,
+                image,
                 finalRelativeName: ThumbnailStore.previewRelativeName(for: id),
                 in: directory
             )
             preview = stagedPreview
             let thumbnail = try ThumbnailStore.stage(
-                ThumbnailStore.scaled(rendered.image, toLongEdge: ThumbnailStore.maxPixelSize),
+                ThumbnailStore.scaled(image, toLongEdge: ThumbnailStore.maxPixelSize),
                 finalRelativeName: ThumbnailStore.relativeName(for: id),
                 in: directory
             )
@@ -726,7 +746,7 @@ nonisolated struct MediaEnricher {
             OtosLog.thumbnails.errorOperation("thumbnail.render", phase: "stageFailed", fields: [
                 "rootPath": id.libraryRootPath.rawValue,
                 "relativePath": id.relativePath.rawValue,
-                "decoder": rendered.decoder.rawValue,
+                "decoder": decoder,
                 "error": String(describing: error),
             ])
             return nil
