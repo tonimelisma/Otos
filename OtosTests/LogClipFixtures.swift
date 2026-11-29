@@ -144,11 +144,16 @@ nonisolated enum LogClipFixtures {
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange,
         ])
-        reader.add(output)
-        #expect(reader.startReading())
-        let sample = try #require(output.copyNextSampleBuffer())
-        let image = try #require(CMSampleBufferGetImageBuffer(sample))
-        return (CIImage(cvPixelBuffer: image), fullRange)
+        // The provider's `next()` suspends where `copyNextSampleBuffer()` would block a
+        // cooperative thread, which on a 3-core runner starves the pool the decode needs
+        // (`docs/research/2026-11-25-ci-runner-cooperative-pool-deadlock.md`).
+        let provider = reader.outputProvider(for: output)
+        try reader.start()
+        let sample = try #require(try await provider.next())
+        let image = sample.withUnsafeSampleBuffer { buffer -> CIImage? in
+            CMSampleBufferGetImageBuffer(buffer).map { CIImage(cvPixelBuffer: $0) }
+        }
+        return try (#require(image), fullRange)
     }
 
     /// The HLG signal of the centre pixel of each patch of `image`, as the composition's HLG
