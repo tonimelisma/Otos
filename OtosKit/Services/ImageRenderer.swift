@@ -554,10 +554,11 @@ final nonisolated class ImageRenderer: Sendable {
 
     /// Applies the recipe with the Core Image filters macOS provides (ADR 0036): white
     /// balance and exposure first, for a still that is not a RAW (a RAW's are applied in
-    /// its pipeline), then brightness and black point, contrast, highlights and shadows,
-    /// vibrance, and saturation.
+    /// its pipeline), then brightness and black point, contrast and saturation, highlights
+    /// and shadows (`LocalContrast`), and vibrance.
     /// A neutral value applies no filter.
     static func applying(_ recipe: EditRecipe, toDevelopedRAW isRAW: Bool, _ image: CIImage) -> CIImage {
+        let peak = LocalContrast.peak(of: image)
         var output = image
         if !isRAW, recipe.temperature != nil || recipe.tint != nil {
             output = relativeWhiteBalance(temperature: recipe.temperature ?? 0, tint: recipe.tint ?? 0, output)
@@ -590,27 +591,9 @@ final nonisolated class ImageRenderer: Sendable {
             controls.saturation = Float(1 + recipe.saturation / 100)
             output = controls.outputImage ?? output
         }
-        // Highlights down and Shadows use Core Image's local tone filter. It cannot raise
-        // highlights (an amount above 1 changes nothing, measured), so Highlights up lifts
-        // the upper tones with a curve that keeps white at white, as Lightroom's does.
-        if recipe.highlights < 0 || recipe.shadows != 0 {
-            let tones = CIFilter.highlightShadowAdjust()
-            tones.inputImage = output
-            tones.highlightAmount = Float(1 + min(recipe.highlights, 0) / 100)
-            tones.shadowAmount = Float(recipe.shadows / 100)
-            output = tones.outputImage ?? output
-        }
-        if recipe.highlights > 0 {
-            let lift = recipe.highlights / 100
-            let curve = CIFilter.toneCurve()
-            curve.inputImage = output
-            curve.point0 = CGPoint(x: 0, y: 0)
-            curve.point1 = CGPoint(x: 0.25, y: 0.25)
-            curve.point2 = CGPoint(x: 0.5, y: 0.5 + 0.04 * lift)
-            curve.point3 = CGPoint(x: 0.75, y: 0.75 + 0.14 * lift)
-            curve.point4 = CGPoint(x: 1, y: 1)
-            output = curve.outputImage ?? output
-        }
+        // Highlights and Shadows are one local tone mapper (ADR 0072), whose lift never takes a
+        // pixel above the source's peak, read before exposure scales the picture.
+        output = LocalContrast.applied(shadows: recipe.shadows, highlights: recipe.highlights, peak: peak, to: output)
         if recipe.vibrance != 0 {
             let vibrance = CIFilter.vibrance()
             vibrance.inputImage = output

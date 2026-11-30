@@ -17,9 +17,10 @@ import OSLog
 ///
 /// An SDR video is fitted as a photo is, to the median of Apple's Auto over its frames. An HDR
 /// video (HLG or PQ, which Core Image decodes alike, with reference white at 1.0; a log clip,
-/// drawn as HLG) is fitted to
-/// `HDRMatch`'s curve from the median of its frames' luminance profiles, with ΔE_ITP. The fit
-/// runs on a mosaic of nine of the frames, so one search covers the clip.
+/// drawn as HLG) gets the local contrast a neutral camera HDR clip is rendered with
+/// (`HDRMatch.localContrast`, ADR 0072) and is fitted to `HDRMatch`'s curve from the median of
+/// its frames' luminance profiles, with ΔE_ITP. The fit runs on a mosaic of nine of the frames,
+/// so one search covers the clip.
 ///
 /// The caller has made the original local. Reading frames is asynchronous; profiling, Apple's
 /// Auto (Vision) and fitting block their thread for seconds, so the whole read runs on a queue
@@ -126,12 +127,15 @@ nonisolated enum VideoAutoAdjustment {
             guard !profile.isEmpty else { throw VideoAutoAdjustmentError.noFrames }
             let curve = HDRMatch.curve(profile)
             let analysed = ContinuousClock.now
+            var contrasted = base
+            contrasted.shadows = HDRMatch.localContrast.shadows
+            contrasted.highlights = HDRMatch.localContrast.highlights
             let result = fit.fit(
                 mosaic,
                 toward: curve.applied(to:),
                 sliders: HDRMatch.sliders,
                 start: HDRMatch.sliders.map { _ in 0 },
-                base: base,
+                base: contrasted,
                 longEdge: .infinity
             )
             reading = AutoAdjustmentReading(result: result, apple: nil, frames: frames.count, analysis: analysed - start, fit: ContinuousClock.now - analysed)
