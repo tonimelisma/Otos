@@ -172,10 +172,19 @@ catalog, against 17 s for the whole-set query it replaced on the reference catal
 that failed over its photo, is passed over for 15 minutes. Whom a failed request is about is
 read from the framework's typed errors (`PhotoDescriber.Failure`): only a case that names the
 request — its context too large, its answer undecodable, its time run out — is the photo's; a
-rate limit or a concurrent request is a busy model; everything else is the model's — Apple
-Intelligence off, not eligible, not ready, a capability every request needs, or a failure in
-its service that no public case names. An unavailable model stops the drain for 15 minutes and
-a busy one for a minute (`time: backoff`: nothing reports when it would answer). On the test
+rate limit or a concurrent request is a busy model; a state the framework names — Apple
+Intelligence off, not eligible, not ready, a capability every request needs — is the model's;
+and a failure in its service that no public case names is the photo's the first time and the
+model's when the next request fails too. An unavailable model stops the drain for 15 minutes and
+a busy one for a minute (`time: backoff`: nothing reports when it would answer). A service
+failure says by itself neither whom it is about: on a test Mac on 2026-11-30 the Neural Engine
+aborted one request in about 600 (`ModelManagerError` 1001, "ANE inference failed … request
+aborted" while tokenizing the prompt), five in seven hours, each on a different photo and each
+answered on its retry. Read as the model's, each stopped every description for 15 minutes and
+told the user "Apple Intelligence isn't responding" while the system's model answered
+(`docs/research/2026-11-30-neural-engine-aborts-one-description.md`). Two in a row cost one
+request more than one when the service fails every request, as below, and a stop keeps the
+count, so after its pacing one failing request stops it again. On the test
 Mac on 2026-11-20 every request failed with a `LanguageModelError` of no public case carrying a
 `ModelManagerError` 1026, which the system relayed from an asset lock it could not open ("Too
 many open files", `MobileAssetError.AutoAsset` 6583) while Otos held 67 descriptors; read as a

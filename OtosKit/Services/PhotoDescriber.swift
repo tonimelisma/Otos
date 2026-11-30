@@ -15,12 +15,14 @@ import FoundationModels
 /// the model's guardrails or a refusal are a verdict on these facts (`declined`). A request that
 /// fails is classified by whom it is about (`Failure`): only an error the framework attributes
 /// to this request — its context too large, its answer undecodable, its time run out — is about
-/// the photo; a rate limit or a concurrent request is the model being busy; everything else is
-/// the model, which can answer no request now — Apple Intelligence off, the Mac not eligible,
-/// the model not downloaded, a capability it lacks, or a failure in its service that no public
-/// case names (on the test Mac, a `ModelManagerError` 1026 relayed from an asset
-/// lock the system could not take). A model failure holds every request, so a failure that is
-/// not about the photo is never retried photo by photo across the library.
+/// the photo; a rate limit or a concurrent request is the model being busy; a state the
+/// framework names — Apple Intelligence off, the Mac not eligible, the model not downloaded, a
+/// capability it lacks — is the model, which can answer no request now; and an error no public
+/// case names is a failure in its service, which says by itself neither. The service failed
+/// every request on a test Mac whose asset lock could not be taken (`ModelManagerError` 1026),
+/// and one request in about 600 on a test Mac whose Neural Engine aborted it
+/// (`ModelManagerError` 1001), the next answering; so the writer reads one such failure as the
+/// photo's and two in a row as the model's.
 nonisolated enum PhotoDescriber {
     /// What the model wrote.
     enum Outcome: Equatable, Sendable {
@@ -76,19 +78,25 @@ nonisolated enum PhotoDescriber {
     enum Failure: Equatable, Sendable {
         /// The request failed over this photo and its facts: another photo may be answered.
         case photo
-        /// The model can answer no request now: not available, lacking a capability every
-        /// request needs, or failing in its service.
+        /// The model can answer no request now: not available, or lacking a capability every
+        /// request needs.
         case model
+        /// The model's service failed the request with an error no public case names: one
+        /// request aborted, or a service that fails every request, which only the next
+        /// request tells apart.
+        case service
         /// The model is rate-limited or answering another request.
         case busy
 
         init(_ error: any Error) {
-            if let error = error as? LanguageModelSession.GenerationError {
+            if error is ModelUnavailable {
+                self = .model
+            } else if let error = error as? LanguageModelSession.GenerationError {
                 switch error {
                 case .rateLimited, .concurrentRequests: self = .busy
                 case .exceededContextWindowSize, .decodingFailure, .guardrailViolation, .refusal: self = .photo
                 case .assetsUnavailable, .unsupportedGuide, .unsupportedLanguageOrLocale: self = .model
-                @unknown default: self = .model
+                @unknown default: self = .service
                 }
             } else if let error = error as? LanguageModelError {
                 switch error {
@@ -96,12 +104,12 @@ nonisolated enum PhotoDescriber {
                 case .contextSizeExceeded, .timeout, .guardrailViolation, .refusal: self = .photo
                 case .unsupportedCapability, .unsupportedTranscriptContent, .unsupportedGenerationGuide,
                      .unsupportedLanguageOrLocale: self = .model
-                @unknown default: self = .model
+                @unknown default: self = .service
                 }
             } else {
-                // `ModelUnavailable`, and an error no public case names: the framework does not
-                // attribute it to the request, so it is the model's.
-                self = .model
+                // No public case names it: the framework attributes it neither to the request
+                // nor to a state of the model.
+                self = .service
             }
         }
     }
@@ -137,9 +145,9 @@ nonisolated enum PhotoDescriber {
         }
     }
 
-    /// What stops every request after a failure that is the model's (`Failure.model`): the
-    /// availability the framework reported, or, for a model that says it is available, a
-    /// service that failed the request.
+    /// What stops every request after a failure that is the model's (`Failure.model`, or
+    /// `Failure.service` twice in a row): the availability the framework reported, or, for a
+    /// model that says it is available, a service that failed the request.
     static func unavailability(of error: any Error) -> OwnerTrouble.Cause {
         switch (error as? ModelUnavailable)?.availability {
         case .appleIntelligenceOff: .appleIntelligenceOff

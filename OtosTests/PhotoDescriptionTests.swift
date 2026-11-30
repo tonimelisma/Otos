@@ -371,10 +371,10 @@ struct PhotoDescriptionTests {
     ])
 
     // Validates: APP-096, ENR-032
-    /// ENR-032: a request that failed in the model's service holds the whole writer, so one
-    /// request is made and the other owed stills are not asked until the hold's wake; every
-    /// still stays owed.
-    @Test func aServiceFailureHoldsTheWriterAfterOneRequest() async throws {
+    /// ENR-032: requests that fail in the model's service twice in a row hold the whole writer,
+    /// so two requests are made and the other owed stills are not asked until the hold's wake;
+    /// every still stays owed.
+    @Test func aServiceFailingTwiceInARowHoldsTheWriter() async throws {
         let (library, directory) = try await Self.owedStills()
         let store = library.store
         let requests = Mutex(0)
@@ -385,11 +385,48 @@ struct PhotoDescriptionTests {
 
         await writer.start()
         let quiescence = try await writer.untilQuiescent()
-        #expect(requests.withLock { $0 } == 1)
+        #expect(requests.withLock { $0 } == 2)
         #expect(quiescence.wake?.kind == .backoff)
-        #expect(await writer.troubles() == [OwnerTrouble(.appleIntelligenceNotResponding)])
+        #expect(await writer.troubles() == [
+            OwnerTrouble(.appleIntelligenceNotResponding), OwnerTrouble(.descriptionsFailed, count: 1),
+        ])
         await writer.shutdown()
         #expect(try await store.backgroundReads.photoDescriptionCandidates(limit: 10).candidates.count == 4)
+        await store.shutdown()
+    }
+
+    /// A request the Neural Engine aborted — the shape the system model returned for one
+    /// request in about 600 on a test Mac (2026-11-30): a `LanguageModelError` of no public case
+    /// carrying a `ModelManagerError` 1001, the model answering the next request.
+    private static let abortedRequest = NSError(domain: "FoundationModels.LanguageModelError", code: -1, userInfo: [
+        NSMultipleUnderlyingErrorsKey: [NSError(domain: "ModelManagerServices.ModelManagerError", code: 1001)],
+    ])
+
+    // Validates: APP-096, ENR-032
+    /// ENR-032: one request that failed in the model's service, the model answering the next,
+    /// passes that still over and describes the rest; nothing tells the user Apple
+    /// Intelligence is not responding.
+    @Test func aServiceFailureFollowedByAnAnswerPassesOnlyThatStillOver() async throws {
+        let (library, directory) = try await Self.owedStills()
+        let store = library.store
+        let requests = Mutex(0)
+        let writer = PhotoDescriptionWriter(store: store, thumbnailDirectory: directory) { _, _ in
+            let request = requests.withLock { count in
+                count += 1
+                return count
+            }
+            if request == 1 {
+                throw Self.abortedRequest
+            }
+            return .written("A photo.")
+        }
+
+        await writer.start()
+        _ = try await writer.untilQuiescent()
+        #expect(requests.withLock { $0 } == 4)
+        #expect(await writer.troubles() == [OwnerTrouble(.descriptionsFailed, count: 1)])
+        await writer.shutdown()
+        #expect(try await store.backgroundReads.photoDescriptionCandidates(limit: 10).candidates.count == 1)
         await store.shutdown()
     }
 
