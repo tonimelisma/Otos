@@ -15,14 +15,24 @@ import Synchronization
 /// back, or a folder a sync client puts back, is reported even when the catalog sees no row
 /// change. The path need not exist when the watch starts.
 ///
+/// The stream starts from the file system's current event id, never "since now": FSEvents
+/// resolves "now" only when its daemon registers the stream, so a write made in between,
+/// right after arming, was never reported (measured under file churn: 5 to 8 writes in 150;
+/// CI's hang in issue #6). From an id, the daemon replays everything after it.
+///
 /// The stream is armed when `changes(of:)` returns, and stops when its consumer stops
 /// listening. Each delivery yields once (newest-wins): the consumer looks at the file
 /// itself, so how many events there were is never a fact it reads.
 nonisolated enum OriginalPathWatch {
     static func changes(of url: URL) -> AsyncStream<Void> {
+        changes(of: url, since: FSEventsGetCurrentEventId())
+    }
+
+    /// The changes at `url` since the file system's event `since`.
+    static func changes(of url: URL, since: FSEventStreamEventId) -> AsyncStream<Void> {
         let (stream, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         let path = url.path(percentEncoded: false)
-        guard let watch = PathEventStream(path: path, continuation: continuation) else {
+        guard let watch = PathEventStream(path: path, since: since, continuation: continuation) else {
             // No stream: the consumer falls back to the signals it has besides this one.
             continuation.finish()
             return stream
@@ -39,7 +49,7 @@ private final nonisolated class PathEventStream: Sendable {
     private let path: String
     private let running = Mutex<RunningPathStream?>(nil)
 
-    init?(path: String, continuation: AsyncStream<Void>.Continuation) {
+    init?(path: String, since: FSEventStreamEventId, continuation: AsyncStream<Void>.Continuation) {
         self.path = path
         let queue = queue
         // The stream, and the target its callback reads, are made, started and stored inside
@@ -53,10 +63,14 @@ private final nonisolated class PathEventStream: Sendable {
                 release: nil,
                 copyDescription: nil
             )
+            // `FullHistory`, as the library roots' streams: a stream from `since` replays every
+            // event of the history chunk holding it, so none after it is skipped by how the
+            // history is stored. An earlier one only makes the consumer look at the file again.
             let flags = FSEventStreamCreateFlags(
                 kFSEventStreamCreateFlagFileEvents
                     | kFSEventStreamCreateFlagUseCFTypes
                     | kFSEventStreamCreateFlagWatchRoot
+                    | kFSEventStreamCreateFlagFullHistory
             )
             // Latency 0.1 s: FSEvents' own coalescing of a burst into one delivery, as the
             // library roots' streams use; it delays a report, it never stands in for one.
@@ -65,7 +79,7 @@ private final nonisolated class PathEventStream: Sendable {
                 originalPathEventCallback,
                 &context,
                 [path] as CFArray,
-                FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
+                since,
                 0.1,
                 flags
             ) else {
