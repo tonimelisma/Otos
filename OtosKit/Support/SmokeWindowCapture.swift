@@ -464,33 +464,54 @@
             }
         }
 
-        /// Selects the first still (or video) near the top of the grid and opens the Edit pane
-        /// on it; returns once the pane has its histogram and, for a video, its detected source
-        /// — the last of the facts it draws that opening it publishes — or false (and says
-        /// why) when there is none to open or the window went. The window model is asked for
-        /// through `owner` at each step, so no wait holds it.
+        /// Selects the first still near the top of the grid (or the first video in its order)
+        /// and opens the Edit pane on it; returns once the pane has its histogram and, for a
+        /// video, its detected source — the last of the facts it draws that opening it
+        /// publishes — or false (and says why) when there is none to open or the window went.
+        /// A still is looked for among the first `editorSearchLimit` items. A library's videos
+        /// can land after its photos, so a video is looked for again in each order the grid
+        /// shows until one is there. The window model is asked for through `owner` at each step,
+        /// so no wait holds it.
         @MainActor
         private static func openEditor(video: Bool, in owner: @escaping @MainActor () -> CatalogWindowViewModel?) async -> Bool {
-            guard let start = owner().map({
-                (Array($0.parts.mediaGrid.orderedAssetIDs.prefix(editorSearchLimit)), $0.tileDetailReader)
-            }) else {
-                return false
+            let orders = Observations { @MainActor in
+                owner().map { ($0.parts.mediaGrid.orderedAssetIDs, $0.tileDetailReader) }
             }
-            let (candidates, reader) = start
-            let details: [MediaAssetID: MediaTileDetail]
-            do {
-                details = try await reader.details(for: candidates)
-            } catch {
-                OtosLog.app.error(
-                    "op=smoke.capture phase=failed reason=detailReadFailed error=\(String(describing: error), privacy: .public)"
-                )
-                return false
+            var found: MediaAssetID?
+            var saidWaiting = false
+            for await state in orders {
+                guard let (order, reader) = state else {
+                    return false
+                }
+                let searched = video ? order : Array(order.prefix(editorSearchLimit))
+                for page in stride(from: 0, to: searched.count, by: editorSearchLimit) where found == nil {
+                    let candidates = Array(searched[page ..< min(page + editorSearchLimit, searched.count)])
+                    let details: [MediaAssetID: MediaTileDetail]
+                    do {
+                        details = try await reader.details(for: candidates)
+                    } catch {
+                        OtosLog.app.error(
+                            "op=smoke.capture phase=failed reason=detailReadFailed error=\(String(describing: error), privacy: .public)"
+                        )
+                        return false
+                    }
+                    found = candidates.first { details[$0].map { ($0.bestKind == .video) == video } ?? false }
+                }
+                if found != nil {
+                    break
+                }
+                guard video else {
+                    OtosLog.app.error(
+                        "op=smoke.capture phase=failed reason=noStillToEdit candidates=\(searched.count, privacy: .public)"
+                    )
+                    return false
+                }
+                if !saidWaiting {
+                    saidWaiting = true
+                    OtosLog.app.notice("op=smoke.capture phase=waiting reason=noVideoYet candidates=\(searched.count, privacy: .public)")
+                }
             }
-            guard let photo = candidates.first(where: { details[$0].map { ($0.bestKind == .video) == video } ?? false }) else {
-                let reason = video ? "noVideoToEdit" : "noStillToEdit"
-                OtosLog.app.error(
-                    "op=smoke.capture phase=failed reason=\(reason, privacy: .public) candidates=\(candidates.count, privacy: .public)"
-                )
+            guard let photo = found else {
                 return false
             }
             guard let model = owner() else {
