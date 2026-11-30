@@ -37,7 +37,10 @@ stays HLG, an SDR video's SDR.
   and 10-bit frames, so HLG stays HLG (measured on a camera's 4K HLG clip: frames HLG at 16 bits,
   a 3 s export in 2.2 s that stays HLG).
 - Bad: more code than the filter-based composition; the compositor applies the track's preferred
-  transform itself.
+  transform itself. That transform is written in AVFoundation's top-left-origin space and Core
+  Image's origin is the bottom left, so the compositor applies it between two vertical flips
+  (`VideoEditComposition.uprightTransform`); applied directly, a quarter turn — every phone clip
+  held upright — comes out a half turn wrong (issue #35).
 - Failure modes: a frame the compositor cannot render fails that request and is logged
   (`op=video.compose phase=noFrame`).
 

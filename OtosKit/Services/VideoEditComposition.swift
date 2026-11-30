@@ -91,6 +91,20 @@ nonisolated enum VideoEditComposition {
         return try await generator.image(at: time).image
     }
 
+    /// The transform that stands a decoded frame of `storedSize` upright in Core Image, at
+    /// the origin, as AVFoundation displays it. A track's `preferredTransform` is written in
+    /// AVFoundation's space, whose origin is the top left; Core Image's is the bottom left.
+    /// Applied directly, a quarter turn would come out the other way, and a phone clip held
+    /// upright would be drawn upside down, so it is applied between two vertical flips:
+    /// the stored frame's into AVFoundation's space, and the upright frame's back out.
+    static func uprightTransform(storedSize: CGSize, preferredTransform: CGAffineTransform) -> CGAffineTransform {
+        let upright = CGRect(origin: .zero, size: storedSize).applying(preferredTransform)
+        let intoTopLeft = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: storedSize.height)
+        let toOrigin = CGAffineTransform(translationX: -upright.minX, y: -upright.minY)
+        let intoBottomLeft = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: upright.height)
+        return intoTopLeft.concatenating(preferredTransform).concatenating(toOrigin).concatenating(intoBottomLeft)
+    }
+
     /// The track's frame as displayed: its natural size through its preferred transform.
     static func uprightSize(naturalSize: CGSize, preferredTransform: CGAffineTransform) -> CGSize {
         let size = CGRect(origin: .zero, size: naturalSize).applying(preferredTransform).size
@@ -207,6 +221,8 @@ final nonisolated class VideoEditInstruction: NSObject, AVVideoCompositionInstru
     let containsTweening = false
     let passthroughTrackID = kCMPersistentTrackID_Invalid
     let trackID: CMPersistentTrackID
+    /// The track's preferred transform, in AVFoundation's top-left-origin space; the
+    /// compositor stands each frame upright with it through `uprightTransform`.
     let preferredTransform: CGAffineTransform
     /// The space composed frames are written in when the output buffer names none.
     let colorSpace: CGColorSpace
@@ -288,8 +304,9 @@ final nonisolated class VideoEditCompositor: NSObject, AVVideoCompositing, Senda
                 return
             }
         }
-        image = image.transformed(by: instruction.preferredTransform)
-        image = image.transformed(by: CGAffineTransform(translationX: -image.extent.minX, y: -image.extent.minY))
+        image = image.transformed(by: VideoEditComposition.uprightTransform(
+            storedSize: image.extent.size, preferredTransform: instruction.preferredTransform
+        ))
         image = ImageRenderer.applyingRecipe(instruction.recipe, image)
         // The geometry's size is rounded to even pixels for the encoder: fit the frame to it.
         let extent = image.extent
