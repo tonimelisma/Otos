@@ -136,10 +136,19 @@ The parameters are taste. The measurements below replace taste with data where p
   licence keeps its code out of Otos.
 - **[SDK]** The macOS 27.2 SDK adds RDD 18-derived QuickTime keys (`CameraISOSensitivity`,
   `CameraShutterSpeedTime`, `CameraLensIrisFNumber`).
-- **[measured]** A reference-set Sony a6700 night clip records f/1.4, 1/30 s, ISO 12800 and
-  +40 dB gain on every frame. That is EV100 = log2(N²/t) − log2(S/100) ≈ −1.1, a dark scene.
-- **[measured]** A reference-set iPhone HDR clip records `SceneIlluminance` per frame
-  (about 745 lux), plus `CameraLensIrisFNumber` F1.80.
+- **[measured]** A reference-set Sony a6700 night clip opens at f/1.4, 1/30 s, ISO 12800 and
+  +40 dB gain: EV100 = log2(N²/t) − log2(S/100) ≈ −1.1, a dark scene. Its auto exposure then
+  moves: across its 3,240 frames ISO runs 8000–16000 and the shutter 1/30–1/60 s, so per-frame
+  EV100 runs −1.44 to +1.56 in about 1/3-stop steps. The median lands on a neighbouring step
+  for different frame sets (all frames −0.94; 64 spread evenly −0.76; 32 −0.94; 512 −1.12), and
+  the mean is −0.80 at every count. Measured with MediaMetadata's reader (0.9.12) and an
+  independent decode of every frame.
+- **[measured]** Three reference-set Sony daylight clips record f/2.8 and a 180° shutter at
+  59.94 fps (RDD 18 gives the angle priority over the 1/120 s time), EV100 6.2–7.6.
+- **[measured]** Reference-set iPhone HDR clips record `SceneIlluminance` per frame (Core
+  Media's milli-lux data type: thousandths of a lux, a UInt32), plus the track-level
+  `CameraLensIrisFNumber` (F1.80 or F1.48). Medians over 64 frames of three clips: 116, 403
+  and 545 lux. They record no ISO or shutter, so no EV100.
 - Scene luminance from EV100 is L = 2^(EV100 − 3) cd/m² with the reflected-meter constant
   K = 12.5 ([Exposure value](https://en.wikipedia.org/wiki/Exposure_value)).
 

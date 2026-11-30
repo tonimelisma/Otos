@@ -173,6 +173,7 @@ actor MetadataRefresher: QuiescentOwner {
         }
         let result = MediaMetadataReader.read(url: url)
         guard !result.outcome.shouldRetry else { return .retry }
+        MediaEnricher.logVideoExposure(result, id: candidate.id, path: .refresh)
         return .read(MetadataRefresh(
             id: candidate.id,
             metadata: MediaEnricher.map(result),

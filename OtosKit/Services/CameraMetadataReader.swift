@@ -68,8 +68,7 @@ nonisolated enum CameraMetadataReader {
         await withCheckedContinuation { continuation in
             queue.async {
                 let source = CameraByteSource(session: session, relativePath: relativePath, size: size)
-                let cached = CachingByteSource(wrapping: source, chunkSize: chunkSize)
-                let result = MediaMetadataReader.read(source: cached, filenameHint: relativePath.rawValue)
+                let result = parse(source, filenameHint: relativePath.rawValue)
                 continuation.resume(
                     returning: ParsedCameraItem(
                         result: result,
@@ -78,6 +77,19 @@ nonisolated enum CameraMetadataReader {
                 )
             }
         }
+    }
+
+    /// One parse of a camera item's bytes through this transport's chunk cache.
+    ///
+    /// It reads no timed-metadata samples for a video's exposure: each is one more ranged read
+    /// inside the media data, ~40–90 ms over MTP, and 64 of them would add seconds to a clip
+    /// whose parse costs a few hundred milliseconds. A camera row never needs the fact — it is
+    /// never rendered in place, and its imported copy is read again where it lands — so the
+    /// read keeps only what the clip-level keys record (MediaMetadata's
+    /// `exposureSampleLimit`, ADR 0039).
+    static func parse(_ source: any MediaByteSource, filenameHint: String) -> MediaMetadataResult {
+        let cached = CachingByteSource(wrapping: source, chunkSize: chunkSize)
+        return MediaMetadataReader.read(source: cached, filenameHint: filenameHint, exposureSampleLimit: 0)
     }
 
     /// Fetches and decodes a container's embedded preview into a grid-sized thumbnail.

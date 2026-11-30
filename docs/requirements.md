@@ -2330,3 +2330,11 @@ Validates tag sits on a test that can fail.
   - The library reads it from Apple's `logs` box in the video sample entry and from Sony's XAVC XML (`CaptureGammaEquation`, `CaptureColorPrimaries`); a clip of any other maker records none.
   Example: Given generated clips tagged Apple Log, Apple Log 2 and Sony S-Log3 / S-Gamut3.Cine, each record holds that curve and gamut; given an untagged log clip, none.
   Implemented in: `OtosKit/Models/AssetMetadata.swift`, `OtosKit/Services/MediaEnricher.swift`
+
+- **ENR-039** Enrichment shall store a video's recorded exposure as MediaMetadata reports it (`VideoInfo.exposure`, ADR 0039; issue #37): the medians over the frames its timed metadata records of F-number, shutter, ISO, master gain, ND, EV100 and scene illuminance, and how many samples they came from. [verified]
+  - The library reads Sony XAVC's SMPTE RDD 18 `rtmd` track and Apple's `mebx` scene illuminance and QuickTime camera keys, at most 64 samples per track spread evenly through it; the clip-level keys fill what a frame does not record.
+  - A camera item's parse shall read no timed-metadata samples (`exposureSampleLimit` 0), keeping only the clip-level keys: each sample is another ranged read over MTP, and the imported copy is read again where it lands.
+  - A record read by an older reader shall gain the fact when it is refreshed from local bytes (ADR 0039).
+  - Each video read shall log `op=metadata.videoExposure` with the read path and, for `phase=read`, the values and the read's transport reads; `phase=none` for a video that records none.
+  Example: Given a generated clip recording 400, 800 and 600 lux, ISO 800 at 1/50 s and an F1.80 iris, its record holds 600 lux, ISO 800, F1.8, EV100 log2(1.8² × 50) − 3 and 3 samples; read as a camera item, it holds F1.8 and 0 samples; a record read before the library read exposure gains it when refreshed.
+  Implemented in: `OtosKit/Models/AssetMetadata.swift`, `OtosKit/Services/MediaEnricher.swift`, `OtosKit/Services/CameraMetadataReader.swift`, `OtosKit/Services/MetadataRefresher.swift`
