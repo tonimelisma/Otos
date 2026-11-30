@@ -106,8 +106,13 @@ Reversal plan).
 | [0063](adr/0063-curation-without-ratings-labels-or-albums.md) | Curation without star ratings, color labels or albums |
 | [0064](adr/0064-the-screens-images-from-a-cloud-folders-provider.md) | The screen's images come from a cloud folder's provider |
 | [0065](adr/0065-video-edits-drawn-by-one-composition.md) | Video edits are drawn by one custom video composition |
+| [0066](adr/0066-log-footage-is-converted-to-hlg.md) | Log footage is converted to HLG with each maker's published transform (its override superseded by 0071) |
+| [0067](adr/0067-brightness-and-black-point.md) | Brightness and Black Point |
 | [0067](adr/0067-dolby-vision-on-unedited-hlg-exports.md) | Dolby Vision on unedited HLG exports, by RPU injection into the original |
+| [0068](adr/0068-auto-fits-apples-auto-into-otoss-sliders.md) | Auto fits Apple's Auto into Otos's own sliders (its Dolby Vision rule superseded by 0071) |
+| [0069](adr/0069-edited-video-export-in-the-sources-format-and-container.md) | Edited video export: the source's format, its container rewritten, Dolby Vision added |
 | [0070](adr/0070-ci-tests-each-tree-once-and-prs-need-not-be-up-to-date.md) | CI tests each tree once, and a pull request need not be up to date with main |
+| [0071](adr/0071-the-source-stage-and-the-source-line.md) | The source stage decides what a video's recording is, and the Source line overrides it |
 
 ## Research
 

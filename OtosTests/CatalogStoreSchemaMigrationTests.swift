@@ -116,8 +116,8 @@ struct CatalogStoreSchemaMigrationTests {
         let run = try CatalogStore.applyPendingMigrations(queue) { step, total in
             steps.record("\(step)/\(total)")
         }
-        #expect(steps.recorded == (1 ... 23).map { "\($0)/23" })
-        #expect(run.applied == 23)
+        #expect(steps.recorded == (1 ... 24).map { "\($0)/24" })
+        #expect(run.applied == 24)
         let applied = try await queue.read { db in try CatalogStore.migrator.appliedIdentifiers(db) }
         #expect(applied == Set(CatalogStore.knownMigrationIdentifiers))
 
@@ -151,8 +151,8 @@ struct CatalogStoreSchemaMigrationTests {
         let run = try CatalogStore.applyPendingMigrations(queue) { step, total in
             steps.record("\(step)/\(total)")
         }
-        #expect(steps.recorded == (1 ... 23).map { "\($0)/23" })
-        #expect(run.applied == 23)
+        #expect(steps.recorded == (1 ... 24).map { "\($0)/24" })
+        #expect(run.applied == 24)
     }
 
     private final class StepLog: Sendable {
@@ -371,6 +371,7 @@ struct CatalogStoreSchemaMigrationTests {
             CatalogSchema.pairTimeWhileSizeUnknownMigrationIdentifier,
             CatalogSchema.sourceUnreadHiddenMigrationIdentifier,
             CatalogSchema.mirrorPairOnePhotoMigrationIdentifier,
+            CatalogSchema.videoSourceMigrationIdentifier,
         ])
         #expect(columns.contains("file_identifier"))
         #expect(rows == 1)
@@ -902,6 +903,56 @@ struct CatalogStoreSchemaMigrationTests {
         #expect(rows["2024/edited.JPG"] == PairRowFacts(key: editedDigest, shownRoot: nil, hasCopies: 0))
         #expect(rows["e/edited.JPG"] == PairRowFacts(key: otherDigest, shownRoot: nil, hasCopies: 0))
         #expect(leftovers == 0)
+    }
+
+    // Validates: APP-104
+    /// v86 (ADR 0071): the Edit pane's Log choice becomes the Source override. None — the
+    /// person's "not log" — is Neutral HLG, an encoding stays that encoding, and each recipe is
+    /// left in the form the Store writes it, so saving the same edit again is no change. Rows
+    /// without a Log choice are untouched.
+    @Test func theSourceMigrationTurnsALogChoiceIntoASourceOverride() async throws {
+        let temp = try makeTestDirectory()
+        let databaseURL = temp.appending(path: "db/catalog.sqlite")
+        try FileManager.default.createDirectory(at: databaseURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let queue = try makeTestDatabaseQueue(path: databaseURL.path(percentEncoded: false))
+        try CatalogStore.migrator.migrate(queue, upTo: CatalogSchema.mirrorPairOnePhotoMigrationIdentifier)
+        // As the Store wrote them before v86: sorted keys, every non-optional value present.
+        let stored: [String: String?] = [
+            "none.MOV": #"{"blackPoint":0,"brightness":0,"contrast":0,"crop":{"height":0.5,"left":0.25,"top":0.25,"width":0.5},"#
+                + #""exposure":1,"flipHorizontal":false,"flipVertical":false,"highlights":0,"logEncoding":"none","#
+                + #""quarterTurns":0,"saturation":0,"shadows":0,"straighten":0,"vibrance":0,"vignette":0,"#
+                + #""vignetteFeather":50,"vignetteMidpoint":50}"#,
+            "slog.MOV": #"{"blackPoint":0,"brightness":0,"contrast":0,"exposure":0,"flipHorizontal":false,"#
+                + #""flipVertical":false,"highlights":0,"logEncoding":"sLog3\/sGamut3Cine","quarterTurns":0,"#
+                + #""saturation":0,"shadows":0,"straighten":0,"trimStart":1.5,"vibrance":0,"vignette":0,"#
+                + #""vignetteFeather":50,"vignetteMidpoint":50}"#,
+            "plain.MOV": #"{"blackPoint":0,"brightness":0,"contrast":0,"exposure":0.5,"flipHorizontal":false,"#
+                + #""flipVertical":false,"highlights":0,"quarterTurns":0,"saturation":0,"shadows":0,"straighten":0,"#
+                + #""vibrance":0,"vignette":0,"vignetteFeather":50,"vignetteMidpoint":50}"#,
+            "unedited.MOV": nil,
+        ]
+        try await queue.write { db in
+            try db.execute(sql: "INSERT INTO library_root (id, path, kind) VALUES (1, '/Movies', 'library')")
+            for (path, json) in stored {
+                try db.execute(sql: """
+                INSERT INTO media_asset (library_root_id, relative_path, name_sort_key, name, kind, format, byte_size,
+                                         created_at_unix, content_modified_at_unix, edit_recipe_json)
+                VALUES (1, ?, ?, ?, 'video', 'MOV', 100, 1600000000, 1600000060, ?)
+                """, arguments: [path, path.lowercased(), path, json])
+            }
+        }
+        try CatalogStore.migrator.migrate(queue)
+
+        let migrated = try await queue.read { db in
+            try Row.fetchAll(db, sql: "SELECT relative_path, edit_recipe_json FROM media_asset")
+                .reduce(into: [String: String?]()) { $0[$1["relative_path"]] = $1["edit_recipe_json"] as String? }
+        }
+        let crop = EditCrop(left: 0.25, top: 0.25, width: 0.5, height: 0.5)
+        #expect(try migrated["none.MOV"] == CatalogStore.editRecipeJSON(EditRecipe(exposure: 1, crop: crop, source: .neutral)))
+        let sLog3 = LogEncoding(curve: .sLog3, gamut: .sGamut3Cine)
+        #expect(try migrated["slog.MOV"] == CatalogStore.editRecipeJSON(EditRecipe(trimStart: 1.5, source: .log(sLog3))))
+        #expect(migrated["plain.MOV"] == stored["plain.MOV"])
+        #expect(migrated["unedited.MOV"] == .some(nil))
     }
 
     /// A row a pair migration test writes before migrating.

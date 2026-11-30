@@ -165,10 +165,10 @@ nonisolated struct AppleAuto: Equatable, Sendable {
 }
 
 extension EditRecipe {
-    /// What Auto starts from: this recipe's geometry and trim, how a video's log recording is read
-    /// (below every adjustment, ADR 0066), and no adjustment. Auto sets every adjustment but
-    /// straighten and crop, so it gives the same result whatever was set before; an adjustment
-    /// Apple's Auto has no part in (Detail, Effects, Optics) is left at its default.
+    /// What Auto starts from: this recipe's geometry and trim, the override of what a video's
+    /// recording is (below every adjustment, ADR 0071), and no adjustment. Auto sets every
+    /// adjustment but straighten and crop, so it gives the same result whatever was set before;
+    /// an adjustment Apple's Auto has no part in (Detail, Effects, Optics) is left at its default.
     nonisolated var autoBase: EditRecipe {
         EditRecipe(
             quarterTurns: quarterTurns,
@@ -178,7 +178,7 @@ extension EditRecipe {
             crop: crop,
             trimStart: trimStart,
             trimEnd: trimEnd,
-            logEncoding: logEncoding
+            source: source
         )
     }
 }
@@ -193,8 +193,8 @@ nonisolated struct AutoAdjustmentReading: Equatable, Sendable {
     /// Reading the picture and Apple's Auto (a video's frames and their profiles).
     var analysis: Duration
     var fit: Duration
-    /// A video its camera graded for HDR display (Dolby Vision): Auto left its tones alone.
-    var leftAsGraded = false
+    /// A video whose source is Finished (ADR 0071): Auto left its tones alone.
+    var leftFinished = false
 
     var recipe: EditRecipe {
         result.recipe
@@ -211,8 +211,8 @@ nonisolated struct AutoAdjustmentReading: Equatable, Sendable {
             "developments": "\(result.developments)",
             "deltaE": String(format: "%.2f", result.deltaE),
             "stages": result.stages.map { String(format: "%.2f", $0) }.joined(separator: ","),
-            "apple": leftAsGraded ? "none" : apple?.logValue ?? "hdrMatch",
-            "rule": leftAsGraded ? "dolbyVisionGraded" : "fit",
+            "apple": leftFinished ? "none" : apple?.logValue ?? "hdrMatch",
+            "rule": leftFinished ? "finished" : "fit",
             "values": [
                 String(format: "exposure=%.2f", recipe.exposure),
                 "temperature=\(recipe.temperature.map { String(format: "%.0f", $0) } ?? "asShot")",

@@ -770,7 +770,7 @@ struct InspectorColumn: View {
                 toggleSection: viewModel.editSession.toggleEditSection,
                 canTrim: viewModel.editSession.canTrimVideo,
                 trim: viewModel.editSession.trimVideo,
-                setLogEncoding: viewModel.editSession.setLogEncoding
+                setSource: viewModel.editSession.setSource
             )
         }
     }

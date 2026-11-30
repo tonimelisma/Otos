@@ -1,6 +1,7 @@
 # 0066. Log footage is converted to HLG with each maker's published transform
 
-- Status: accepted
+- Status: accepted; the override (`LogEncodingChoice`, the Log line) is superseded by
+  [ADR 0071](0071-the-source-stage-and-the-source-line.md)
 - Date: 2026-11-29
 
 ## Context and problem

@@ -3733,6 +3733,101 @@ nonisolated enum CatalogSchema {
         """,
     ]
 
+    /// v86 (ADR 0071): the Edit pane's Log line became the Source line, and a recipe's
+    /// `logEncoding` override became `source`. None — the person's "not log" on a camera file —
+    /// is now Neutral HLG; an encoding stays that encoding, its stored text unchanged. Each
+    /// recipe is rewritten as text, the member moved to its sorted place, so it stays in the
+    /// form the Store writes (`CatalogStore.editRecipeJSON`: sorted keys, the encoder's own
+    /// numbers) and saving the same edit again is no change. Its rendering is unaffected:
+    /// None and Neutral HLG both draw the recording.
+    static let videoSourceMigrationIdentifier = "v86_video_source_choice"
+
+    static func migrateToVideoSourceChoices(_ db: Database) throws {
+        var rewritten = 0
+        let rows = try Row.fetchAll(db, sql: """
+        SELECT rowid, edit_recipe_json FROM media_asset WHERE edit_recipe_json LIKE '%"logEncoding":%'
+        """)
+        for row in rows {
+            let rowID: Int64 = row["rowid"]
+            let json: String = row["edit_recipe_json"]
+            guard let migrated = v86SourceRecipeJSON(json) else {
+                OtosLog.persistence.errorOperation("catalog.migration.source", phase: "kept", fields: [
+                    "row": "\(rowID)", "reason": "noTopLevelLogEncoding",
+                ])
+                continue
+            }
+            try db.execute(sql: "UPDATE media_asset SET edit_recipe_json = ? WHERE rowid = ?", arguments: [migrated, rowID])
+            rewritten += 1
+        }
+        OtosLog.persistence.noticeOperation("catalog.migration.source", phase: "finish", fields: [
+            "candidates": "\(rows.count)", "rewritten": "\(rewritten)",
+        ])
+    }
+
+    /// One stored recipe with its top-level `"logEncoding":X` member replaced by
+    /// `"source":Y` at the first member whose key sorts after `source` (or last), Y `"neutral"`
+    /// for `"none"` and X otherwise; nil when the recipe has no such member. Frozen with v86:
+    /// it reads the text, never the current `EditRecipe`.
+    static func v86SourceRecipeJSON(_ json: String) -> String? {
+        let members = v86TopLevelMembers(json)
+        guard let index = members.firstIndex(where: { $0.key == "logEncoding" }) else {
+            return nil
+        }
+        var kept = members
+        let value = kept.remove(at: index).value
+        let source = (key: "source", value: value == #""none""# ? #""neutral""# : value)
+        let place = kept.firstIndex { $0.key > source.key } ?? kept.endIndex
+        kept.insert(source, at: place)
+        return "{" + kept.map { "\"\($0.key)\":\($0.value)" }.joined(separator: ",") + "}"
+    }
+
+    /// A JSON object's top-level members, in order, each its key (the recipe's keys hold no
+    /// escapes) and its value's text exactly as stored.
+    private static func v86TopLevelMembers(_ json: String) -> [(key: String, value: Substring)] {
+        let text = json.trimmingCharacters(in: .whitespaces)
+        guard text.first == "{", text.last == "}" else {
+            return []
+        }
+        let body = text.dropFirst().dropLast()
+        var members: [Substring] = []
+        var depth = 0
+        var inString = false
+        var escaped = false
+        var start = body.startIndex
+        for index in body.indices {
+            let character = body[index]
+            if inString {
+                if escaped {
+                    escaped = false
+                } else if character == "\\" {
+                    escaped = true
+                } else if character == "\"" {
+                    inString = false
+                }
+                continue
+            }
+            switch character {
+            case "\"": inString = true
+            case "{", "[": depth += 1
+            case "}", "]": depth -= 1
+            case "," where depth == 0:
+                members.append(body[start ..< index])
+                start = body.index(after: index)
+            default: break
+            }
+        }
+        if start < body.endIndex {
+            members.append(body[start...])
+        }
+        return members.compactMap { member in
+            guard let colon = member.firstIndex(of: ":"), member.first == "\"" else {
+                return nil
+            }
+            let key = member[member.index(after: member.startIndex) ..< colon].dropLast()
+            return (String(key), member[member.index(after: colon)...])
+        }
+    }
+
     /// The face's person has no photo row for the face's photo yet.
     private static let v81NoPersonPhoto = """
     NOT EXISTS (

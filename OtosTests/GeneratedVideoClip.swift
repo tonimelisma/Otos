@@ -11,7 +11,7 @@ import VideoToolbox
 /// Dolby Vision metadata Apple's encoder adds by default, 4:2:0 or 4:2:2 as a camera records
 /// it) or SDR, in MP4 or QuickTime, optionally with an AAC sound track, a timed-metadata track
 /// describing the video (one sample per frame, as a camera's `rtmd` track), a title in the
-/// container's metadata, a second video track, a preferred transform, the movie box first, or
+/// container's metadata (and a QuickTime movie's camera maker, as a phone writes it), a second video track, a preferred transform, the movie box first, or
 /// as a fragmented MP4 (Apple's HLS fMP4 profile: the initialization segment, then
 /// `moof`/`mdat` segments, in one file). `CameraBoxes` appends the top-level boxes a camera
 /// writes.
@@ -41,6 +41,9 @@ nonisolated struct GeneratedVideoClip {
     /// The video tracks' `preferredTransform`: a quarter turn is how a phone held upright
     /// records, its frames stored on their side.
     var transform: CGAffineTransform = .identity
+    /// The camera's maker, written as `com.apple.quicktime.make` in a QuickTime movie's
+    /// metadata, as an iPhone writes `Apple`.
+    var make: String?
 
     func write(to url: URL) async throws {
         // A movie writer defragments its file when it finishes, so a fragmented clip comes
@@ -59,7 +62,12 @@ nonisolated struct GeneratedVideoClip {
             let title = AVMutableMetadataItem()
             title.identifier = fileType == .mp4 ? .iTunesMetadataSongName : .quickTimeMetadataTitle
             title.value = "Generated clip" as NSString
-            writer.metadata = [title]
+            writer.metadata = [title] + (make.map { make in
+                let item = AVMutableMetadataItem()
+                item.identifier = .quickTimeMetadataMake
+                item.value = make as NSString
+                return [item]
+            } ?? [])
         }
 
         let inputs = (0 ..< videoTracks).map { _ in AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings) }

@@ -1,6 +1,7 @@
 # 0068. Auto fits Apple's Auto into Otos's own sliders
 
-- Status: accepted
+- Status: accepted; the Dolby Vision rule is superseded by
+  [ADR 0071](0071-the-source-stage-and-the-source-line.md) (a Finished source)
 - Date: 2026-11-29
 
 ## Context and problem

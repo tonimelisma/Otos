@@ -1,6 +1,6 @@
 # Edit panel
 
-GOVERNS: `OtosKit/Views/EditPanelView.swift`, `OtosKit/Views/EditHistogramView.swift`, `OtosKit/Views/CropEditorView.swift`, `OtosKit/Views/LogEncodingPresentation.swift`
+GOVERNS: `OtosKit/Views/EditPanelView.swift`, `OtosKit/Views/EditHistogramView.swift`, `OtosKit/Views/CropEditorView.swift`, `OtosKit/Views/VideoSourcePresentation.swift`
 
 The trailing inspector where one photo or video is edited (DES-092, ADR 0036, ADR 0065).
 It is how the user changes what a photo or video looks like everywhere in Otos, without
@@ -34,7 +34,7 @@ and compare panes follow a drag live; a grid tile updates when the drag ends.
 | File name / `No Selection` | L1 (`title2`, semibold, middle-truncated) |
 | Histogram | a picture, no text (DES-100) |
 | `Auto`, `Revert to Original`, the Show Original toggle's tooltip | L2 (`body`, small control) |
-| A video's `Log` and its pop-up's title (`Sony S-Log3 / S-Gamut3.Cine`) | L2 (`body`; the pop-up a small control, DES-051) |
+| A video's `Source` and its pop-up's title (`Sony S-Log3 / S-Gamut3.Cine`, `Neutral HLG`) | L2 (`body`; the pop-up a small control, DES-051) |
 | A RAW temperature's scale labels (`2500`, `4000`, `10000`) | L3 (`footnote`, secondary) |
 | Section heading (`Crop`, `Light`, `Color`) | `.title3`, regular, beside the section's symbol |
 | Control name, control value field, `Reset`, `Crop` / `Done`, `White Balance`, `Level` and its `Auto`, `Suggested` and its `Crop`, `Rotate & Flip`, `Aspect` and its titles | L2 (`body`); values `.monospacedDigit()` (DES-005) |
@@ -51,7 +51,7 @@ A header zone, then one zone per section in Lightroom desktop's order, laid out 
 lays out its Adjust list. The header is the file name, the histogram (64 pt, DES-100) and a
 row with the Show Original toggle (`square.split.2x1`, drawn pressed while on, DES-097's
 idiom) and `Auto` (a small push button) on the left and `Revert to Original` on the right, 8 pt
-apart. A video's header ends with its Log line (below).
+apart. A video's header ends with its Source line (below).
 
 A hairline sits above each section, so where one ends and the next begins reads without
 counting whitespace. Each section is a heading row over its controls: the disclosure
@@ -191,29 +191,41 @@ while it reads and `No crop to suggest for this photo` when FocalNet keeps the p
 which is most photos. Neither Photos nor Lightroom suggests crops, so the row follows the
 panel's own idiom: a label, then its act. It works with the crop tool on or off.
 
-## A video's Log line
+## A video's Source line
 
-A camera log recording plays flat and grey until it is converted, and Otos converts it to HDR
-by its maker's published transform, below every adjustment (ADR 0066). A video's header ends
-with one line saying how its recording is read: `Log` on the left, and on the right a pop-up
-button (DES-054: a mutually exclusive choice, with its introductory label; label left,
-control right, 7 pt apart, DES-017) titled with the encoding in use — `Sony S-Log3 /
-S-Gamut3.Cine`, `Apple Log`, or `None Detected` when the file records none and nothing is
-chosen. Its menu, in sections:
+Before anything renders a video, Otos decides what its recording is (the source stage, ADR
+0071): a camera's log encoding, which it converts to HDR by its maker's published transform
+(ADR 0066); a camera's neutral HLG, which a look will render; HDR its device already finished
+for display; or SDR. A video's header ends with one line naming that decision: `Source` on the
+left, and on the right a pop-up button (DES-054: a mutually exclusive choice, with its
+introductory label; label left, control right, 7 pt apart, DES-017) titled with the source in
+use — `Sony S-Log3 / S-Gamut3.Cine`, `Apple Log`, `Neutral HLG`, `Finished` or `SDR`. Its
+menu, in sections:
 
-- **Automatic**: one item naming what the file records (`None Detected` when nothing), the
-  default and the recipe's absence of a choice;
-- one section per maker — Sony, Canon, Panasonic, Fujifilm, Nikon, DJI, Apple — each encoding
-  named as its maker names it (`Canon Log 3 / Cinema Gamut`, `Apple Log 2`, `Fujifilm F-Log2 C`);
-- **None**: the recording as it is, for a clip whose metadata is wrong.
+- **Automatic**: one item naming what was detected (`Automatic` until the file is read), the
+  default and the recipe's absence of an override;
+- one section per maker — Sony, Canon, Panasonic, Fujifilm, Nikon, DJI, Apple — each log
+  encoding named as its maker names it (`Canon Log 3 / Cinema Gamut`, `Apple Log 2`,
+  `Fujifilm F-Log2 C`);
+- **Neutral HLG**: the recording as it is, a camera's HLG for the look to render;
+- **Finished**: HDR its device finished, which Auto leaves alone.
 
-It is for the clip whose camera records nothing (only Apple and Sony do) or records it wrong,
-as Final Cut Pro's Camera LUT and Premiere's Override Media Color Space are, outside the
-grading controls. A choice is saved as one step (`Undo Log`), is not an edit of the pixels
-(an export with no other edit is still the original), and is kept by Show Original, which
-shows the clip without its edit but still read as chosen. Revert to Original removes it with
-the rest of the edit. The line is a video's only, as Trim is; a still has no Log line. It is
-disabled with the other controls, with their tooltip, while there is nothing to edit.
+What is detected (APP-106): a log encoding the file records; otherwise SDR unless the clip is
+HLG or PQ; HDR carrying Dolby Vision, PQ, or HDR from a phone maker (Apple, Google, Samsung
+and the other makers of phones and no cameras) is Finished; any other HLG is Neutral HLG.
+There is no SDR override: SDR is what a clip is when it is none of the others.
+
+The menu is for the clip whose camera records nothing (only Apple and Sony record log) or
+records it wrong, and for HDR read the wrong way: a phone maker Otos does not know is read as
+Neutral HLG, a camera clip someone already graded can be marked Finished. Final Cut Pro's Camera
+LUT, Premiere's Override Media Color Space and Resolve's per-clip input colour space sit in
+the same place, outside the grading controls. An override is saved as one step (`Undo
+Source`), is not an edit of the pixels (an export with no other edit is still the original),
+and is kept by Show Original, which shows the clip without its edit but still read as
+chosen. Revert to Original removes it with the rest of the edit. The line is a video's only,
+as Trim is; a still has no Source line. It is disabled with the other controls, with their
+tooltip, while there is nothing to edit; at rest its tooltip is `What the recording is: log is
+converted to HDR, and Auto keeps a finished video's tones`.
 
 ## Auto
 
@@ -222,9 +234,10 @@ adjustment but straighten and crop from the picture, as one `Auto` step (ADR 006
 a RAW or a video alike: iPhone Photos' and Lightroom's Auto, in one place. It starts from the
 photo's turn, flip, straighten, crop and trim with no other adjustment, so pressing it twice
 gives the same picture, and Detail, Effects and Optics go back to their defaults. The sliders
-then show what Auto chose, and moving one starts from there. A video its camera already graded for
-HDR display — one carrying Dolby Vision, as every iPhone HDR clip does — keeps its look: Auto
-leaves its adjustments at none.
+then show what Auto chose, and moving one starts from there. A video whose source is Finished —
+HDR carrying Dolby Vision, as every iPhone HDR clip does, or marked Finished in the Source
+line — keeps its look: Auto leaves its adjustments at none. One marked Neutral HLG is fitted
+whatever it carries.
 
 It is read on the edit lane, after any edit still being saved: a second or so for a RAW or a
 video. While it reads, the button is disabled with the tooltip `Reading the picture for Auto`;

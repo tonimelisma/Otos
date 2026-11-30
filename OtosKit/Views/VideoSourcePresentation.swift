@@ -1,8 +1,9 @@
 import MediaMetadata
 
-/// The words and the menu of the Edit pane's Log line (`docs/design/edit-panel.md`, ADR 0066):
-/// each encoding Otos converts, named as its maker names it, by maker.
-nonisolated enum LogEncodingPresentation {
+/// The words and the menu of the Edit pane's Source line (`docs/design/edit-panel.md`, ADR 0071):
+/// each source by name, and each log encoding Otos converts named as its maker names it, by
+/// maker (ADR 0066).
+nonisolated enum VideoSourcePresentation {
     struct Maker: Identifiable, Equatable, Sendable {
         let name: String
         let encodings: [LogEncoding]
@@ -92,32 +93,46 @@ nonisolated enum LogEncodingPresentation {
         }
     }
 
-    /// What the Automatic item says: the encoding the file records, or that it records none.
-    static func automaticName(recorded: LogEncoding?) -> String {
-        recorded.map(name) ?? "None Detected"
-    }
-}
-
-/// The Log pop-up's selection: Automatic (the recipe's nil), None (as recorded), or an
-/// encoding.
-nonisolated enum LogEncodingMenuSelection: Hashable, Sendable {
-    case automatic
-    case asRecorded
-    case encoding(LogEncoding)
-
-    init(_ choice: LogEncodingChoice?) {
-        switch choice {
-        case nil: self = .automatic
-        case .asRecorded?: self = .asRecorded
-        case let .encoding(encoding)?: self = .encoding(encoding)
+    /// The source as the line names it: a log encoding by its maker's name, `Neutral HLG`,
+    /// `Finished` or `SDR`.
+    static func name(_ source: VideoSource) -> String {
+        switch source {
+        case let .log(encoding): name(encoding)
+        case .neutral: "Neutral HLG"
+        case .finished: "Finished"
+        case .sdr: "SDR"
         }
     }
 
-    var choice: LogEncodingChoice? {
+    /// What the Automatic item says: the detected source, or `Automatic` before the file is
+    /// read, which claims nothing.
+    static func automaticName(detected: VideoSource?) -> String {
+        detected.map(name) ?? "Automatic"
+    }
+}
+
+/// The Source pop-up's selection: Automatic (the recipe's nil) or an override.
+nonisolated enum VideoSourceMenuSelection: Hashable, Sendable {
+    case automatic
+    case log(LogEncoding)
+    case neutral
+    case finished
+
+    init(_ choice: VideoSourceChoice?) {
+        switch choice {
+        case nil: self = .automatic
+        case let .log(encoding)?: self = .log(encoding)
+        case .neutral?: self = .neutral
+        case .finished?: self = .finished
+        }
+    }
+
+    var choice: VideoSourceChoice? {
         switch self {
         case .automatic: nil
-        case .asRecorded: .asRecorded
-        case let .encoding(encoding): .encoding(encoding)
+        case let .log(encoding): .log(encoding)
+        case .neutral: .neutral
+        case .finished: .finished
         }
     }
 }

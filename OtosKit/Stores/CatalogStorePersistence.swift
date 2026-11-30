@@ -666,6 +666,9 @@ extension CatalogStore {
                 try db.execute(sql: statement)
             }
         }
+        register(CatalogSchema.videoSourceMigrationIdentifier) { db in
+            try CatalogSchema.migrateToVideoSourceChoices(db)
+        }
         return migrator
     }
 

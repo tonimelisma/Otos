@@ -85,10 +85,10 @@ nonisolated struct EditRecipe: Codable, Equatable, Hashable, Sendable {
     var trimStart: Double?
     /// Seconds from the start of a video where its trimmed range ends; nil is its end.
     var trimEnd: Double?
-    /// The log encoding the person chose for a video over the one its file records
-    /// (ADR 0066); nil is Automatic, what the file records. Not a pixel edit: it says how the
-    /// recording is read, so an export without other edits still copies the original.
-    var logEncoding: LogEncodingChoice?
+    /// What the person says a video's recording is, over what the source stage detected
+    /// (ADR 0071); nil is Automatic. Not a pixel edit: it says how the recording is read, so an
+    /// export without other edits still copies the original.
+    var source: VideoSourceChoice?
 
     static let neutral = EditRecipe()
 
@@ -123,7 +123,7 @@ nonisolated struct EditRecipe: Codable, Equatable, Hashable, Sendable {
         crop: EditCrop? = nil,
         trimStart: Double? = nil,
         trimEnd: Double? = nil,
-        logEncoding: LogEncodingChoice? = nil
+        source: VideoSourceChoice? = nil
     ) {
         self.exposure = exposure
         self.contrast = contrast
@@ -151,7 +151,7 @@ nonisolated struct EditRecipe: Codable, Equatable, Hashable, Sendable {
         self.crop = crop
         self.trimStart = trimStart
         self.trimEnd = trimEnd
-        self.logEncoding = logEncoding
+        self.source = source
     }
 
     init(from decoder: any Decoder) throws {
@@ -182,40 +182,7 @@ nonisolated struct EditRecipe: Codable, Equatable, Hashable, Sendable {
         crop = try container.decodeIfPresent(EditCrop.self, forKey: .crop)
         trimStart = try container.decodeIfPresent(Double.self, forKey: .trimStart)
         trimEnd = try container.decodeIfPresent(Double.self, forKey: .trimEnd)
-        logEncoding = try container.decodeIfPresent(LogEncodingChoice.self, forKey: .logEncoding)
-    }
-}
-
-/// How a video's recording is read, when the person chose it over what its file records
-/// (ADR 0066). Stored as one string: `none`, or the curve's and gamut's MediaMetadata
-/// identifiers joined by `/`.
-nonisolated enum LogEncodingChoice: Codable, Hashable, Sendable {
-    /// As recorded, even when the file names a log encoding: the menu's None.
-    case asRecorded
-    /// Converted as this encoding, whatever the file names.
-    case encoding(LogEncoding)
-
-    init(from decoder: any Decoder) throws {
-        let text = try decoder.singleValueContainer().decode(String.self)
-        if text == "none" {
-            self = .asRecorded
-            return
-        }
-        let parts = text.split(separator: "/", maxSplits: 1).map(String.init)
-        guard let curve = parts.first.flatMap(LogCurve.init(identifier:)) else {
-            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Unknown log curve in \(text)"))
-        }
-        self = .encoding(LogEncoding(curve: curve, gamut: parts.dropFirst().first.flatMap(LogGamut.init(identifier:))))
-    }
-
-    func encode(to encoder: any Encoder) throws {
-        var container = encoder.singleValueContainer()
-        switch self {
-        case .asRecorded:
-            try container.encode("none")
-        case let .encoding(encoding):
-            try container.encode([encoding.curve.identifier, encoding.gamut?.identifier].compactMap(\.self).joined(separator: "/"))
-        }
+        source = try container.decodeIfPresent(VideoSourceChoice.self, forKey: .source)
     }
 }
 
@@ -404,12 +371,12 @@ nonisolated extension EditRecipe {
         !pixelEdit.isNeutral
     }
 
-    /// The recipe without a video's trim and its log choice: the edit of its pixels.
+    /// The recipe without a video's trim and its source override: the edit of its pixels.
     var pixelEdit: EditRecipe {
         var pixels = self
         pixels.trimStart = nil
         pixels.trimEnd = nil
-        pixels.logEncoding = nil
+        pixels.source = nil
         return pixels
     }
 
@@ -558,17 +525,14 @@ nonisolated struct EditPhotoFacts: Equatable, Sendable {
     /// A video: edited through its frames, white balance relative like any still that is
     /// not a RAW; no straightening, level reading or suggested crop (issue #7).
     var isVideo = false
-    /// The log encoding a video's file records, as MediaMetadata reads it; what the Edit
-    /// pane's Log line shows for Automatic (ADR 0066). Nil for a still and for a video that
-    /// records none.
-    var recordedLogEncoding: LogEncoding?
+    /// What the source stage detected for a video's recording (ADR 0071): what the Edit
+    /// pane's Source line shows for Automatic. Nil for a still.
+    var videoSource: VideoSource?
 
     static let still = EditPhotoFacts(isRAW: false, asShotTemperature: nil, asShotTint: nil)
 
-    static func video(recordedLogEncoding: LogEncoding?) -> EditPhotoFacts {
-        EditPhotoFacts(
-            isRAW: false, asShotTemperature: nil, asShotTint: nil, isVideo: true, recordedLogEncoding: recordedLogEncoding
-        )
+    static func video(source: VideoSource) -> EditPhotoFacts {
+        EditPhotoFacts(isRAW: false, asShotTemperature: nil, asShotTint: nil, isVideo: true, videoSource: source)
     }
 }
 

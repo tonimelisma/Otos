@@ -17,12 +17,18 @@ import Testing
 @Suite(.testScope, .serialized)
 struct CatalogMigrationCostTests {
     /// The newest migration, and the statements that put a catalog it migrated back to the
-    /// schema before it: v83's copy triggers made again, which rekeys every pair by v83's rule,
-    /// and its record removed.
-    static let newest = CatalogSchema.mirrorPairOnePhotoMigrationIdentifier
+    /// schema before it: one video in ten holding an edit with a Log choice, as the Store wrote
+    /// it before v86, and its record removed.
+    static let newest = CatalogSchema.videoSourceMigrationIdentifier
 
     static func schemaBeforeNewest() throws -> [String] {
-        CatalogSchema.pairTimeWhileSizeUnknownStatements + [
+        [
+            """
+            UPDATE media_asset SET edit_recipe_json = '{"blackPoint":0,"brightness":0,"contrast":0,"exposure":1,\
+            "flipHorizontal":false,"flipVertical":false,"highlights":0,"logEncoding":"none","quarterTurns":0,\
+            "saturation":0,"shadows":0,"straighten":0,"vibrance":0,"vignette":0,"vignetteFeather":50,"vignetteMidpoint":50}'
+            WHERE kind = 'video' AND byte_size % 10 = 0
+            """,
             "DELETE FROM grdb_migrations WHERE identifier = '\(newest)'",
         ]
     }

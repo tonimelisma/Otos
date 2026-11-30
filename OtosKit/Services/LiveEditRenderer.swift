@@ -74,10 +74,10 @@ actor LiveEditRenderer {
         /// A decoded still and the long edge it was decoded at.
         case image(CIImage, decodedLongEdge: Int)
         /// A video's frame at `seconds`, upright and as recorded — a log clip's converted, as
-        /// the player draws it, by the log choice it was decoded with (ADR 0066) — decoded once
+        /// the player draws it, by the source override it was decoded with (ADR 0071) — decoded once
         /// at the preview's size: the histogram, the white balance picker and the crop tool
         /// read it as they read a still.
-        case frame(CIImage, seconds: Double, logChoice: LogEncodingChoice?)
+        case frame(CIImage, seconds: Double, sourceChoice: VideoSourceChoice?)
     }
 
     private struct OpenPhoto {
@@ -112,9 +112,9 @@ actor LiveEditRenderer {
     /// Opens the video at `url` at its frame `seconds` in, if that is not the frame open, and
     /// reports its facts and upright size. The frame is decoded at the preview's size, in
     /// SDR as Otos shows stills; the video itself plays through its composition.
-    func openVideoFrame(_ url: URL, at seconds: Double, logChoice: LogEncodingChoice? = nil) async throws -> OpenedEditPhoto {
+    func openVideoFrame(_ url: URL, at seconds: Double, sourceChoice: VideoSourceChoice? = nil) async throws -> OpenedEditPhoto {
         if let open, open.url == url, case let .frame(_, openSeconds, openChoice) = open.source,
-           openSeconds == seconds, openChoice == logChoice
+           openSeconds == seconds, openChoice == sourceChoice
         {
             return OpenedEditPhoto(facts: open.facts, pixelSize: open.nativeSize)
         }
@@ -125,7 +125,7 @@ actor LiveEditRenderer {
         generator.appliesPreferredTrackTransform = true
         // The edit acts on a log clip's converted picture: its neutral composition is the
         // conversion alone, and nil for any other clip.
-        generator.videoComposition = VideoEditComposition.make(for: track, recipe: EditRecipe(logEncoding: logChoice))
+        generator.videoComposition = VideoEditComposition.make(for: track, recipe: EditRecipe(source: sourceChoice))
         let longEdge = ThumbnailStore.previewMaxPixelSize
         generator.maximumSize = CGSize(width: longEdge, height: longEdge)
         generator.requestedTimeToleranceBefore = .zero
@@ -134,9 +134,9 @@ actor LiveEditRenderer {
         let photo = OpenPhoto(
             url: url,
             still: nil,
-            source: .frame(CIImage(cgImage: frame), seconds: seconds, logChoice: logChoice),
+            source: .frame(CIImage(cgImage: frame), seconds: seconds, sourceChoice: sourceChoice),
             nativeSize: track.uprightSize,
-            facts: .video(recordedLogEncoding: track.logEncoding)
+            facts: .video(source: track.detectedSource)
         )
         open = photo
         return OpenedEditPhoto(facts: photo.facts, pixelSize: photo.nativeSize)
