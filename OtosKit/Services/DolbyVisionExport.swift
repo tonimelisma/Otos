@@ -193,15 +193,14 @@ nonisolated enum DolbyVisionExport {
         guard let format = try await video.load(.formatDescriptions).first else {
             return .noVideoTrack
         }
-        let codec = CMFormatDescriptionGetMediaSubType(format)
-        guard codec == kCMVideoCodecType_HEVC || codec == fourCharCode("hev1") else {
-            return codec == kCMVideoCodecType_DolbyVisionHEVC || codec == fourCharCode("dvhe") ? .alreadyDolbyVision : .notHEVC
-        }
-        let extensions = CMFormatDescriptionGetExtensions(format) as? [String: Any] ?? [:]
-        let atoms = extensions[kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms as String] as? [String: Any] ?? [:]
-        if !configurationAtoms.isDisjoint(with: atoms.keys) {
+        if carriesDolbyVision(format) {
             return .alreadyDolbyVision
         }
+        let codec = CMFormatDescriptionGetMediaSubType(format)
+        guard codec == kCMVideoCodecType_HEVC || codec == fourCharCode("hev1") else {
+            return .notHEVC
+        }
+        let extensions = CMFormatDescriptionGetExtensions(format) as? [String: Any] ?? [:]
         let transfer = extensions[kCMFormatDescriptionExtension_TransferFunction as String] as? String
         let primaries = extensions[kCMFormatDescriptionExtension_ColorPrimaries as String] as? String
         guard transfer == kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG as String,
@@ -210,6 +209,19 @@ nonisolated enum DolbyVisionExport {
             return .notHLG
         }
         return nil
+    }
+
+    /// Whether a video stream already carries Dolby Vision: a Dolby Vision HEVC sample entry
+    /// (`dvh1`, `dvhe`), or one of Dolby's configuration boxes beside the HEVC one, as an
+    /// iPhone writes every HDR clip.
+    static func carriesDolbyVision(_ format: CMFormatDescription) -> Bool {
+        let codec = CMFormatDescriptionGetMediaSubType(format)
+        if codec == kCMVideoCodecType_DolbyVisionHEVC || codec == fourCharCode("dvhe") {
+            return true
+        }
+        let extensions = CMFormatDescriptionGetExtensions(format) as? [String: Any] ?? [:]
+        let atoms = extensions[kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms as String] as? [String: Any] ?? [:]
+        return !configurationAtoms.isDisjoint(with: atoms.keys)
     }
 
     private static func fourCharCode(_ name: StaticString) -> FourCharCode {
