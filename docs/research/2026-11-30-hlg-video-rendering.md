@@ -209,6 +209,8 @@ profile, which sits under the sliders.
    `SceneIlluminance` against rendered luminance percentiles, face luminance (Vision), and
    chroma by luminance. The result is the exposure target and a data-based starting point for
    the look.
+   Measured in `docs/research/2026-12-01-iphone-hdr-video-rendering.md`: the iPhone pins p99 at
+   about 680 cd/m² and, above about 100 lux, the median at about 115 and faces at about 95.
 2. **The default look by eye.** Implement the starting recipe outside Otos, render the reference
    set as before-and-after stills, and tune with the owner in rounds.
 3. **The exposure reader.** RDD 18 `rtmd` in MediaMetadata, then GPMF and the QuickTime keys.
