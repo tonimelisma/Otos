@@ -23,6 +23,12 @@ this note; **[owner]** a decision by the owner, 2026-11-30.
 - **[owner]** The rendering is a selectable look, so other looks can be added later.
 - **[owner]** ACES 2.0 is rejected (see below). Deliberate under-exposure is the shooter's
   choice, and manual lenses without recorded aperture are out of scope.
+- **[owner]** RAW photos, camera HLG and log footage show with a look by default: everywhere they
+  appear, the grid included, they look normal and processed before anyone presses Auto.
+  Open: which parts the default includes (the look alone, or also per-clip exposure and local
+  contrast); whether they are stored as slider values or computed as a default the sliders sit
+  on; RAW photos' default look; what an unedited export writes; and the thumbnail rebuild for
+  existing libraries.
 
 ## The pipeline
 
