@@ -42,6 +42,9 @@ nonisolated struct AssetMetadata: Codable, Equatable {
     /// The camera log encoding a video records, as the library reports it (MediaMetadata
     /// 0.9.10); nil for a video that records none and for every still.
     var logEncoding: LogEncodingRecord?
+    /// How a video was exposed, as its camera recorded it frame by frame (MediaMetadata
+    /// 0.9.12); nil for a video that records no exposure the library reads and for every still.
+    var videoExposure: VideoExposureRecord?
     /// `MediaMetadataReader.extractionRevision` of the reader that produced this record;
     /// nil for a record read before revisions were stored. A lower revision is a record
     /// the current reader may read differently (ADR 0039).
@@ -68,6 +71,7 @@ nonisolated struct AssetMetadata: Codable, Equatable {
         continuousShootingFrame: Int? = nil,
         exposure: ExposureRecord? = nil,
         logEncoding: LogEncodingRecord? = nil,
+        videoExposure: VideoExposureRecord? = nil,
         extractionRevision: Int? = nil
     ) {
         self.family = family
@@ -90,6 +94,7 @@ nonisolated struct AssetMetadata: Codable, Equatable {
         self.continuousShootingFrame = continuousShootingFrame
         self.exposure = exposure
         self.logEncoding = logEncoding
+        self.videoExposure = videoExposure
         self.extractionRevision = extractionRevision
     }
 }
@@ -180,6 +185,48 @@ nonisolated extension LogEncodingRecord {
     /// The library's value, or nil for a curve this build's library does not name.
     var logEncoding: LogEncoding? {
         LogCurve(identifier: curve).map { LogEncoding(curve: $0, gamut: gamut.flatMap(LogGamut.init(identifier:))) }
+    }
+}
+
+/// A video's exposure as MediaMetadata's `VideoExposure` reports it, field for field: medians
+/// over the frames its timed metadata records, and how many samples they came from (ADR 0039).
+nonisolated struct VideoExposureRecord: Codable, Equatable {
+    var samplesRead: Int
+    var fNumber: Double?
+    var shutterSeconds: Double?
+    var isoSensitivity: Double?
+    var masterGainDecibels: Double?
+    var neutralDensityFactor: Double?
+    var exposureValue100: Double?
+    var sceneIlluminanceLux: Double?
+}
+
+nonisolated extension VideoExposureRecord {
+    init(_ exposure: VideoExposure) {
+        self.init(
+            samplesRead: exposure.samplesRead,
+            fNumber: exposure.fNumber,
+            shutterSeconds: exposure.shutterSeconds,
+            isoSensitivity: exposure.isoSensitivity,
+            masterGainDecibels: exposure.masterGainDecibels,
+            neutralDensityFactor: exposure.neutralDensityFactor,
+            exposureValue100: exposure.exposureValue100,
+            sceneIlluminanceLux: exposure.sceneIlluminanceLux
+        )
+    }
+
+    /// The library's value, put back from the stored record.
+    var videoExposure: VideoExposure {
+        VideoExposure(
+            samplesRead: samplesRead,
+            fNumber: fNumber,
+            shutterSeconds: shutterSeconds,
+            isoSensitivity: isoSensitivity,
+            masterGainDecibels: masterGainDecibels,
+            neutralDensityFactor: neutralDensityFactor,
+            exposureValue100: exposureValue100,
+            sceneIlluminanceLux: sceneIlluminanceLux
+        )
     }
 }
 

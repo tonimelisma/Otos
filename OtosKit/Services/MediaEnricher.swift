@@ -203,6 +203,7 @@ nonisolated struct MediaEnricher {
                 "fileBytes": "\(reader.size)",
                 "elapsedMs": "\(DiagnosticsTiming.milliseconds(since: started))",
             ])
+            Self.logVideoExposure(result, id: id, path: .remote)
             metadata = EnrichedMetadata(
                 metadata: Self.map(result),
                 kind: Self.normalizedKind(result.format),
@@ -351,6 +352,7 @@ nonisolated struct MediaEnricher {
                 .map { "\($0.pixelWidth ?? -1)x\($0.pixelHeight ?? -1)@\($0.sourcePath)" }
                 .joined(separator: ","),
         ])
+        Self.logVideoExposure(result, id: id, path: .camera)
         // The container's own preview, when it declares one big enough to be an improvement.
         // This is the only chance to give this tile a real thumbnail: the row is about to be
         // stamped, and a stamped row is never re-claimed, so "generate it later" means never
@@ -456,6 +458,7 @@ nonisolated struct MediaEnricher {
             guard !parsed.outcome.shouldRetry else {
                 return .transient
             }
+            Self.logVideoExposure(parsed, id: id, path: .local)
             metadata = EnrichedMetadata(
                 metadata: Self.map(parsed),
                 kind: Self.normalizedKind(parsed.format),
@@ -835,6 +838,40 @@ nonisolated struct MediaEnricher {
         return MediaFileType(fileExtension: format.fileExtension).flatMap(kind)
     }
 
+    /// Where a metadata read came from, for `metadata.videoExposure`.
+    enum ReadPath: String {
+        case local, remote, camera, refresh
+    }
+
+    /// One line per video read: the exposure its camera recorded, which video Auto meters from
+    /// (issue #37), and the timed-metadata samples it cost; `phase=none` for a video that
+    /// records none the library reads, so a maker whose clips never report one is visible.
+    static func logVideoExposure(_ result: MediaMetadataResult, id: MediaAssetID, path: ReadPath) {
+        guard result.video != nil else { return }
+        var fields = [
+            "rootPath": id.libraryRootPath.rawValue,
+            "relativePath": id.relativePath.rawValue,
+            "path": path.rawValue,
+        ]
+        guard let exposure = result.video?.exposure else {
+            OtosLog.metadata.noticeOperation("metadata.videoExposure", phase: "none", fields: fields)
+            return
+        }
+        func value(_ number: Double?) -> String {
+            number.map { String(format: "%.4g", $0) } ?? "-"
+        }
+        fields["samples"] = "\(exposure.samplesRead)"
+        fields["fNumber"] = value(exposure.fNumber)
+        fields["shutterSeconds"] = value(exposure.shutterSeconds)
+        fields["iso"] = value(exposure.isoSensitivity)
+        fields["gainDb"] = value(exposure.masterGainDecibels)
+        fields["nd"] = value(exposure.neutralDensityFactor)
+        fields["ev100"] = value(exposure.exposureValue100)
+        fields["lux"] = value(exposure.sceneIlluminanceLux)
+        fields["transportReads"] = "\(result.readCost.transportReadCount)"
+        OtosLog.metadata.noticeOperation("metadata.videoExposure", phase: "read", fields: fields)
+    }
+
     /// Maps the full library result into Otos's owned metadata record — every field, as the
     /// library reports it (ADR 0039): Otos re-derives nothing the library already says.
     static func map(_ result: MediaMetadataResult) -> AssetMetadata {
@@ -868,6 +905,7 @@ nonisolated struct MediaEnricher {
             continuousShootingFrame: result.continuousShootingFrame,
             exposure: result.exposure.map(ExposureRecord.init),
             logEncoding: result.video?.logEncoding.map(LogEncodingRecord.init),
+            videoExposure: result.video?.exposure.map(VideoExposureRecord.init),
             extractionRevision: MediaMetadataReader.extractionRevision(for: result.format.family)
         )
     }
