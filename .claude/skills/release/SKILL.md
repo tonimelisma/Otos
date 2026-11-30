@@ -10,10 +10,14 @@ description: How a merge reaches the installed Otos (Sparkle releases from CI), 
 `Release` starts on every push to `main`, beside `CI` (ADR 0062). It builds, signs and
 launch-checks the app while CI runs, then waits for that commit's `CI gate`
 (`script/ci-gate.sh`) and publishes only once it passed; a failed gate publishes nothing.
+That gate is the push run's own: it skipped the shards only when the PR's CI passed this exact
+tree, and ran them when `main` had moved (ADR 0070), so what ships is always a tree a
+`CI gate` passed.
 It publishes only when something under `Otos/`, `OtosKit/`, `Otos.xcodeproj/` or `Config/`
 changed since the newest release; a merge of docs or scripts alone publishes nothing. Each
 stage prints `op=release.stage stage=<name> seconds=<since start>`; merge to release is
-about seven minutes when the PR was up to date.
+about seven minutes when the push skips the shards, and waits for the shards when `main`
+moved after the PR's last run.
 
 ## What it publishes
 

@@ -4,10 +4,8 @@
 #
 #   script/stage start            fetch; latest main runs (push, workflow_run, scheduled), open issues, and
 #                                 review comments nobody replied to on the last 5 merged PRs
-#   script/stage pre-merge <PR>   update the PR's branch when it is behind its base (the ruleset
-#                                 requires it up to date; PUT pulls/N/update-branch), wait until no
-#                                 run on the head is unfinished, then fail unless the newest
-#                                 `CI gate` check there is green
+#   script/stage pre-merge <PR>   wait until no run on the PR's head is unfinished, then fail unless
+#                                 the newest `CI gate` check there is green
 #   script/stage post-merge <PR>  squash-merge pinned to the head commit if not merged yet, wait
 #                                 for main's runs (CI, then the release it triggers), then list
 #                                 remote branches other than main and open PRs' heads
@@ -96,23 +94,9 @@ gate_conclusion() {
     --jq '.check_runs | max_by(.started_at) | "\(.conclusion) \(.html_url)"'
 }
 
-behind_state() { # <PR> <old head>: "done" once the PR's head moved past <old head>
-  now=$(api "repos/$repo/pulls/$1" --jq .head.sha)
-  if [ "$now" != "$2" ]; then echo done; else echo "head still $2"; fi
-}
-
 cmd_pre_merge() {
   pr=$1
   sha=$(api "repos/$repo/pulls/$pr" --jq .head.sha)
-  base=$(api "repos/$repo/pulls/$pr" --jq .base.ref)
-  behind=$(api "repos/$repo/compare/$base...$sha" --jq .behind_by)
-  if [ "$behind" != 0 ]; then
-    echo "#$pr is $behind commit(s) behind $base: updating its branch"
-    api -X PUT "repos/$repo/pulls/$pr/update-branch" -f expected_head_sha="$sha" --jq .message
-    wait_for "the update of #$pr" behind_state "$pr" "$sha"
-    sha=$(api "repos/$repo/pulls/$pr" --jq .head.sha)
-    echo "#$pr now ends at $sha (a merge of $base); pull it before committing again"
-  fi
   wait_for "CI gate on #$pr ($sha)" gate_state "$sha"
   result=$(gate_conclusion "$sha")
   echo "CI gate on #$pr: $result"

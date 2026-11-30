@@ -105,10 +105,10 @@ behavior, `docs/adr/` the decisions, and `docs/design/design-system.md` the desi
 - Engineering effort is free: diff size, file count and schema migrations are never reasons to
   choose a design, and there are no quick fixes or follow-ups deferred to save work. Free effort
   is not license to gold-plate: the answer is still the smallest correct design.
-- Time is not free: a commit's whole check, local and CI together, finishes within five minutes
-  of the commit being ready, six to nine when it changes Swift (ADR 0044 items 13–18). A change
-  that would break that budget is redesigned until it fits, or the final report says why, with
-  the measurements.
+- Time is not free: a commit's whole check, the touched tests locally and CI's run together,
+  finishes within five minutes of the commit being ready, six to nine when it changes Swift
+  (ADR 0044 items 13–18). A change that would break that budget is redesigned until it fits,
+  or the final report says why, with the measurements.
 - Performance comes after correctness, simplicity and clear ownership. No caches, pools,
   background pipelines, generalized abstractions, split schemas or scale machinery before a
   measurement or a verified requirement proves the simple path insufficient.
@@ -158,8 +158,8 @@ behavior, `docs/adr/` the decisions, and `docs/design/design-system.md` the desi
 ## Commands
 
 ```sh
-script/check.sh                          # everything CI checks, in one command (run before every push)
-script/check.sh --only <Suite>           # the same gates and build, only the named suites (iteration, never evidence)
+script/check.sh                          # everything CI checks, in one command (CI runs it; see Increment lifecycle)
+script/check.sh --only <Suite>           # the same gates and build, only the named suites (a Mac's local check, never evidence)
 "$(script/lint-tools.sh swiftformat)" .  # the formatter (pinned and checksummed by script/lint-tools.sh)
 script/lint.sh                           # SwiftFormat and SwiftLint
 script/process-check                     # requirements, Validates tags and doc links agree
@@ -171,9 +171,9 @@ script/stage start | pre-merge <PR> | post-merge <PR>
   whole log to `logs/check/`, names it on its first line (`op=check.log`), and prints each
   stage's duration. A diff confined to docs, Markdown, `.github/`, `.claude/`, lint config and
   scripts off the build path takes the **static** tier (every gate, no build or tests); anything
-  else takes the **full** tier (ADR 0044). Never run `verify.sh`, `test.sh` or `build.sh`
-  directly; where Xcode is installed, run `check.sh` in the background and watch it
-  (`long-checks` skill).
+  else takes the **full** tier (ADR 0044). The full tier runs in CI, not before a push. Never
+  run `verify.sh`, `test.sh` or `build.sh` directly; where Xcode is installed, run `check.sh`
+  in the background and watch it (`long-checks` skill).
 - Signing: the project reads `$(OTOS_DEVELOPMENT_TEAM)` from the environment or
   `~/.config/otos/development-team`; without it a build is signed to run locally. Never commit the
   team ID, personal media or private paths: the repository is public.
@@ -226,7 +226,12 @@ script/stage start | pre-merge <PR> | post-merge <PR>
 2. **Ready**: write the Definition of Ready in the PR body: the problem, requirement IDs or
    issue, acceptance criteria, what is out of scope.
 3. **Test first**, then implement with the instrumentation flywheel.
-4. **Verify** with the one verify command; it must be green before pushing.
+4. **Verify in CI, once.** Locally run only the tests you wrote or touched (red, then green) and
+   the seconds-long checks: on a Mac, `script/check.sh --only <Suite>` for each touched suite
+   (the fast gates, the build and those suites); in a cloud session, `script/check.sh`, which
+   runs the fast gates and ends `check: INCOMPLETE` for a full-tier tree. Never run the full
+   suite locally as a pre-push gate: push, open the PR and let CI run it; do the docs while it
+   runs. Reproduce a CI failure locally with only the failing test (`--only <Suite>`).
 5. **Docs** (requirements, architecture, ADRs, lessons, this file) in the same PR.
 6. **Land**: PR, wait for `CI gate`, squash-merge, which releases (see Git, CI and PRs).
 7. **Report**: after the merge, one PR comment with the Definition of Done checklist and the final
@@ -250,20 +255,24 @@ of merged PRs. That information belongs in the PR and its comments.
   never waive a failure, syntax error, missing tool or flake, and never skip, disable or
   quarantine a test to get green. A red `main` blocks merging anything that could change build or
   test results except its fix. A job GitHub could not run is not a failure (`ci` skill).
-- The ruleset requires a PR to be up to date with `main`. When `main` moved, update the branch
-  with `gh api -X PUT repos/tonimelisma/Otos/pulls/<N>/update-branch` and wait for the new head's
-  `CI gate`; `script/stage pre-merge` does both. A push to `main` is then the exact tree its PR
-  tested, so CI there skips the shards (ADR 0062).
-- Squash-merge as soon as `CI gate` is green, without asking: in a cloud session with
+- Squash-merge as soon as `CI gate` is green, without asking, in every session with
   `gh api -X PUT repos/tonimelisma/Otos/pulls/<N>/merge -f merge_method=squash -f sha=<head sha>`
-  (`script/stage post-merge <PR>` does this); locally with `gh pr merge --auto --squash`. Opening
-  a PR is not a stopping point: continue through merge, cleanup and the final report.
+  (`script/stage post-merge <PR>` does this). Never `gh pr merge`: it uses GraphQL, which cloud
+  sessions can't reach. A PR need not be up to date with main: the push to main tests the merged
+  tree again unless it is exactly the tree the PR tested (`script/ci-tested-tree`), and a
+  release ships only a main commit whose `CI gate` passed. A red main is fixed before new work.
+  Opening a PR is not a stopping point: continue through merge, cleanup and the final report.
+- CI never tests the same tree twice: the `Build And Test` shards skip when
+  `script/ci-tested-tree` finds the tree already passed `CI gate` (a description edit, a re-run,
+  a merge onto the main its PR was tested against); the weekly run always runs everything
+  (ADR 0070).
 - Merging to main releases; nobody tags or publishes by hand. `Release` starts on the push to
   `main`, builds, signs and launch-checks the app beside CI, and publishes `v<x.y.z>` (the next
   patch of `MARKETING_VERSION`'s series; a new series is one PR changing `MARKETING_VERSION`;
   `CFBundleVersion` is the commit count) once that commit's `CI gate` passed, and only when
-  `Otos/`, `OtosKit/`, `Otos.xcodeproj/` or `Config/` changed. The installed app installs it by
-  Sparkle within the hour (`release` skill, ADR 0059, ADR 0062).
+  `Otos/`, `OtosKit/`, `Otos.xcodeproj/` or `Config/` changed. That gate skipped the shards
+  only when the PR's CI passed this exact tree, and ran them otherwise. The installed app
+  installs it by Sparkle within the hour (`release` skill, ADR 0059, ADR 0062, ADR 0070).
 - The weekly runs: CI on `main` every Tuesday; Capture The App (every view on a generated
   library) and Repeat A Suite (the suites in `docs/lessons.md` that have flaked) every Wednesday.
   A red weekly run is fixed first.
@@ -297,7 +306,8 @@ An increment is done when every line holds; the final report marks each ✅ or �
 - [ ] Start stage clean: main CI, the last scheduled run and recent review comments were green or
       fixed first.
 - [ ] Tests first; the regression test's red output before the fix is quoted.
-- [ ] The verify command is green, and CI is green on the final commit.
+- [ ] The new and changed tests ran red, then green, locally; `CI gate` is green on the final
+      commit.
 - [ ] Traceability and doc checks (`script/process-check`, `script/pr-check`) are green.
 - [ ] Docs and CLAUDE.md are updated in the same PR.
 - [ ] Instrumentation reviewed on touched paths: what was added, what removed, or why it is

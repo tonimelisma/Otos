@@ -1,8 +1,9 @@
 # Publishes every main commit that changes the app as an update of the installed app (ADR 0059),
-# and only once that commit's `CI gate` has passed (ADR 0062). It starts on the push itself, beside
+# and only once that commit's `CI gate` has passed (ADR 0062, ADR 0070). It starts on the push itself, beside
 # CI: script/release.sh builds, signs and launch-checks the app on GitHub's xcode-27 runner while
 # CI runs, then waits for CI's `CI gate` on the same commit and publishes only if it succeeded.
-# A failed gate publishes nothing; a cancelled one (a newer push superseded it) is skipped.
+# A failed gate publishes nothing; a cancelled one is skipped. CI's runs on main are never
+# cancelled by a newer push, so every main commit gets a gate to wait for.
 #
 # Only a push to main reaches this workflow, and the `release` environment admits only main (its
 # deployment branch policy), so a pull request, whoever opened it, never reaches its secrets.

@@ -7,7 +7,9 @@ description: Supervise a full script/check.sh run on a Mac (or read CI's) — he
 
 Where Xcode is installed, run `script/check.sh` with `run_in_background: true`, and never
 `verify.sh`, `test.sh` or `build.sh` directly: `check.sh` orders the gates and supervises
-them. A hung process never completes and never reports, so a wait on completion alone is
+them. Before a push a session runs only the suites it touched (`script/check.sh --only
+<Suite>`); the full suite runs in CI (CLAUDE.md, "Increment lifecycle"), which this skill also
+reads. A hung process never completes and never reports, so a wait on completion alone is
 unbounded (one waited 9 h 40 m). A long check is watched, not awaited.
 
 - **Arm a `Monitor`** that emits the log's newest heartbeat every 60 seconds. Stop it in
