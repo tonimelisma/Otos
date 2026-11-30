@@ -96,14 +96,14 @@ struct LogFootageCompositionTests {
     }
 
     // Validates: APP-103
-    /// An unedited export copies the original: no re-encode, no conversion.
+    /// An unedited export copies the original: no re-encode, no conversion; the writer
+    /// writes nothing and says the original is the file.
     @Test func anUneditedLogClipExportsAsRecorded() async throws {
         let original = try await Self.sonyClip()
-        let bytes = try #require(try original.resourceValues(forKeys: [.fileSizeKey]).fileSize)
-        #expect(try await MediaFileWriter.estimatedVideoBytes(original, recipe: .neutral, originalBytes: Int64(bytes)) == Int64(bytes))
         let written = try makeTestDirectory().appending(path: "export.mov")
-        try await MediaFileWriter.writeVideo(original, recipe: .neutral, removingLocation: false, to: written)
-        #expect(try await Self.transferFunction(of: written) == Self.transferFunction(of: original))
+        let result = try await MediaFileWriter.writeVideo(original, recipe: .neutral, removingLocation: false, to: written)
+        #expect(result == .original)
+        #expect(!FileManager.default.fileExists(atPath: written.path(percentEncoded: false)))
     }
 
     // Validates: APP-103

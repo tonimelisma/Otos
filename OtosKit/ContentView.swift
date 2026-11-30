@@ -390,8 +390,10 @@ struct DetailColumn: View {
             if let handOff = viewModel.handOffProgress {
                 ProgressStatusBar(
                     title: handOff.title,
+                    detail: handOff.detail,
                     completed: handOff.completed,
                     total: handOff.total,
+                    value: handOff.value,
                     cancel: viewModel.cancelHandOff
                 )
             }

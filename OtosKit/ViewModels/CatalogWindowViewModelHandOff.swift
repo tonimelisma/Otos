@@ -13,7 +13,8 @@ import OSLog
 /// each request the consumer starts one task (`handOffWork`) that:
 /// 1. reads the targets' details;
 /// 2. prepares each photo whose file is not ready, publishing `handOffProgress` (the status
-///    bar's "Preparing 3 photos to copy", M of N, with Cancel);
+///    bar's "Preparing 3 photos to copy", M of N, with Cancel; while an edited video
+///    encodes, its seconds under the title through a newest-wins stream);
 /// 3. returns the files, or the first failure, or that it was cancelled;
 ///
 /// and the consumer then performs the action with the files: writes the pasteboard, shows
@@ -102,10 +103,22 @@ nonisolated struct HandOffProgress: Equatable, Sendable {
     let completed: Int
     let total: Int
     let generation: UInt64
+    /// The photo being prepared, while it takes long work (an edited video's encode).
+    var item: ExportItemProgress?
 
     /// The status bar's line: "Preparing 3 photos to copy".
     var title: String {
         "Preparing \(total == 1 ? "1 photo" : "\(total) photos") to \(verb)"
+    }
+
+    /// L3 while a video is encoded: `Encoding video: 0:12 of 0:45`.
+    var detail: String? {
+        item?.detail
+    }
+
+    /// The bar's fill, in photos: those prepared plus the share of the current one done.
+    var value: Double {
+        Double(completed) + (item?.fraction ?? 0)
     }
 }
 
@@ -217,8 +230,13 @@ extension CatalogWindowViewModel {
             self?.beginHandOffProgress(request, total: total)
             var urls: [URL] = []
             for (item, itemNeeded) in zip(items, needed) {
+                let (updates, continuation) = AsyncStream<ExportItemProgress>.makeStream(bufferingPolicy: .bufferingNewest(1))
+                async let prepared = Self.prepareItem(item, as: wanted, preparer: preparer, updates: continuation)
+                for await update in updates {
+                    self?.showHandOffItemProgress(request, update)
+                }
                 do {
-                    try await urls.append(preparer.prepare(item, as: wanted))
+                    try await urls.append(prepared.get())
                 } catch {
                     // A cancellation is no failure; every other error has its cause.
                     guard !Task.isCancelled, let failure = HandOffPreparer.failure(for: error) else {
@@ -267,6 +285,31 @@ extension CatalogWindowViewModel {
         case let .ready(urls, prepared):
             completeHandOff(request, urls: urls, prepared: prepared)
         }
+    }
+
+    /// One photo's file, off the main actor; a long preparation's progress goes into
+    /// `updates`, which ends when the preparation does.
+    @concurrent
+    private nonisolated static func prepareItem(
+        _ item: EditedMediaItem,
+        as wanted: HandOffPreparer.Wanted,
+        preparer: HandOffPreparer,
+        updates: AsyncStream<ExportItemProgress>.Continuation
+    ) async -> Result<URL, any Error> {
+        defer { updates.finish() }
+        do {
+            return try await .success(preparer.prepare(item, as: wanted, progress: { updates.yield($0) }))
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    private func showHandOffItemProgress(_ request: HandOffRequest, _ item: ExportItemProgress) {
+        guard let progress = handOffProgress, progress.generation == request.generation else { return }
+        handOffProgress = HandOffProgress(
+            verb: progress.verb, completed: progress.completed, total: progress.total, generation: progress.generation,
+            item: item
+        )
     }
 
     private func beginHandOffProgress(_ request: HandOffRequest, total: Int) {

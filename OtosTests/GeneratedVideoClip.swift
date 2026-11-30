@@ -1,16 +1,19 @@
 import AVFoundation
 import CoreMedia
 import Foundation
+@testable import OtosKit
 import Synchronization
 import Testing
 import UniformTypeIdentifiers
 import VideoToolbox
 
 /// Small videos written in the test with `AVAssetWriter`: HEVC in HLG (with or without the
-/// Dolby Vision metadata Apple's encoder adds by default) or SDR, in MP4 or QuickTime,
-/// optionally with an AAC sound track, a title in the container's metadata, a second video
-/// track, the movie box first, or as a fragmented MP4 (Apple's HLS fMP4 profile: the
-/// initialization segment, then `moof`/`mdat` segments, in one file).
+/// Dolby Vision metadata Apple's encoder adds by default, 4:2:0 or 4:2:2 as a camera records
+/// it) or SDR, in MP4 or QuickTime, optionally with an AAC sound track, a timed-metadata track
+/// describing the video (one sample per frame, as a camera's `rtmd` track), a title in the
+/// container's metadata, a second video track, the movie box first, or as a fragmented MP4
+/// (Apple's HLS fMP4 profile: the initialization segment, then `moof`/`mdat` segments, in one
+/// file). `CameraBoxes` appends the top-level boxes a camera writes.
 nonisolated struct GeneratedVideoClip {
     enum Picture {
         /// HEVC Main 10, BT.2020 HLG, as a camera records it.
@@ -28,6 +31,9 @@ nonisolated struct GeneratedVideoClip {
     var frames = 30
     var framesPerSecond: Int32 = 30
     var withSound = true
+    /// HEVC Main 4:2:2 10, as a Sony camera records HLG.
+    var chroma422 = false
+    var withTimedMetadata = false
     var videoTracks = 1
     var movieBoxFirst = false
     var fragmented = false
@@ -53,23 +59,36 @@ nonisolated struct GeneratedVideoClip {
         }
 
         let inputs = (0 ..< videoTracks).map { _ in AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings) }
+        let pixelFormat = chroma422 ? kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
         let adaptors = inputs.map {
             AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: $0, sourcePixelBufferAttributes: [
-                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+                kCVPixelBufferPixelFormatTypeKey as String: pixelFormat,
                 kCVPixelBufferWidthKey as String: width, kCVPixelBufferHeightKey as String: height,
             ])
         }
-        inputs.forEach(writer.add)
+        for input in inputs {
+            input.expectsMediaDataInRealTime = true
+            writer.add(input)
+        }
         let sound = withSound ? AVAssetWriterInput(mediaType: .audio, outputSettings: [
             AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 44100, AVNumberOfChannelsKey: 1,
         ]) : nil
         if let sound {
+            sound.expectsMediaDataInRealTime = true
             writer.add(sound)
+        }
+        let metadata = try withTimedMetadata ? Self.timedMetadataInput(describing: inputs[0]) : nil
+        if let metadata {
+            metadata.assetWriterInput.expectsMediaDataInRealTime = true
+            writer.add(metadata.assetWriterInput)
         }
         writer.startWriting()
         writer.startSession(atSourceTime: .zero)
-        // The writer interleaves its inputs and stops taking one that runs ahead of the
-        // others, so sound is appended alongside each frame, up to that frame's end.
+        // Fed by hand, one input after another, so every input is real-time: otherwise the
+        // writer holds the video for the sound once the encoder keeps frames back to reorder
+        // them, and with a moving picture and sound its video input never became ready again
+        // after 40 to 75 frames (measured, at any lead of the sound up to three seconds).
+        // Sound is appended alongside each frame, up to that frame's end.
         var soundWritten = 0
         for frame in 0 ..< frames {
             for (input, adaptor) in zip(inputs, adaptors) {
@@ -77,6 +96,20 @@ nonisolated struct GeneratedVideoClip {
                 try adaptor.append(pixelBuffer(adaptor, frame: frame), withPresentationTime: CMTime(
                     value: CMTimeValue(frame), timescale: framesPerSecond
                 ))
+            }
+            if let metadata {
+                try await waitForReady(metadata.assetWriterInput, of: writer)
+                let item = AVMutableMetadataItem()
+                item.identifier = Self.frameMetadataIdentifier
+                item.dataType = kCMMetadataBaseDataType_UTF8 as String
+                item.value = "frame \(frame)" as NSString
+                let group = AVTimedMetadataGroup(items: [item], timeRange: CMTimeRange(
+                    start: CMTime(value: CMTimeValue(frame), timescale: framesPerSecond),
+                    duration: CMTime(value: 1, timescale: framesPerSecond)
+                ))
+                guard metadata.append(group) else {
+                    throw writer.error ?? CocoaError(.fileWriteUnknown)
+                }
             }
             if let sound {
                 let through = (frame + 1) * 44100 / Int(framesPerSecond)
@@ -90,6 +123,7 @@ nonisolated struct GeneratedVideoClip {
         }
         inputs.forEach { $0.markAsFinished() }
         sound?.markAsFinished()
+        metadata?.assetWriterInput.markAsFinished()
         await writer.finishWriting()
         if let error = writer.error {
             throw error
@@ -109,7 +143,7 @@ nonisolated struct GeneratedVideoClip {
                 AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_2100_HLG,
                 AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_2020,
             ]
-            compression[AVVideoProfileLevelKey] = kVTProfileLevel_HEVC_Main10_AutoLevel
+            compression[AVVideoProfileLevelKey] = chroma422 ? kVTProfileLevel_HEVC_Main42210_AutoLevel : kVTProfileLevel_HEVC_Main10_AutoLevel
             if picture == .hlg {
                 compression[kVTCompressionPropertyKey_HDRMetadataInsertionMode as String] = kVTHDRMetadataInsertionMode_None
             }
@@ -122,6 +156,25 @@ nonisolated struct GeneratedVideoClip {
         }
         settings[AVVideoCompressionPropertiesKey] = compression
         return settings
+    }
+
+    static let frameMetadataIdentifier = AVMetadataIdentifier("mdta/net.melisma.OtosTests.frame")
+
+    /// A boxed timed-metadata input whose track describes `video` (`cdsc`), as a camera ties
+    /// its per-frame metadata to the picture.
+    private static func timedMetadataInput(describing video: AVAssetWriterInput) throws -> AVAssetWriterInputMetadataAdaptor {
+        let specification: [String: Any] = [
+            kCMMetadataFormatDescriptionMetadataSpecificationKey_Identifier as String: frameMetadataIdentifier.rawValue,
+            kCMMetadataFormatDescriptionMetadataSpecificationKey_DataType as String: kCMMetadataBaseDataType_UTF8 as String,
+        ]
+        var description: CMFormatDescription?
+        CMMetadataFormatDescriptionCreateWithMetadataSpecifications(
+            allocator: nil, metadataType: kCMMetadataFormatType_Boxed, metadataSpecifications: [specification] as CFArray,
+            formatDescriptionOut: &description
+        )
+        let input = try AVAssetWriterInput(mediaType: .metadata, outputSettings: nil, sourceFormatHint: #require(description))
+        input.addTrackAssociation(withTrackOf: video, type: AVAssetTrack.AssociationType.metadataReferent.rawValue)
+        return AVAssetWriterInputMetadataAdaptor(assetWriterInput: input)
     }
 
     /// Waits for `input` to take more data; a writer that failed never will, so its error
@@ -186,6 +239,52 @@ nonisolated struct GeneratedVideoClip {
             sampleBufferOut: &buffer
         )
         return try #require(buffer)
+    }
+}
+
+/// The top-level boxes a camera writes after the movie, appended to a generated clip: an ISO
+/// `meta` shaped like Sony's (`hdlr` `nrtm`, `iinf` with one item, an `iloc` version 1 locating
+/// it by `constructionMethod`, its `idat`, and an `xml ` box), and a `uuid` box.
+nonisolated enum CameraBoxes {
+    static let uuidPayload = Data("PROF".utf8) + Data((0 ..< 28).map { UInt8($0) })
+
+    static func appendMeta(to url: URL, constructionMethod: UInt16) throws {
+        let itemData = Data("lens profile".utf8)
+        var handler = Data(count: 8)
+        handler.append(Data("nrtm".utf8))
+        handler.append(Data(count: 12))
+        handler.append(Data("Non-Real Time Metadata\0".utf8))
+        var entry = Data([0, 0, 0, 0, 0, 1, 0, 0])
+        entry.append(Data("prof\0".utf8))
+        var info = Data([0, 0, 0, 0, 0, 1])
+        info.append(box("infe", Data([2, 0, 0, 0]) + entry))
+        // Version 1; offsets and lengths 4 bytes, no base offset or index; one item, one
+        // extent at offset 0 of the item's data.
+        var locations = Data([1, 0, 0, 0, 0x44, 0x00, 0, 1, 0, 1])
+        locations.appendBigEndian(constructionMethod)
+        locations.append(contentsOf: [0, 0, 0, 1, 0, 0, 0, 0])
+        locations.appendBigEndian(UInt32(itemData.count))
+        let xml = Data("<?xml version=\"1.0\"?><NonRealTimeMeta/>".utf8)
+        try append(box("meta", Data(count: 4) + box("hdlr", handler) + box("iinf", info)
+                + box("iloc", locations) + box("idat", itemData) + box("xml ", Data(count: 4) + xml)), to: url)
+    }
+
+    static func appendUUID(to url: URL) throws {
+        try append(box("uuid", uuidPayload), to: url)
+    }
+
+    private static func box(_ type: String, _ payload: Data) -> Data {
+        var data = Data()
+        data.appendBigEndian(UInt32(8 + payload.count))
+        data.append(Data(type.utf8))
+        return data + payload
+    }
+
+    private static func append(_ data: Data, to url: URL) throws {
+        let handle = try FileHandle(forWritingTo: url)
+        defer { try? handle.close() }
+        try handle.seekToEnd()
+        try handle.write(contentsOf: data)
     }
 }
 

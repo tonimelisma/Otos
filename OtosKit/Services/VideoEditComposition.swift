@@ -8,7 +8,7 @@ import OSLog
 ///
 /// A video's edit (ADR 0036) is applied to its frames by one `AVVideoComposition`, made
 /// here and handed to whatever draws or writes the video: the loupe's player item, an
-/// `AVAssetImageGenerator` for a poster frame, an `AVAssetExportSession` for an export or
+/// `AVAssetImageGenerator` for a poster frame, `VideoEncoder`'s reader for an export or
 /// hand-off. Every frame goes through the chain a still goes through
 /// (`ImageRenderer.applyingRecipe`), so a video and a photo with the same recipe change in
 /// the same way.

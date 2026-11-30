@@ -50,7 +50,7 @@ struct DolbyVisionExportTests {
         let directory = try makeTestDirectory()
         let original = directory.appending(path: "camera.mp4")
         try await GeneratedVideoClip().write(to: original)
-        try appendCameraMeta(to: original, constructionMethod: 1)
+        try CameraBoxes.appendMeta(to: original, constructionMethod: 1)
         let (_, exported) = try await export(at: original, in: directory)
         #expect(try MovieContainer(contentsOf: exported).topLevel.last?.type == .meta)
         try await expectOriginalPlusDolbyVision(original: original, exported: exported, level: 1)
@@ -63,7 +63,7 @@ struct DolbyVisionExportTests {
         let directory = try makeTestDirectory()
         let original = directory.appending(path: "located.mp4")
         try await GeneratedVideoClip().write(to: original)
-        try appendCameraMeta(to: original, constructionMethod: 0)
+        try CameraBoxes.appendMeta(to: original, constructionMethod: 0)
         #expect(throws: MovieContainerRefusal.unrewrittenOffsets("iloc")) { try MovieContainer(contentsOf: original) }
         let (_, exported) = try await export(at: original, in: directory)
         #expect(try Data(contentsOf: exported) == Data(contentsOf: original))
@@ -222,19 +222,19 @@ struct DolbyVisionExportTests {
             DolbyVisionExport.Frame(time: Double(track.presentationTimes[index]) / scale + 7, rpu: Data([UInt8(rank)]))
         }
         #expect(order != Array(order.indices), "The encoder reorders frames, so the match is tested")
-        let rpus = try DolbyVisionExport.assign(frames.shuffled(), toSamplesOf: track)
+        let rpus = try DolbyVisionExport.assign(frames.shuffled(), toSamples: 0 ..< track.sampleCount, of: track)
         for (rank, index) in order.enumerated() {
             #expect(rpus[index] == Data([UInt8(rank)]))
         }
 
         let extra = frames + [DolbyVisionExport.Frame(time: 99, rpu: Data())]
         #expect(throws: DolbyVisionExport.Refusal.frameCountMismatch(samples: frames.count, frames: extra.count)) {
-            try DolbyVisionExport.assign(extra, toSamplesOf: track)
+            try DolbyVisionExport.assign(extra, toSamples: 0 ..< track.sampleCount, of: track)
         }
         var late = frames
         late[3] = DolbyVisionExport.Frame(time: late[3].time + 0.5 / 30 + 0.001, rpu: late[3].rpu)
         #expect(throws: DolbyVisionExport.Refusal.frameTimingMismatch) {
-            try DolbyVisionExport.assign(late, toSamplesOf: track)
+            try DolbyVisionExport.assign(late, toSamples: 0 ..< track.sampleCount, of: track)
         }
     }
 
@@ -275,40 +275,6 @@ struct DolbyVisionExportTests {
             throw CancellationError()
         }
         return (original, url)
-    }
-
-    /// Appends a top-level ISO `meta` shaped like a camera's: `hdlr` (`nrtm`), `iinf` with
-    /// one item, an `iloc` version 1 locating it by `constructionMethod`, its `idat`, and an
-    /// `xml ` box.
-    private func appendCameraMeta(to url: URL, constructionMethod: UInt16) throws {
-        func box(_ type: String, _ payload: Data) -> Data {
-            var data = Data()
-            data.appendBigEndian(UInt32(8 + payload.count))
-            data.append(Data(type.utf8))
-            return data + payload
-        }
-        let itemData = Data("lens profile".utf8)
-        var handler = Data(count: 8)
-        handler.append(Data("nrtm".utf8))
-        handler.append(Data(count: 12))
-        handler.append(Data("Non-Real Time Metadata\0".utf8))
-        var entry = Data([0, 0, 0, 0, 0, 1, 0, 0])
-        entry.append(Data("prof\0".utf8))
-        var info = Data([0, 0, 0, 0, 0, 1])
-        info.append(box("infe", Data([2, 0, 0, 0]) + entry))
-        // Version 1; offsets and lengths 4 bytes, no base offset or index; one item, one
-        // extent at offset 0 of the item's data.
-        var locations = Data([1, 0, 0, 0, 0x44, 0x00, 0, 1, 0, 1])
-        locations.appendBigEndian(constructionMethod)
-        locations.append(contentsOf: [0, 0, 0, 1, 0, 0, 0, 0])
-        locations.appendBigEndian(UInt32(itemData.count))
-        let xml = Data("<?xml version=\"1.0\"?><NonRealTimeMeta/>".utf8)
-        let meta = box("meta", Data(count: 4) + box("hdlr", handler) + box("iinf", info)
-            + box("iloc", locations) + box("idat", itemData) + box("xml ", Data(count: 4) + xml))
-        let handle = try FileHandle(forWritingTo: url)
-        defer { try? handle.close() }
-        try handle.seekToEnd()
-        try handle.write(contentsOf: meta)
     }
 
     private func item(at url: URL, in directory: URL) throws -> EditedMediaItem {
