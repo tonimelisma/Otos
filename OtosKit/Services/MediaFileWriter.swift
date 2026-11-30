@@ -274,9 +274,8 @@ nonisolated enum MediaFileWriter {
         // The composition draws a frame at the range's start even between two of the source's
         // frames, which would give the encoder a frame a tick long: the range runs from the
         // first frame that starts inside it to the start of the first after it.
-        let range = framed(
-            job.keptRange, frameStarts: container.flatMap(frameStarts), frameDuration: facts.frameDuration, duration: job.duration
-        )
+        let frameStarts = container.flatMap(frameStarts)
+        let range = framed(job.keptRange, frameStarts: frameStarts, frameDuration: facts.frameDuration, duration: job.duration)
         let job = job.keeping(range)
         let seconds = range.duration.seconds
         let videoBytes = format.estimatedBytes(seconds: seconds)
@@ -287,8 +286,9 @@ nonisolated enum MediaFileWriter {
             .appending(path: ".encoded-\(UUID().uuidString).\(format.fileType == .mp4 ? "mp4" : "mov")")
         defer { removeScratch(encodedURL) }
         let encoded = try await VideoEncoder.encode(
-            job.original, composition: composition, timeRange: job.keptRange, format: format, to: encodedURL,
-            progress: job.progress
+            job.original, composition: composition, timeRange: job.keptRange, format: format,
+            expectedFrames: frameStarts.map { starts in starts.count { job.keptRange.containsTime($0) } },
+            to: encodedURL, progress: job.progress
         )
         do {
             guard let original = container else {
@@ -540,7 +540,8 @@ nonisolated enum MediaFileWriter {
         }
     }
 
-    private static func removeScratch(_ url: URL) {
+    /// Removes a scratch file a write made, logging one that could not be.
+    static func removeScratch(_ url: URL) {
         guard FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) else { return }
         do {
             try FileManager.default.removeItem(at: url)

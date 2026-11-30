@@ -69,6 +69,7 @@ struct EditedVideoExportTests {
     @Test func anEdited422HLGVideoStays422WithDolbyVision() async throws {
         var clip = GeneratedVideoClip()
         clip.chroma422 = true
+        let started = Date()
         let (original, exported) = try await export(clip, recipe: brighter)
         let format = try await VideoFormatFacts.read(exported)
         #expect(format.chroma == 2)
@@ -76,9 +77,13 @@ struct EditedVideoExportTests {
         #expect(format.dolbyVision != nil)
         let decoded = try await DecodedDolbyVision.read(exported)
         // Each stage's count, so a frame lost on the way says where: the generated source, the
-        // export, or the decode that reads the RPUs back.
+        // encoder's reader and writer (its log line), the export, or the decode that reads the
+        // RPUs back.
+        let encodeLines = try LoggedLines.read(
+            .mediaIO, since: started, prefix: "op=video.encode", naming: original.path(percentEncoded: false)
+        )
         let counts = try "source \(videoSampleCount(original)) samples, export \(videoSampleCount(exported)) samples, "
-            + "decoded \(decoded.frames) frames, \(decoded.rpus.count) RPUs"
+            + "decoded \(decoded.frames) frames, \(decoded.rpus.count) RPUs; encode: \(encodeLines)"
         #expect(decoded.frames == clip.frames, "\(counts)")
         #expect(decoded.rpus.count == clip.frames, "\(counts)")
     }
@@ -289,6 +294,43 @@ struct EditedVideoExportTests {
         #expect(seen.firstIndex { $0.progress.work == .addingDolbyVision } ?? 0 > seen.lastIndex { $0.progress.work == .encoding } ?? 0)
         #expect(abs((encoding.last?.progress.durationSeconds ?? 0) - 2) < 0.05)
         #expect(encoding.last?.progress.processedSeconds == encoding.last?.progress.durationSeconds)
+    }
+
+    // Validates: MED-006
+    /// An encode that comes out with fewer frames than the source's range holds is refused,
+    /// never written short. A composition drawing 5 frames a second over a 30-frame clip
+    /// stands in for a pipeline that loses frames.
+    @Test func anEncodeShortOfTheSourcesFramesIsRefused() async throws {
+        let directory = try makeTestDirectory()
+        let original = directory.appending(path: "clip.mov")
+        var clip = GeneratedVideoClip()
+        clip.picture = .sdr
+        clip.fileType = .mov
+        clip.withSound = false
+        try await clip.write(to: original)
+        let asset = AVURLAsset(url: original)
+        let facts = try await VideoTrackFacts.read(asset)
+        var configuration = AVVideoComposition.Configuration()
+        configuration.customVideoCompositorClass = VideoEditCompositor.self
+        configuration.frameDuration = CMTime(value: 1, timescale: 5)
+        configuration.renderSize = facts.uprightSize
+        configuration.instructions = [VideoEditInstruction(
+            timeRange: CMTimeRange(start: .zero, duration: facts.duration), trackID: facts.trackID,
+            preferredTransform: facts.preferredTransform, colorSpace: facts.colorSpace, recipe: brighter
+        )]
+        let composition = AVVideoComposition(configuration: configuration)
+        let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
+        let format = try await VideoEncodingFormat.matching(
+            VideoEncodingFormat.Source.read(track, facts: facts), composition: composition, fileType: .mov
+        )
+        let encoded = directory.appending(path: "encoded.mov")
+        await #expect(throws: VideoEncoder.EncodeError.framesMissing(expected: clip.frames, written: 5)) {
+            try await VideoEncoder.encode(
+                original, composition: composition, timeRange: CMTimeRange(start: .zero, duration: facts.duration),
+                format: format, expectedFrames: clip.frames, to: encoded, progress: { _ in }
+            )
+        }
+        #expect(!FileManager.default.fileExists(atPath: encoded.path(percentEncoded: false)))
     }
 
     // Validates: MED-006
