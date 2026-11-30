@@ -2,7 +2,10 @@
 # Builds, signs and publishes the checked-out main commit as an update of the installed app
 # (ADR 0059): `.github/workflows/release.yml` runs it on GitHub's xcode-27 runner for each push
 # to main, beside that commit's CI. It builds, signs and launch-checks while CI runs, then waits
-# for the commit's `CI gate` (script/ci-gate.sh) and publishes only once it passed (ADR 0062).
+# for the commit's `CI gate` (script/ci-gate.sh) and publishes only once it passed (ADR 0062,
+# ADR 0070). That gate is the push run's own: it skipped the shards only when its pull request's
+# CI passed this exact tree, and ran them when main had moved, so what ships is always a tree a
+# `CI gate` passed.
 # It publishes to GitHub, so it is never run on a Mac of its own.
 #
 # A release is made only when the app changed since the newest release: something under Otos/,
@@ -156,8 +159,7 @@ url="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/Otos-$VERSION.
 # The archive as it ships, unpacked and launched on a library of generated media: a build
 # that cannot reach its first grid and draw its window is not published (ADR 0061).
 # The captures stay in build/release-captures, which the Release workflow keeps. The
-# library's grid only: CI's run on this commit already walked every view of the same tree's
-# dev build.
+# library's grid only: CI's run of this tree already walked every view of its dev build.
 mkdir "$out/launch"
 ditto -x -k "$archive" "$out/launch"
 if ! "$ROOT_DIR/script/app-capture.sh" "$out/launch/Otos.app" "$ROOT_DIR/build/release-captures" 60 library; then

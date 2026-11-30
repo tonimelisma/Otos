@@ -1,6 +1,8 @@
 # 0062. The release overlaps CI, and main skips a tree its pull request tested
 
-- Status: accepted
+- Status: accepted; decisions 1 and 2 (the strict up-to-date policy, and the push-only skip of
+  a tree its pull request tested) superseded by
+  [ADR 0070](0070-ci-tests-each-tree-once-and-prs-need-not-be-up-to-date.md)
 - Date: 2026-11-28
 
 ## Context and problem
@@ -48,9 +50,10 @@ published release without publishing anything CI has not passed (ADR 0059).
    (`strict_required_status_checks_policy`). A session updates a stale branch with
    `PUT repos/<owner>/<repo>/pulls/<N>/update-branch` and waits for the new head's `CI gate`
    (`script/stage pre-merge` does both). The squash merge's tree is then the head's tree.
-2. On a push to `main`, CI's `Already Tested` job (`script/ci-tested-tree.sh`) reads the
-   commit's merged pull request, compares the two trees by hash, and reads the newest
-   `CI gate` of GitHub Actions on the head. Only when the trees are equal and that gate
+2. On a push to `main`, CI's `Already Tested` job (then a script named ci-tested-tree.sh,
+   replaced by `script/ci-tested-tree` in ADR 0070) reads the commit's merged pull request,
+   compares the two trees by hash, and reads the newest `CI gate` of GitHub Actions on the
+   head. Only when the trees are equal and that gate
    succeeded are the `Build And Test` shards skipped. A pull request, the weekly run and a
    dispatch always run them.
 3. `Release` starts on the push to `main`. `script/release.sh` builds, signs, packages and
@@ -86,7 +89,7 @@ signature) took 42 s against about 60 s.
 
 ## Confirmation
 
-- `script/ci-tested-tree.sh self-test` (a fast gate and CI's repo-shape job) holds the skip
+- ci-tested-tree.sh's self-test (until ADR 0070; a fast gate and CI's repo-shape job) holds the skip
   decision: only a push to main whose tree equals a head with a green gate skips.
 - The ruleset's required check `CI gate` with the strict policy; `script/stage pre-merge`.
 - Each release logs `op=release.stage` seconds and `op=ci.gate outcome=success` before

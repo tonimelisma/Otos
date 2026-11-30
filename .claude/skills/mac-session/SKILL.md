@@ -16,8 +16,10 @@ PR's `CI gate`.
   `script/smoke-run.sh`, `script/scorecard.sh --dev --seed <photos>`).
 - It never installs: Sparkle is the only installer (ADR 0059), so the installed app is always
   a build CI published.
-- `script/check.sh` builds and tests locally; run it in the background and watch it
-  (`long-checks` skill). It is for iterating; CI on the final commit is the evidence.
+- `script/check.sh --only <Suite>` builds and runs the suites the change touched, after the
+  fast gates; run it in the background and watch it (`long-checks` skill). It is for
+  iterating, and is the whole local check before a push: the full suite runs in CI, and CI on
+  the final commit is the evidence. A CI failure is reproduced with only the failing suite.
 
 ## The user's data
 

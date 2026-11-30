@@ -22,7 +22,8 @@ the PR link.
 - verification:
   - the Xcode version;
   - the CI run on the final commit;
-  - the cloud or Mac `script/check.sh` result;
+  - the local check: `script/check.sh --only <Suite>` for the touched suites on a Mac, or
+    `script/check.sh`'s gates in a cloud session;
   - the measured durations against the budget (five minutes; six to nine for a Swift change);
   - the `op=perf.status` line;
 - remote CI status, with exact waiver evidence if a job could not run;

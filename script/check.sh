@@ -19,8 +19,8 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 HEARTBEAT_SECONDS="${OTOS_CHECK_HEARTBEAT_SECONDS:-60}"
 
 # `--only <Suite>` (repeatable) runs every gate and the full build but only the
-# named test suites: feedback while iterating on one area. It is never
-# verification evidence — the final tree still needs a run with no arguments.
+# named test suites: what a session on a Mac runs for the suites it touched. It is never
+# verification evidence: CI's run of the pushed tree is (CLAUDE.md, "Increment lifecycle").
 OTOS_ONLY_TESTING=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -137,7 +137,7 @@ echo "op=check.tree phase=start tree=$MEASURED_TREE"
 # test that blocks one costs a larger share of a small runner than of a developer's Mac.
 echo "op=check.host cpus=$(sysctl -n hw.activecpu 2> /dev/null || nproc 2> /dev/null || echo unknown) os=$(uname -s)-$(uname -m)"
 if [[ -n "$OTOS_ONLY_TESTING" ]]; then
-  echo "op=check.scope tests=\"$OTOS_ONLY_TESTING\" evidence=no — a scoped run; the final tree needs script/check.sh with no arguments"
+  echo "op=check.scope tests=\"$OTOS_ONLY_TESTING\" evidence=no — a scoped run; CI's run of the pushed tree is the evidence"
 fi
 # CI runs the suite as side-by-side shards (OTOS_TEST_SHARD=<k>/<n>, ADR 0044 item 17). One
 # shard is a part of the verification; the whole is every shard passing, which CI's
@@ -249,8 +249,8 @@ if ! "$ROOT_DIR/script/release-test.sh"; then
   echo "op=check.stage phase=fail stage=fast-gates reason=releaseRules" >&2
   fast_failed=1
 fi
-# When a push to main may skip the shards its pull request already ran (ADR 0062).
-if ! "$ROOT_DIR/script/ci-tested-tree.sh" self-test; then
+# When CI may skip the shards for a tree an earlier run already passed (ADR 0070).
+if ! "$ROOT_DIR/script/ci-tested-tree" self-test; then
   echo "op=check.stage phase=fail stage=fast-gates reason=testedTreeRules" >&2
   fast_failed=1
 fi

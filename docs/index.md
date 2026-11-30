@@ -102,11 +102,12 @@ Reversal plan).
 | [0059](adr/0059-the-installed-app-updates-itself-with-sparkle.md) | The installed app updates itself with Sparkle |
 | [0060](adr/0060-diagnostics-the-user-hands-over.md) | Diagnostics the user hands over |
 | [0061](adr/0061-ci-is-the-only-mac.md) | CI is the only Mac |
-| [0062](adr/0062-release-overlaps-ci-and-main-skips-a-tested-tree.md) | The release overlaps CI, and main skips a tree its pull request tested |
+| [0062](adr/0062-release-overlaps-ci-and-main-skips-a-tested-tree.md) | The release overlaps CI, and main skips a tree its pull request tested (partly superseded by 0070) |
 | [0063](adr/0063-curation-without-ratings-labels-or-albums.md) | Curation without star ratings, color labels or albums |
 | [0064](adr/0064-the-screens-images-from-a-cloud-folders-provider.md) | The screen's images come from a cloud folder's provider |
 | [0065](adr/0065-video-edits-drawn-by-one-composition.md) | Video edits are drawn by one custom video composition |
 | [0067](adr/0067-dolby-vision-on-unedited-hlg-exports.md) | Dolby Vision on unedited HLG exports, by RPU injection into the original |
+| [0070](adr/0070-ci-tests-each-tree-once-and-prs-need-not-be-up-to-date.md) | CI tests each tree once, and a pull request need not be up to date with main |
 
 ## Research
 

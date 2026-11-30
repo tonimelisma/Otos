@@ -8,19 +8,25 @@ description: Read, watch and reproduce Otos's GitHub Actions CI from a cloud ses
 Every push runs `CI`:
 - the Ubuntu jobs: Checkout Sanity, Workflow YAML And Script Shape, Text Hygiene, Process
   (`script/process-check`, and `script/pr-check` on a PR), SwiftFormat And SwiftLint, and
-  Already Tested (`script/ci-tested-tree.sh`);
+  Already Tested (`script/ci-tested-tree`);
 - `Build And Test (Xcode 27) 1/3`, `2/3` and `3/3` on GitHub's `xcode-27` runners, each
   running `script/check.sh` with its shard of the suite (`OTOS_TEST_SHARD`, ADR 0044
   item 17);
 - `CI gate`, which needs every other job and is the one check `main`'s ruleset requires.
 
-`CI gate` green on a PR's final commit is that PR's verification. The ruleset also requires
-the PR to be up to date with `main`: when `main` moved, update the branch with
-`gh api -X PUT repos/tonimelisma/Otos/pulls/<N>/update-branch` (`script/stage pre-merge`
-does it) and wait for the new head's `CI gate`. Because of that, a push to `main` is the
-exact tree its PR tested, and `Already Tested` skips the shards there (ADR 0062); the
-weekly run (Tuesday) and any push whose tree differs run them. `Release` starts on the
-same push and publishes once that `CI gate` passed (`release` skill).
+`CI gate` green on a PR's final commit is that PR's verification, and the full suite runs
+only here: a session runs locally just the suites it touched. A PR need not be up to date
+with `main`. CI never tests the same tree twice (ADR 0070): `Already Tested` reads the
+checkout's tree (on a PR, GitHub's merge commit with `main`) and looks for the artifact
+`ci-passed-<tree>` that a passing `CI gate` uploads; when it finds one, the three shards
+skip. That covers a PR body edit (the `edited` run), a re-run, and the push to `main` of a
+squash merge whose PR was tested against the `main` it merged onto. A push to `main` whose
+tree no run passed (main moved after the PR's last run) runs every shard; the weekly run
+(Tuesday) and a dispatch always do. `Release` starts on the same push and publishes once
+that push's `CI gate` passed (`release` skill). A red `main` is fixed first.
+
+The job logs its decision as one line:
+`op=ci.tested result=true|false reason=<why> event=<event> tree=<sha> passedInRun=<run>`.
 
 ## Reading it
 
@@ -51,7 +57,8 @@ wait for a CI notification: a green run may never send one.
 - A hang prints `op=check.hang` lines (`long-checks` skill). The job uploads `logs/` as
   the artifact `check-logs-<run>-<attempt>`, which holds the hang dumps and every check's
   own log under `logs/check/`.
-- Each push is a full run. To reproduce, read the failure, fix it, and push once.
+- Each push of a new tree is a full run. To reproduce, read the failure, run only the failing
+  suite locally on a Mac (`script/check.sh --only <Suite>`), fix it, and push once.
 - A failure that shows only sometimes is reproduced with the workflow Repeat A Suite:
   `gh api -X POST repos/tonimelisma/Otos/actions/workflows/repeat.yml/dispatches -f ref=<branch>
   -f inputs[suite]=<Suite> -f inputs[iterations]=20`. It runs that suite up to that many
