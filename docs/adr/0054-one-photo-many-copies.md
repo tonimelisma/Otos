@@ -376,10 +376,12 @@ because the other way, hashing each original, would download every one of them; 
   (an external library per mount of the same folders; on the test Immich server, two of the
   library's folders under `/srv/a/…` and the other nine under `/srv/b/…`). A prefix is learned
   from one request: `ImmichCatalogSync` takes the first library file, in path order, that no
-  pair holds and that has an unpaired external asset of the same name, size and whole-second
-  modification time not asked about before (`MirrorGateway.Probe.candidate`), asks the server
-  for that asset's `originalPath` (`GET /api/assets/{id}`), and takes the prefix before the
-  file's relative path. The asset's own checksum must be the checksum of that prefix plus the
+  pair holds and that has an unpaired external asset of the same name and size not asked about
+  before (`MirrorGateway.Probe.candidate`), asks the server for that asset's `originalPath`
+  (`GET /api/assets/{id}`), and takes the prefix before the file's relative path. The
+  modification time is no part of the candidate, as it is no part of the pair (v85, below): a
+  library whose every mirror carries another time than its file learns its prefix as one whose
+  times agree does. The asset's own checksum must be the checksum of that prefix plus the
   relative path. The prefix is recorded beside the others (`op=immich.mirror phase=learned
   serverPrefix=`), the walk pairs what it names, and the next round asks about the next
   unexplained file.
