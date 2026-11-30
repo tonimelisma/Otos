@@ -283,12 +283,24 @@ enum StallReproduction {
     }
 
     /// Every read once, one after another, on a Store whose connections count what each
-    /// statement visited (`StatementVisits`). Nothing else runs.
+    /// statement visited (`StatementVisits`). Nothing else runs; the Store is shut down after.
     private static func measureQuiet(_ catalog: ReferenceShapedCatalog, into report: inout Report) async throws {
         let store = makeTestStore(location: .databaseFile(catalog.databaseURL))
         try await store.start(scansSavedLibraries: false)
-        let visits = StatementVisits()
-        try await visits.install(on: store)
+        do {
+            try await StatementVisits.counting(on: store) { visits in
+                try await replayEveryRead(catalog, store: store, visits: visits, into: &report)
+            }
+        } catch {
+            await store.shutdown()
+            throw error
+        }
+        await store.shutdown()
+    }
+
+    private static func replayEveryRead(
+        _ catalog: ReferenceShapedCatalog, store: CatalogStore, visits: StatementVisits, into report: inout Report
+    ) async throws {
         let libraries = try #require(await store.loadedLibraries())
         let available = CatalogWindowPolicy.availablePaths(from: libraries)
         let language = PlaceNameLanguage(Locale.current)
@@ -633,12 +645,30 @@ final class StatementVisits: Sendable {
         }
     }
 
-    /// Installs the count on the writer and on every one of the main pool's readers: four
-    /// reads held open together make the pool open all four.
-    func install(on store: CatalogStore) async throws {
+    /// Runs `body` while every connection of `store` counts what its statements visit, and
+    /// takes the count off every connection again before returning, thrown or not. SQLite
+    /// holds the count only by an unretained pointer, which a connection that outlived it
+    /// would write through after it was freed; scoped here, none can.
+    static func counting<T>(on store: CatalogStore, _ body: (StatementVisits) async throws -> T) async throws -> T {
+        let visits = StatementVisits()
+        try await visits.trace(store, counting: true)
+        let result: T
+        do {
+            result = try await body(visits)
+        } catch {
+            try await visits.trace(store, counting: false)
+            throw error
+        }
+        try await visits.trace(store, counting: false)
+        return result
+    }
+
+    /// Sets the count on or off on the writer and on every one of the main pool's readers:
+    /// four reads held open together make the pool open all four.
+    private func trace(_ store: CatalogStore, counting: Bool) async throws {
         let writer = try #require(Mirror(reflecting: store).children.first { $0.label == "dbWriter" }?.value as? CatalogWriter)
         let pool = try #require(Mirror(reflecting: writer).children.first { $0.label == "pool" }?.value as? DatabasePool)
-        try await pool.writeWithoutTransaction { db in self.attach(to: db) }
+        try await pool.writeWithoutTransaction { db in self.attach(to: db, counting: counting) }
         let readers = CatalogStore.readerCount
         let arrived = Tally()
         let release = DispatchSemaphore(value: 0)
@@ -646,7 +676,7 @@ final class StatementVisits: Sendable {
             for _ in 0 ..< readers {
                 group.addTask {
                     try await pool.read { db in
-                        self.attach(to: db)
+                        self.attach(to: db, counting: counting)
                         if arrived.add("reader") == readers {
                             for _ in 1 ..< readers {
                                 release.signal()
@@ -662,7 +692,11 @@ final class StatementVisits: Sendable {
     }
 
     /// Runs on the connection's own queue: the system SQLite is multi-thread, not serialized.
-    private func attach(to db: Database) {
+    private func attach(to db: Database, counting: Bool) {
+        guard counting else {
+            sqlite3_trace_v2(db.sqliteConnection, 0, nil, nil)
+            return
+        }
         sqlite3_trace_v2(db.sqliteConnection, UInt32(SQLITE_TRACE_PROFILE), { _, context, statement, _ in
             guard let context, let statement else { return 0 }
             Unmanaged<StatementVisits>.fromOpaque(context).takeUnretainedValue().record(OpaquePointer(statement))
