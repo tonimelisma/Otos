@@ -147,6 +147,7 @@ actor RunningBackgroundOwners {
             syncTasks = [
                 Task { await accountSync.run() },
                 Task { await accountSync.runVisible() },
+                Task { await accountSync.runOriginalsOnScreen() },
             ]
             accountSync.requestSync()
         }

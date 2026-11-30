@@ -1387,6 +1387,19 @@ extension CatalogStoreQueryPlanTests {
         #expect(!plan.contains("SCAN"), "\(plan)")
     }
 
+    // Validates: APP-065
+    /// The rows on screen whose server has no images of them are read by key too, one seek a
+    /// row, whatever the account holds.
+    @Test func visibleRowsWithoutSourceImagesSeekTheirKeys() async throws {
+        let dbQueue = try DatabaseQueue()
+        try CatalogStore.migrator.migrate(dbQueue)
+        let plan = try await dbQueue.read { db in
+            try explainPlan(db, sql: SourceProductsSQL.visibleWithoutImagesSQL(count: 3), arguments: [1, "a", "b", "c"])
+        }
+        #expect(plan.contains("USING INDEX sqlite_autoindex_media_asset_1 (library_root_id=? AND relative_path=?)"), "\(plan)")
+        #expect(!plan.contains("SCAN"), "\(plan)")
+    }
+
     // Validates: ARC-022
     /// v71: a wide scope filtered to Liked or Disliked rows seeks the chosen rows' index and
     /// sorts the few it finds, for its order and its count, in every order, and returns them in

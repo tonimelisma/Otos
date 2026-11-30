@@ -4536,19 +4536,26 @@ extension CatalogStore {
         defer {
             OtosSignpost.persistence.endInterval("CatalogStoreEnrichmentCandidateQuery", signpost)
         }
-        // Each landed copy is offered once, ahead of the tiers; one not claimed now (already
-        // claimed, or current) is enriched or done, and otherwise waits in the tiers' order.
+        // Each landed copy is offered ahead of the tiers; one that owes nothing now is done. One
+        // claimed by work in flight waits at the front for the next claim: that work can be an
+        // account row's metadata read in ranges, which renders nothing, and the tiers claim an
+        // account's rows for metadata alone, so the copy would otherwise never be rendered.
         let landed = Array(localBytesAwaitingProducts.prefix(limit))
         localBytesAwaitingProducts.removeFirst(landed.count)
-        let landedClaims = try await priorityEnrichmentCandidates(
+        let landedAnswer = try await priorityEnrichmentCandidates(
             ids: landed, limit: landed.count, videoFaces: videoFaces, bytesAreLocal: true
-        ).claims
+        )
+        let landedClaims = landedAnswer.claims
+        // Read after the await: a copy that landed again meanwhile is queued once.
+        let busy = landedAnswer.claimedElsewhere.filter { !localBytesAwaitingProducts.contains($0) }
+        localBytesAwaitingProducts.insert(contentsOf: busy, at: 0)
         if !landed.isEmpty {
             // Whether a fresh copy was enriched while its bytes were local: each claim's
             // `enrichment.item` line names the file; this says the queue offered it first.
             OtosLog.catalog.noticeOperation("enrichment.candidates", phase: "landed", fields: [
                 "offered": "\(landed.count)",
                 "claimed": "\(landedClaims.value.count)",
+                "claimedElsewhere": "\(busy.count)",
                 "waiting": "\(localBytesAwaitingProducts.count)",
             ])
         }
@@ -4663,7 +4670,9 @@ extension CatalogStore {
         bytesAreLocal: Bool = false
     ) async throws -> (
         claims: DatabaseTimedValue<[ClaimedEnrichmentCandidate]>,
-        owingNothing: Set<MediaAssetID>
+        owingNothing: Set<MediaAssetID>,
+        // The rows that owe work but were claimed by work in flight, in the order asked.
+        claimedElsewhere: [MediaAssetID]
     ) {
         // Enrichment's claim: a background owner's read.
         let priorityAssetsByID = try await mediaAssets(for: ids, lane: backgroundReads.lane)
@@ -4684,7 +4693,7 @@ extension CatalogStore {
             firstClaim: firstClaim
         )
         guard !eligibleClaims.isEmpty else {
-            return (DatabaseTimedValue(value: [], waitMs: 0, execMs: 0), owingNothing)
+            return (DatabaseTimedValue(value: [], waitMs: 0, execMs: 0), owingNothing, [])
         }
         let timedClaim = try await timedWrite(dbWriter) { db in
             var candidates: [ClaimedEnrichmentCandidate] = []
@@ -4723,7 +4732,9 @@ extension CatalogStore {
                 result: result
             )
         }
-        return (result, owingNothing)
+        let claimedIDs = Set(result.value.map(\.asset.id))
+        let claimedElsewhere = eligibleClaims.prefix(limit).map(\.asset.id).filter { !claimedIDs.contains($0) }
+        return (result, owingNothing, claimedElsewhere)
     }
 
     private func recordSlowPriorityEnrichmentClaim(
@@ -7234,12 +7245,33 @@ extension CatalogStore {
         among ids: [MediaAssetID],
         lane: CatalogReadLane
     ) async throws -> [SourceProductCandidate] {
+        try await sourceRows(rootPath: rootPath, among: ids, sql: SourceProductsSQL.visibleCandidatesSQL(count:), lane: lane)
+    }
+
+    /// Of `ids`, the rows of `rootPath` its source has said it has no images of and that hold
+    /// none of Otos's (`SourceProductsSQL.withoutImagesPredicate`), by key: the rows on screen
+    /// whose originals are downloaded to render them. Empty for a root the Store does not hold.
+    func sourceRowsWithoutImages(
+        rootPath: LibraryRootPath,
+        among ids: [MediaAssetID],
+        lane: CatalogReadLane
+    ) async throws -> [SourceProductCandidate] {
+        try await sourceRows(rootPath: rootPath, among: ids, sql: SourceProductsSQL.visibleWithoutImagesSQL(count:), lane: lane)
+    }
+
+    /// The rows of `rootPath` among `ids` that `sql`, given the number of paths, selects by key.
+    private func sourceRows(
+        rootPath: LibraryRootPath,
+        among ids: [MediaAssetID],
+        sql: (Int) -> String,
+        lane: CatalogReadLane
+    ) async throws -> [SourceProductCandidate] {
         let paths = ids.filter { $0.libraryRootPath == rootPath }.map(\.relativePath.rawValue)
         guard let rootID = roots.rowIDSnapshot()[rootPath], !paths.isEmpty else {
             return []
         }
         let statementArguments: StatementArguments = [rootID] + StatementArguments(paths)
-        let sql = SourceProductsSQL.visibleCandidatesSQL(count: paths.count)
+        let sql = sql(paths.count)
         return try await reader(for: lane).readFreeingConnection { db in
             try Row.fetchAll(db, sql: sql, arguments: statementArguments).map { row in
                 let kind: String? = row["kind"]

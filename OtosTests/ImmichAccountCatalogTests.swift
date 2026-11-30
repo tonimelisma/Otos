@@ -51,6 +51,35 @@ struct ImmichAccountCatalogTests {
         ).ids
     }
 
+    // Validates: APP-067
+    /// An original that lands while its row's metadata is read in ranges is not lost: that
+    /// claim renders nothing, so the row is offered for its products once the claim is given
+    /// back, as it would have been had it landed a moment later.
+    @Test func anOriginalThatLandsWhileItsRowIsClaimedIsOfferedOnceTheClaimEnds() async throws {
+        let store = try makeTestStore(
+            location: .inMemory, scanCadence: .milliseconds(10), stagingContainers: StagingContainers(base: makeTestDirectory())
+        )
+        try await store.start(scansSavedLibraries: false)
+        let rootPath = try await addAccount(store)
+        try await list(["IMG_1.JPG"], into: rootPath, store: store)
+        await store.setSourceAnswering(true, for: rootPath)
+        let row = id("IMG_1.JPG", in: rootPath)
+
+        // The metadata read in ranges holds the row's claim; its original lands meanwhile.
+        let metadata = try await store.enrichmentCandidates(limit: 4, room: .unlimited, videoFaces: .admitted)
+        #expect(metadata.map(\.asset.id) == [row])
+        #expect(metadata.first?.scope.contains(.rendering) == false)
+        await store.originalBecameLocal(row)
+        #expect(try await store.enrichmentCandidates(limit: 4, room: .unlimited, videoFaces: .admitted).isEmpty)
+
+        // The read gives its claim back: the landed original is offered, for a rendering.
+        try await store.releaseEnrichmentClaims([row])
+        let offered = try await store.enrichmentCandidates(limit: 4, room: .unlimited, videoFaces: .admitted)
+        #expect(offered.map(\.asset.id) == [row])
+        #expect(offered.first?.scope.contains(.rendering) == true)
+        await store.shutdown()
+    }
+
     // Validates: APP-062
     @Test func anAccountIsALibraryWhoseListedRowsAreInAllMediaAndPlaces() async throws {
         let store = try makeTestStore(

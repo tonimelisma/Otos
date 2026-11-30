@@ -718,6 +718,10 @@ nonisolated enum MaterializationOutcome: Equatable {
     /// request. Like `deviceUnavailable`, a state the source is in (ADR 0046 §6), not a
     /// file provider's failure.
     case serverUnreachable
+    /// The asset belongs to an Immich account whose server answered that it has no original
+    /// for it (a 404): an answer about this asset, which asking again would only repeat, not
+    /// the server failing now (ADR 0046 §7).
+    case absentAtSource
     /// Nothing was requested: the session is a read-only tour (`ReadOnlyOriginals`), which
     /// shows what is on this Mac or stored and never downloads an original.
     case refusedReadOnly
@@ -727,7 +731,7 @@ nonisolated enum MaterializationOutcome: Equatable {
         case .alreadyMaterialized, .materialized:
             true
         case .requestFailed, .timedOut, .providerUnavailable, .insufficientLocalSpace, .cancelled,
-             .statusUnavailable, .deviceUnavailable, .serverUnreachable, .refusedReadOnly:
+             .statusUnavailable, .deviceUnavailable, .serverUnreachable, .absentAtSource, .refusedReadOnly:
             false
         }
     }
@@ -741,7 +745,8 @@ nonisolated enum MaterializationOutcome: Equatable {
         case .materialized:
             size
         case .alreadyMaterialized, .requestFailed, .timedOut, .providerUnavailable, .insufficientLocalSpace,
-             .cancelled, .statusUnavailable, .deviceUnavailable, .serverUnreachable, .refusedReadOnly:
+             .cancelled, .statusUnavailable, .deviceUnavailable, .serverUnreachable, .absentAtSource,
+             .refusedReadOnly:
             0
         }
     }
@@ -768,6 +773,8 @@ nonisolated enum MaterializationOutcome: Equatable {
             "deviceUnavailable"
         case .serverUnreachable:
             "serverUnreachable"
+        case .absentAtSource:
+            "absentAtSource"
         case .refusedReadOnly:
             "refusedReadOnly"
         }
