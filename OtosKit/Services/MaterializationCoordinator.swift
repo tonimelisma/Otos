@@ -1288,7 +1288,7 @@ actor MaterializationCoordinator: MaterializationRequesting, QuiescentOwner {
                 wake()
             }
         case .requestFailed, .timedOut, .insufficientLocalSpace, .cancelled, .statusUnavailable,
-             .deviceUnavailable, .serverUnreachable, .refusedReadOnly:
+             .deviceUnavailable, .serverUnreachable, .absentAtSource, .refusedReadOnly:
             // Inconclusive / slow / cancelled: neither opens nor closes the breaker.
             // `deviceUnavailable` and `serverUnreachable` belong here rather than with the
             // failures: an absent camera or a silent server says nothing about a

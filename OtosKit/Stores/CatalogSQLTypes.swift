@@ -441,12 +441,38 @@ nonisolated enum SourceProductsSQL {
           AND \(owedPredicate)
         """
     }
+
+    /// An account's rows its server has said it has no images of (`source_products_absent`)
+    /// and that hold no thumbnail of any kind: shown, they are blank until a listing carries
+    /// their thumbhash, so the rows on screen among them have their originals downloaded to
+    /// render them (`ImmichCatalogSync.downloadOriginalsOnScreen`).
+    static let withoutImagesPredicate = """
+    source_item_id IS NOT NULL
+      AND hidden_by_source = 0
+      AND byte_size IS NOT NULL
+      AND source_products_absent = 1
+      AND thumbnail_path IS NULL
+    """
+
+    /// The rows among `count` paths of one root with no images their server can give, by key;
+    /// binds the root, then the paths. Pinned to the key, as `visibleCandidatesSQL` is.
+    static func visibleWithoutImagesSQL(count: Int) -> String {
+        """
+        SELECT relative_path, source_item_id, kind, byte_size,
+               CAST(content_modified_at_unix AS INTEGER) AS mtime
+        FROM media_asset INDEXED BY sqlite_autoindex_media_asset_1
+        WHERE library_root_id = ?
+          AND relative_path IN (\(Array(repeating: "?", count: count).joined(separator: ",")))
+          AND \(withoutImagesPredicate)
+        """
+    }
 }
 
 /// The rows on screen with no image to show (ADR 0064): a file of a folder library whose row
 /// holds no thumbnail of any kind, Otos's or a source's, and is shown. `ScreenImages` gives
 /// each one an image fast, from its provider or by a download the materializer starts first.
-/// An Immich row is not among them: its server's own images paint it (ADR 0046 §7).
+/// An Immich row is not among them: its server's own images paint it, and one the server has
+/// none of is rendered from its original, downloaded by its account (ADR 0046 §7).
 nonisolated enum ScreenImagesSQL {
     static let missingPredicate = """
     source_item_id IS NULL
