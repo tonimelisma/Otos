@@ -21,15 +21,15 @@ nonisolated struct ImmichAccountStatus: Equatable, Sendable {
     }
 
     var reach: Reach
-    /// A pass whose server answered is running: applying its stream, then fetching the
-    /// server's images for the rows still owed them.
+    /// A pass whose server answered is applying its stream, or the walk is fetching the
+    /// server's images for the rows owed them (`ImmichSyncWork`).
     var isSyncing = false
     /// When a pass last applied the stream to its end, kept across launches; nil when none
     /// has, or when the catalog could not say (logged), which the status shows alike: it
     /// then names no time.
     var lastSynced: Date?
-    /// How far the running pass is, as its sync reports it (`ImmichSyncReport.progress`); nil
-    /// while no pass runs, and before the running one has reported.
+    /// How far the running walk or pass is, as its sync reports it (`ImmichSyncWork.progress`);
+    /// nil while neither runs, and before the running one has reported.
     var progress: SyncProgress?
     /// The account's assets its server has not read yet, which Otos does not show until it
     /// has, as the server's own timeline does not (v84): counted after each pass that applied
@@ -45,6 +45,52 @@ nonisolated struct ImmichAccountStatus: Equatable, Sendable {
         /// Rows tried of those owed images when the fetch began; `total` is nil when the
         /// Store could not count them (logged): no total is shown, never 0.
         case images(done: Int, total: Int?)
+    }
+}
+
+/// What an account's sync is doing, as its reports say (`ImmichSyncReport`): a listing pass
+/// whose server answered, and the walk over the rows owed the server's images, which run side
+/// by side (ADR 0046 §5). The account is syncing while either runs. Its progress is the
+/// walk's while the walk runs, because a pass beside it lists a poll's few lines, and the
+/// pass's otherwise.
+nonisolated struct ImmichSyncWork: Equatable, Sendable {
+    /// A listing pass whose server answered is running.
+    private(set) var listing = false
+    /// How far that pass's listing is, once it has reported.
+    private(set) var listed: ImmichAccountStatus.SyncProgress?
+    /// How far the running walk is; nil while none runs, or before it has reported.
+    private(set) var images: ImmichAccountStatus.SyncProgress?
+
+    var isSyncing: Bool {
+        listing || images != nil
+    }
+
+    var progress: ImmichAccountStatus.SyncProgress? {
+        images ?? listed
+    }
+
+    mutating func apply(_ report: ImmichSyncReport) {
+        switch report {
+        case .answered:
+            listing = true
+        case let .progress(step):
+            switch step {
+            case .listing:
+                // Only a pass whose server answered is syncing.
+                if listing {
+                    listed = step
+                }
+            case .images:
+                images = step
+            }
+        case .listed:
+            break
+        case .ended:
+            listing = false
+            listed = nil
+        case .walkEnded:
+            images = nil
+        }
     }
 }
 
@@ -69,7 +115,9 @@ nonisolated enum ImmichAddAccountOutcome: Equatable, Sendable {
 /// The one owner of every Immich account's session and sync (ADR 0046 §5, §6). It adds
 /// an account by logging in, keeps its token in the Keychain, runs one
 /// `ImmichCatalogSync` loop per account, and learns each account's status from that
-/// loop's pass outcomes. After a pass it rings the next one on a timer: a poll while the
+/// loop's reports: its passes' outcomes, and its image walk's progress, which runs beside
+/// the passes (`ImmichSyncWork`). After a pass it rings the next one on a timer, whether or
+/// not a walk still runs: a poll while the
 /// server answers, because Immich offers no change notification a native client can
 /// subscribe to, and a growing backoff while it does not. A refused session stops the
 /// account's passes until it signs in again. Each report names the sync it came from, so
@@ -99,6 +147,8 @@ actor ImmichAccounts {
         let visibleLoop: Task<Void, Never>
         var timer: Task<Void, Never>?
         var failures = 0
+        /// What its sync is doing, which its status shows.
+        var work = ImmichSyncWork()
     }
 
     nonisolated let statuses: AsyncStream<[LibraryRootPath: ImmichAccountStatus]>
@@ -365,7 +415,7 @@ actor ImmichAccounts {
         case .unreachable:
             return .serverUnreachable
         case .unauthorized:
-            setReach(.signedOut, for: id.libraryRootPath)
+            refreshStatus(reach: .signedOut, for: id.libraryRootPath)
             return .requestFailed
         case .refused, .malformedResponse, .unsupportedVersion, nil:
             return .requestFailed
@@ -480,14 +530,16 @@ actor ImmichAccounts {
     /// A report from `sync`'s loop. One from a loop the account no longer runs (stopped, or
     /// replaced by signing in again) is dropped: its outcome is about a session that is gone.
     private func received(_ report: ImmichSyncReport, for path: LibraryRootPath, from sync: ImmichCatalogSync) {
-        guard accounts[path]?.sync === sync else {
+        guard var account = accounts[path], account.sync === sync else {
             return
         }
+        account.work.apply(report)
+        accounts[path] = account
         switch report {
         case .answered:
             serverAnswered(for: path)
-        case let .progress(progress):
-            progressed(progress, for: path)
+        case .progress, .walkEnded:
+            refreshStatus(reach: status[path]?.reach ?? .connecting, for: path)
         case .listed:
             listed(at: Date(), for: path)
         case let .ended(outcome):
@@ -498,21 +550,7 @@ actor ImmichAccounts {
     /// A running pass's server answered, so the account is online and syncing before its
     /// pass ends.
     private func serverAnswered(for path: LibraryRootPath) {
-        guard accounts[path] != nil, var current = status[path] else {
-            return
-        }
-        current.reach = .online
-        current.isSyncing = true
-        update(current, for: path)
-    }
-
-    /// How far the running pass is, while it runs.
-    private func progressed(_ progress: ImmichAccountStatus.SyncProgress, for path: LibraryRootPath) {
-        guard accounts[path] != nil, var current = status[path], current.isSyncing else {
-            return
-        }
-        current.progress = progress
-        update(current, for: path)
+        refreshStatus(reach: .online, for: path)
     }
 
     /// Records what the server answered and rings the next pass after the delay its
@@ -524,7 +562,7 @@ actor ImmichAccounts {
         }
         account.timer?.cancel()
         account.timer = nil
-        setReach(Self.reach(after: outcome, was: status[path]?.reach ?? .connecting), for: path)
+        refreshStatus(reach: Self.reach(after: outcome, was: status[path]?.reach ?? .connecting), for: path)
         switch outcome {
         case .synced:
             account.failures = 0
@@ -627,14 +665,16 @@ actor ImmichAccounts {
         update(current, for: path)
     }
 
-    /// A pass that ended without applying its stream: the server's answer, and no pass syncing.
-    private func setReach(_ reach: ImmichAccountStatus.Reach, for path: LibraryRootPath) {
+    /// What the server last answered, and whether the account syncs and how far, as its
+    /// sync's work now is (`ImmichSyncWork`).
+    private func refreshStatus(reach: ImmichAccountStatus.Reach, for path: LibraryRootPath) {
         guard var current = status[path] else {
             return
         }
+        let work = accounts[path]?.work ?? ImmichSyncWork()
         current.reach = reach
-        current.isSyncing = false
-        current.progress = nil
+        current.isSyncing = work.isSyncing
+        current.progress = work.progress
         update(current, for: path)
     }
 

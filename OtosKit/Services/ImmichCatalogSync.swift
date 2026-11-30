@@ -40,16 +40,19 @@ nonisolated struct ImmichSessionSyncSource: ImmichSyncSource {
     }
 }
 
-/// What a pass reports to its account's owner as it goes, in this order: its server
-/// answered (once, as soon as its first batch is applied and acknowledged), its listing was
-/// applied to the stream's end (before the server's images are fetched, which on a first
-/// sync takes far longer), and its outcome. Between them, how far it is: after each listing
-/// batch it applied, and after each page of images it fetched.
+/// What the sync reports to its account's owner as it goes. A listing pass reports, in this
+/// order: its server answered (once, as soon as its first batch is applied and acknowledged),
+/// its listing was applied to the stream's end, and its outcome; between them, how far its
+/// listing is after each batch it applied. The walk over the rows owed the server's images,
+/// which runs beside the listing passes (ADR 0046 §5), reports how far it is after each page
+/// it fetched (`progress(.images)`) and that it ended.
 nonisolated enum ImmichSyncReport: Equatable, Sendable {
     case answered
     case progress(ImmichAccountStatus.SyncProgress)
     case listed
     case ended(ImmichSyncPassOutcome)
+    /// The walk over the rows owed the server's images ended, whatever it came to.
+    case walkEnded
 }
 
 /// What one sync pass did.
@@ -95,15 +98,28 @@ nonisolated enum ImmichSyncPassOutcome: Equatable, Sendable {
 ///   after acknowledging some batches is never resumed from them. The pass that reaches the
 ///   end purges every row it did not list and settles the debt in one Store transaction.
 ///
-/// `run()` is the one loop, woken by `requestSync()` (a newest-wins doorbell, ADR 0032):
-/// passes never overlap, and a request during a pass is one more pass. Both doorbells are
-/// rung from anywhere, outside the actor, so each ring is counted in the step that makes it
-/// (`RequestCount`; `OwnerActivity.request()` would count it only once a hop onto the actor
-/// landed) against the rings a pass or fetch that succeeded has answered: the sync owes
-/// nothing while every ring is answered and no pass or fetch runs (`QuiescentOwner`). A pass
-/// or fetch that failed answers nothing (ADR 0032 rule 4): its ring stays owed until one that
-/// succeeds, which the account's retry rings (`ImmichAccounts`), so a server that does not
-/// answer keeps the account owing its sync rather than reading as caught up.
+/// Three loops, each woken by its own newest-wins doorbell (ADR 0032), so none waits on
+/// another's work:
+/// - the listing passes (`run()`, rung by `requestSync()`): the stream applied, then the
+///   mirrors paired. Passes never overlap, and a request during one is one more pass.
+/// - the walk over every row owed the server's images, in path order (`run()` hosts it beside
+///   the passes): rung by each pass that synced. A walk on a large account takes hours, so a
+///   pass never waits for one: a poll's ring during a walk lists the stream's new lines at
+///   once, and the walk carries on from where it was. A pass that rings it during a walk is
+///   one more walk after it, which reads only the rows still owed.
+/// - the fetch of the rows on screen (`runVisible()`).
+/// A pass and a walk share nothing but the Store: each image is stamped with the size and
+/// date of the row it was fetched for, so a row a pass changes mid-walk stays owed.
+///
+/// Every doorbell is rung from anywhere, outside the actor, so each ring is counted in the
+/// step that makes it (`RequestCount`; `OwnerActivity.request()` would count it only once a
+/// hop onto the actor landed) against the rings a pass, walk or fetch that succeeded has
+/// answered: the sync owes nothing while every ring is answered and nothing runs
+/// (`QuiescentOwner`). A pass that synced rings the walk before it ends, so the sync never
+/// reads as caught up between the two. One that failed answers nothing (ADR 0032 rule 4): its
+/// ring stays owed until one that succeeds, which the account's retry or poll rings
+/// (`ImmichAccounts`), so a server that does not answer keeps the account owing its sync
+/// rather than reading as caught up.
 actor ImmichCatalogSync: QuiescentOwner {
     /// Lines applied per Store transaction, and acknowledged together after it.
     static let batchSize = 500
@@ -117,17 +133,23 @@ actor ImmichCatalogSync: QuiescentOwner {
     private let admission: LoadAdmission
     private let doorbell: AsyncStream<Void>
     private let ring: AsyncStream<Void>.Continuation
-    /// This account's rows now on screen: their images are asked for ahead of the pass's walk,
-    /// which waits for the whole listing and then goes in path order (`runVisible`).
+    /// This account's rows now on screen: their images are asked for ahead of the walk, which
+    /// goes in path order over every row owed them (`runVisible`).
     private let visibleRows = Mutex<[MediaAssetID]>([])
     /// Rung when the rows on screen change, and when a listing batch lands, which can make a
     /// row on screen owed its images (listed, or sized by a later line).
     private let visibleDoorbell: AsyncStream<Void>
     private let visibleRing: AsyncStream<Void>.Continuation
-    /// Rings of each doorbell, and the newest ring a pass or fetch that succeeded answered.
+    /// Rung by each listing pass that synced: the rows it listed or changed can be owed the
+    /// server's images, and a walk that failed is tried again.
+    private let walkDoorbell: AsyncStream<Void>
+    private let walkRing: AsyncStream<Void>.Continuation
+    /// Rings of each doorbell, and the newest ring a pass, walk or fetch that succeeded answered.
     private nonisolated let syncRequests = RequestCount()
+    private nonisolated let walkRequests = RequestCount()
     private nonisolated let visibleRequests = RequestCount()
     private var syncsAnswered: UInt64 = 0
+    private var walksAnswered: UInt64 = 0
     private var visibleAnswered: UInt64 = 0
     /// Listing batches this sync applied that changed the catalog: each can list an asset a
     /// library file pairs with, or a file a mirror is learned from (ADR 0054).
@@ -159,6 +181,7 @@ actor ImmichCatalogSync: QuiescentOwner {
         self.store = store
         self.volumeCapacity = volumeCapacity
         (doorbell, ring) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
+        (walkDoorbell, walkRing) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
         (visibleDoorbell, visibleRing) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
     }
 
@@ -177,10 +200,10 @@ actor ImmichCatalogSync: QuiescentOwner {
     }
 
     /// The loop that fetches the images of the rows on screen, newest set first, until
-    /// `finish()` or cancellation. It runs beside `run()`'s passes, because a pass fetches
-    /// images only once it has listed everything and paired mirrors, and then in path order:
-    /// a row listed while on screen waited for the next poll's pass and every row before it.
-    /// A row both fetch is fetched at most twice, and both applies stamp the same source.
+    /// `finish()` or cancellation. It runs beside `run()`'s passes and walk, because the walk
+    /// goes in path order over every row owed images: a row listed while on screen would wait
+    /// for every row before it. A row both fetch is fetched at most twice, and both applies
+    /// stamp the same source.
     func runVisible() async {
         for await _ in visibleDoorbell {
             guard !Task.isCancelled else {
@@ -205,9 +228,10 @@ actor ImmichCatalogSync: QuiescentOwner {
         ring.yield()
     }
 
-    /// A ring of either doorbell that no pass or fetch that succeeded has answered yet.
+    /// A ring of any doorbell that no pass, walk or fetch that succeeded has answered yet.
     var holdsWork: Bool {
-        syncRequests.value != syncsAnswered || visibleRequests.value != visibleAnswered
+        syncRequests.value != syncsAnswered || walkRequests.value != walksAnswered
+            || visibleRequests.value != visibleAnswered
     }
 
     /// Rings the pass, as the account's poll does.
@@ -215,32 +239,43 @@ actor ImmichCatalogSync: QuiescentOwner {
         requestSync()
     }
 
-    /// Ends the loop after its current pass.
+    /// Ends the loops after their current pass, walk and fetch.
     nonisolated func finish() {
         ring.finish()
+        walkRing.finish()
         visibleRing.finish()
     }
 
-    /// The loop: one pass per doorbell ring, until `finish()` or cancellation. `onReport`
-    /// hears each pass's reports (`ImmichSyncReport`), its outcome last, before the next ring
-    /// is read. A first sync of a large library takes minutes to list and hours to fetch its
-    /// images, and its server has answered long before it ends.
+    /// The listing passes and the walk over the rows owed the server's images, each its own
+    /// loop, until `finish()` or cancellation; it returns once both have ended. `onReport`
+    /// hears every report (`ImmichSyncReport`): each pass's, its outcome last before the next
+    /// ring is read, and the walk's. A first sync of a large library takes minutes to list and
+    /// hours to fetch its images; its passes go on at the poll's pace meanwhile.
     func run(onReport: @escaping @Sendable (ImmichSyncReport) async -> Void = { _ in }) async {
+        await withDiscardingTaskGroup { group in
+            // The walk is a child of this loop: it ends with it, and cancelling it cancels both.
+            group.addTask { await self.runWalk(onReport: onReport) }
+            await runPasses(onReport: onReport)
+        }
+    }
+
+    /// One listing pass per doorbell ring. A pass that synced rings the walk before it ends,
+    /// so the sync never reads as caught up while the walk it owes has not run.
+    private func runPasses(onReport: @escaping @Sendable (ImmichSyncReport) async -> Void) async {
         for await _ in doorbell {
             guard !Task.isCancelled else {
                 return
             }
             let taking = syncRequests.value
-            let visibleTaking = visibleRequests.value
             activity.noteInput()
             activity.beginPass()
-            let (outcome, answers) = await answeringPass(onReport: onReport)
+            let (outcome, answers) = await listingPass(onReport: onReport)
+            if case .synced = outcome {
+                walkRequests.record()
+                walkRing.yield()
+            }
             if answers {
                 syncsAnswered = max(syncsAnswered, taking)
-                // The pass's walk tried every row owed images, those on screen when it began
-                // among them, so it answers the screen's rings from before it as well: one a
-                // failed fetch left owed is answered by the next pass that succeeds.
-                visibleAnswered = max(visibleAnswered, visibleTaking)
             }
             activity.endPass(covering: nil)
             settleQuiescence()
@@ -248,20 +283,48 @@ actor ImmichCatalogSync: QuiescentOwner {
         }
     }
 
-    /// One pass: the stream applied to its end, then the server's own images fetched for
-    /// every row still owed them (ADR 0046 §7). The pass's outcome is the stream's; a
-    /// product that could not be fetched stays owed and is asked for again next pass, and
-    /// one the server says it does not have is not.
-    /// `onReport` hears `answered`, `progress` and `listed`; the caller reports the outcome.
-    func pass(onReport: @escaping @Sendable (ImmichSyncReport) async -> Void = { _ in }) async -> ImmichSyncPassOutcome {
-        await answeringPass(onReport: onReport).outcome
+    /// One walk per doorbell ring, over every row owed the server's images as each page is
+    /// read. A ring during a walk is one more walk after it: the walk under way is never
+    /// restarted, and the next reads only the rows still owed, such as one a pass listed
+    /// behind its cursor.
+    private func runWalk(onReport: @escaping @Sendable (ImmichSyncReport) async -> Void) async {
+        for await _ in walkDoorbell {
+            guard !Task.isCancelled else {
+                return
+            }
+            let taking = walkRequests.value
+            let visibleTaking = visibleRequests.value
+            activity.beginPass()
+            if await fetchProducts(onReport: onReport).answers {
+                walksAnswered = max(walksAnswered, taking)
+                // The walk tried every row owed images, those on screen when it began among
+                // them, so it answers the screen's rings from before it as well: one a failed
+                // fetch left owed is answered by the next walk that succeeds.
+                visibleAnswered = max(visibleAnswered, visibleTaking)
+            }
+            activity.endPass(covering: nil)
+            settleQuiescence()
+            await onReport(.walkEnded)
+        }
     }
 
-    /// One pass, and whether it answered the request it took up: its stream synced, its mirror
-    /// walk did not fail, and its walk over the rows owed images did not fail (a floor hold
-    /// answers it: free space, a fact outside the sync, ends that wait). What failed stays
-    /// owed for the next pass, and so does the request.
-    private func answeringPass(
+    /// One listing pass and then the walk it rings, in turn: the two loops' steps without
+    /// their loops, for a caller that wants both settled before it reads the catalog. The
+    /// outcome is the stream's; a product that could not be fetched stays owed and is asked
+    /// for again by the next walk, and one the server says it does not have is not.
+    /// `onReport` hears `answered`, `progress` and `listed`; the caller reports the outcome.
+    func pass(onReport: @escaping @Sendable (ImmichSyncReport) async -> Void = { _ in }) async -> ImmichSyncPassOutcome {
+        let outcome = await listingPass(onReport: onReport).outcome
+        if case .synced = outcome {
+            _ = await fetchProducts(onReport: onReport)
+        }
+        return outcome
+    }
+
+    /// One listing pass, and whether it answered the request it took up: its stream synced
+    /// and its mirror walk did not fail. What failed stays owed for the next pass, and so does
+    /// the request.
+    private func listingPass(
         onReport: @escaping @Sendable (ImmichSyncReport) async -> Void
     ) async -> (outcome: ImmichSyncPassOutcome, answers: Bool) {
         var reports = PassReports(report: onReport)
@@ -271,8 +334,7 @@ actor ImmichCatalogSync: QuiescentOwner {
         }
         await onReport(.listed)
         let mirrorsAnswered = await pairMirrors()
-        let products = await fetchProducts(onReport: onReport)
-        return (outcome, mirrorsAnswered && products.answers)
+        return (outcome, mirrorsAnswered)
     }
 
     // MARK: - Mirrors (ADR 0054)
@@ -826,8 +888,8 @@ actor ImmichCatalogSync: QuiescentOwner {
 
     // MARK: - Source products (ADR 0046 §7)
 
-    /// What a product pass did.
-    enum ProductPassOutcome: Equatable, Sendable {
+    /// What a walk, or a fetch of the rows on screen, did.
+    enum ProductFetchOutcome: Equatable, Sendable {
         /// Every owed row was tried; `made` got images, `unreadable` did not decode.
         case finished(made: Int, unreadable: Int)
         /// The server stopped answering; the rest stay owed.
@@ -838,8 +900,8 @@ actor ImmichCatalogSync: QuiescentOwner {
         /// rest stay owed.
         case catalogFailed(made: Int)
 
-        /// Whether the fetch answered what it was asked: every owed row tried, or held at the
-        /// floor, a wait free space ends. A server or Store that failed answers nothing.
+        /// Whether the walk or fetch answered what it was asked: every owed row tried, or held
+        /// at the floor, a wait free space ends. A server or Store that failed answers nothing.
         var answers: Bool {
             switch self {
             case .finished, .floorHeld: true
@@ -851,15 +913,17 @@ actor ImmichCatalogSync: QuiescentOwner {
     /// Rows read from the Store per page.
     static let productPageSize = 64
 
-    /// Fetches Immich's preview for every row owed the server's own images and writes
-    /// Otos's two products from it, unstamped as a rendering (ADR 0035): the preview at
-    /// the server's size, for a still, and the grid thumbnail drawn from it. One request
-    /// per asset; Immich's separate thumbnail is never needed. `onReport` hears how far it is
-    /// after each page: the rows tried of those owed when it began, an exact count over the
-    /// walk's own index; a count that failed is logged and reported as no total, never 0.
+    /// The walk: fetches Immich's preview for every row owed the server's own images, a page
+    /// at a time in path order, and writes Otos's two products from it, unstamped as a
+    /// rendering (ADR 0035): the preview at the server's size, for a still, and the grid
+    /// thumbnail drawn from it. One request per asset; Immich's separate thumbnail is never
+    /// needed. Each page is read after the last one's path, as the catalog is then, so a row a
+    /// pass lists ahead of the cursor during the walk is walked too. `onReport` hears how far
+    /// it is after each page: the rows tried of those owed when it began, an exact count over
+    /// the walk's own index; a count that failed is logged and reported as no total, never 0.
     func fetchProducts(
         onReport: @escaping @Sendable (ImmichSyncReport) async -> Void = { _ in }
-    ) async -> ProductPassOutcome {
+    ) async -> ProductFetchOutcome {
         guard let directory = store.thumbnailDirectory else {
             return .finished(made: 0, unreadable: 0)
         }
@@ -875,6 +939,9 @@ actor ImmichCatalogSync: QuiescentOwner {
             owed = nil
         }
         if owed != 0 {
+            OtosLog.thumbnails.noticeOperation("immich.products", phase: "walkBegan", fields: [
+                "rootPath": rootPath.rawValue, "owed": owed.map { "\($0)" } ?? "unknown",
+            ])
             await onReport(.progress(.images(done: 0, total: owed)))
         }
         var cursor: MediaRelativePath?
@@ -909,9 +976,9 @@ actor ImmichCatalogSync: QuiescentOwner {
     }
 
     /// Fetches the server's images for those of `ids` owed them now, through the same fetch and
-    /// apply as the pass's walk: the floor, a refusal and a server not answering end it the
+    /// apply as the walk: the floor, a refusal and a server not answering end it the
     /// same way, and what it did not fetch stays owed for the walk.
-    func fetchVisibleProducts(_ ids: [MediaAssetID]) async -> ProductPassOutcome {
+    func fetchVisibleProducts(_ ids: [MediaAssetID]) async -> ProductFetchOutcome {
         guard let directory = store.thumbnailDirectory, !ids.isEmpty else {
             return .finished(made: 0, unreadable: 0)
         }
@@ -963,12 +1030,12 @@ actor ImmichCatalogSync: QuiescentOwner {
 
     /// One page of owed rows: each preview fetched and staged, then the page applied in
     /// one batch. A stop — the floor, or the server not answering — applies what was
-    /// fetched and ends the pass.
+    /// fetched and ends the walk or fetch.
     private func fetch(
         _ candidates: [SourceProductCandidate],
         into directory: URL,
         tally: inout ProductTally
-    ) async -> ProductPassOutcome? {
+    ) async -> ProductFetchOutcome? {
         var page = ProductPage()
         // The volume's figure is read once a page and each image counted against it through a
         // ledger (ADR 0027): the figure is CacheDelete's, about 15 ms of CPU a read, and a read
@@ -991,9 +1058,9 @@ actor ImmichCatalogSync: QuiescentOwner {
                 data = try await source.preview(assetID: candidate.sourceItemID)
             } catch ImmichClientError.refused(status: 404) {
                 // The server answered that it has no preview of this asset: recorded, so no
-                // pass asks again until a listing says the server has made one, and the
+                // walk asks again until a listing says the server has made one, and the
                 // rest are still fetched. Any other refusal (a 5xx, a 429) is the server
-                // failing now, not an answer about the asset, and ends the pass below.
+                // failing now, not an answer about the asset, and ends the walk or fetch below.
                 page.absent.append(candidate.id.relativePath)
                 tally.refused += 1
                 OtosLog.thumbnails.noticeOperation("immich.products", phase: "refused", fields: [
@@ -1019,8 +1086,8 @@ actor ImmichCatalogSync: QuiescentOwner {
     }
 
     /// Applies a page's images and records the rows the server has none of. Nil when both
-    /// were written; a failed write is logged and ends the pass, its rows still owed.
-    private func applyProducts(_ page: ProductPage, tally: inout ProductTally) async -> ProductPassOutcome? {
+    /// were written; a failed write is logged and ends the walk or fetch, its rows still owed.
+    private func applyProducts(_ page: ProductPage, tally: inout ProductTally) async -> ProductFetchOutcome? {
         if !page.results.isEmpty {
             switch await store.applyEnrichmentBatch(page.results) {
             case let .applied(count):
