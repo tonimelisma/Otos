@@ -1,5 +1,6 @@
 import Foundation
 import OSLog
+import Synchronization
 
 /// What Otos knows of an account's sync (ADR 0046 §6): what its server last answered,
 /// whether a pass is applying its stream now, and when a pass last applied it to its end.
@@ -95,8 +96,10 @@ actor ImmichAccounts {
         let token: String
         let sync: ImmichCatalogSync
         let loop: Task<Void, Never>
-        /// The sync's loop for the rows on screen (`ImmichCatalogSync.runVisible`).
+        /// The sync's loops for the rows on screen (`ImmichCatalogSync.runVisible`,
+        /// `runOriginalsOnScreen`).
         let visibleLoop: Task<Void, Never>
+        let originalsLoop: Task<Void, Never>
         var timer: Task<Void, Never>?
         var failures = 0
     }
@@ -118,6 +121,12 @@ actor ImmichAccounts {
     private let schedule: Schedule
     private let clock = ContinuousClock()
     private var accounts: [LibraryRootPath: Account] = [:]
+    /// The window's materializer, through which each account's sync downloads the originals of
+    /// the rows on screen its server has no images of (ADR 0046 §7). It is built after this
+    /// owner, because its executor downloads an account's original through `downloadOriginal`,
+    /// so the window binds it as soon as both exist, before any account begins
+    /// (`bindOriginals`). It holds this owner only weakly, so the two make no cycle.
+    private nonisolated let originals = Mutex<(any MaterializationRequesting)?>(nil)
     /// The rows last shown on screen, handed to an account that starts after they were.
     private var visibleRows: [MediaAssetID] = []
     private var status: [LibraryRootPath: ImmichAccountStatus] = [:]
@@ -144,6 +153,12 @@ actor ImmichAccounts {
                 await update()
             }
         }
+    }
+
+    /// Binds the window's materializer (`originals`). Called once, synchronously, from the
+    /// window's construction right after the materializer is built.
+    nonisolated func bindOriginals(_ materializer: any MaterializationRequesting) {
+        originals.withLock { $0 = materializer }
     }
 
     /// Starts every saved account's sync: one with a saved session at once, one without
@@ -429,7 +444,8 @@ actor ImmichAccounts {
             source: ImmichSessionSyncSource(client: client, token: token),
             store: store,
             volumeCapacity: volumeCapacity,
-            admission: admission
+            admission: admission,
+            originals: originals.withLock { $0 }
         )
         let path = root.path
         // The loop holds the sync, never this owner: a weak reference per pass report.
@@ -444,9 +460,13 @@ actor ImmichAccounts {
         let visibleLoop = Task { [sync] in
             await sync.runVisible()
         }
+        let originalsLoop = Task { [sync] in
+            await sync.runOriginalsOnScreen()
+        }
         sync.showVisible(visibleRows)
         accounts[path] = Account(
-            root: root, client: client, token: token, sync: sync, loop: loop, visibleLoop: visibleLoop
+            root: root, client: client, token: token, sync: sync, loop: loop, visibleLoop: visibleLoop,
+            originalsLoop: originalsLoop
         )
         update(ImmichAccountStatus(reach: .connecting, lastSynced: lastSynced), for: path)
         sync.requestSync()
@@ -460,6 +480,7 @@ actor ImmichAccounts {
         account.sync.finish()
         account.loop.cancel()
         account.visibleLoop.cancel()
+        account.originalsLoop.cancel()
     }
 
     /// Every running account's sync, each of which reports its own quiescence; the poll and

@@ -939,6 +939,9 @@ final class CatalogWindowViewModel {
             room: backgroundRoom
         )
         self.materializationCoordinator = materializationCoordinator
+        // An account's rows on screen that its server has no images of download their originals
+        // through it, as the loupe's do (ADR 0046 §7).
+        immichAccounts?.bindOriginals(materializationCoordinator)
         screenImages = startsEnrichment
             ? ScreenImages(store: catalogStore, materializer: materializationCoordinator)
             : nil
@@ -1397,7 +1400,8 @@ extension CatalogWindowViewModel {
                 // the materializer starts first (ADR 0064, ENR-018).
                 screenImages?.showVisible(ids)
                 // An account row on screen paints from its server's own images, fetched ahead
-                // of the backlog: enrichment reads its original only in ranges, for metadata.
+                // of the backlog: enrichment reads its original only in ranges, for metadata. One
+                // the server has none of is rendered from its original, downloaded for the screen.
                 await immichAccounts?.showVisible(ids)
             }
         }

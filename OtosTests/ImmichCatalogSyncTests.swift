@@ -1448,7 +1448,7 @@ extension ImmichCatalogSyncTests {
         )
         // The pass lists the row; its walk stops at the preview the server fails.
         _ = await sync.pass()
-        let visibleLoop = Task { await sync.runVisible() }
+        let visibleLoops = [Task { await sync.runVisible() }, Task { await sync.runOriginalsOnScreen() }]
         let row = fixture.id("a/IMG.JPG")
 
         sync.showVisible([row])
@@ -1468,7 +1468,203 @@ extension ImmichCatalogSyncTests {
 
         sync.finish()
         await loop.value
-        await visibleLoop.value
+        for visibleLoop in visibleLoops {
+            await visibleLoop.value
+        }
+        await fixture.store.shutdown()
+    }
+}
+
+// MARK: - The rows on screen the server has no images of (ADR 0046 §7)
+
+extension ImmichCatalogSyncTests {
+    /// The account's side of the window's materializer: each original it is asked for is
+    /// staged where its row lives and offered to enrichment, as `ImmichAccounts.downloadOriginal`
+    /// does; one asked while it fails is a server that did not answer. Records every request
+    /// in the order it reached the executor.
+    private final class StagingOriginals: Sendable {
+        let data: Data
+        let store: CatalogStore
+        private let failing = Mutex(false)
+        private let asked = Mutex<[MaterializationCoordinator.Request]>([])
+
+        init(data: Data, store: CatalogStore) {
+            self.data = data
+            self.store = store
+        }
+
+        var requests: [MaterializationCoordinator.Request] {
+            asked.withLock { $0 }
+        }
+
+        func fails(_ fails: Bool) {
+            failing.withLock { $0 = fails }
+        }
+
+        func download(_ request: MaterializationCoordinator.Request) async -> MaterializationResult {
+            asked.withLock { $0.append(request) }
+            guard !failing.withLock({ $0 }) else {
+                return MaterializationResult(outcome: .serverUnreachable, rerequestCount: 0, elapsedMs: 0)
+            }
+            do {
+                try FileManager.default.createDirectory(
+                    at: request.id.fileURL.deletingLastPathComponent(), withIntermediateDirectories: true
+                )
+                try data.write(to: request.id.fileURL)
+            } catch {
+                return MaterializationResult(outcome: .requestFailed, rerequestCount: 0, elapsedMs: 0)
+            }
+            await store.originalBecameLocal(request.id)
+            return MaterializationResult(outcome: .materialized, rerequestCount: 0, elapsedMs: 0)
+        }
+    }
+
+    // Validates: APP-065
+    /// A row on screen the server has made no previews of is user work, as it is when it is
+    /// opened: its original is downloaded at the loupe's priority and Otos renders its images
+    /// from it, without the row being opened. A row off screen the server has none of downloads
+    /// nothing, and a row the server has images of is painted from them, never its original.
+    @Test func aRowOnScreenTheServerHasNoImagesOfIsRenderedFromItsOriginal() async throws {
+        let fixture = try await FileFixture.make()
+        let original = try Self.jpeg(width: 800, height: 600)
+        let preview = try Self.jpeg(width: 300, height: 200)
+        let size = Int64(original.count)
+        let server = ScriptedServer(
+            [[
+                Self.asset("n", hasPreview: false), Self.asset("o", hasPreview: false), Self.asset("p"),
+                Self.exif("n", size: size), Self.exif("o", size: size), Self.exif("p", size: size), Self.complete,
+            ]],
+            previews: { _ in preview }
+        )
+        let staging = StagingOriginals(data: original, store: fixture.store)
+        let materializer = MaterializationCoordinator(
+            store: fixture.store,
+            executor: { request, _ in await staging.download(request) },
+            volumeCapacity: ampleVolumeCapacity
+        )
+        let sync = ImmichCatalogSync(
+            rootPath: fixture.rootPath, source: server, store: fixture.store, volumeCapacity: ampleVolumeCapacity,
+            originals: materializer
+        )
+        // The server serves the original's metadata in ranges, as it does every account row's
+        // (ADR 0046 §5), so enrichment holds no row's claim when its original lands.
+        let ranges = RemoteRangeReader(size: UInt64(original.count)) { offset, length, completion in
+            let start = Int(offset)
+            completion(.success(original.subdata(in: start ..< min(original.count, start + length))))
+            return .settled
+        }
+        let enrichment = EnrichmentCoordinator(
+            store: fixture.store,
+            enricher: .live(thumbnailDirectory: fixture.directory),
+            materializationRequester: materializer,
+            remoteRangeAccess: RemoteRangeAccess(
+                serves: { [rootPath = fixture.rootPath] in $0 == rootPath },
+                resolve: { [rootPath = fixture.rootPath] id, _ in id.libraryRootPath == rootPath ? ranges : nil }
+            )
+        )
+        await fixture.store.setSourceAnswering(true, for: fixture.rootPath)
+        await materializer.start()
+        await enrichment.start()
+        #expect(await sync.pass() == .synced(listed: 3, deleted: 0, full: false))
+        let loops = [Task { await sync.runVisible() }, Task { await sync.runOriginalsOnScreen() }]
+        let onScreen = fixture.id("n/IMG.JPG")
+        let offScreen = fixture.id("o/IMG.JPG")
+        let painted = fixture.id("p/IMG.JPG")
+
+        sync.showVisible([onScreen, painted])
+        _ = try await sync.untilQuiescent()
+        // Only the row on screen with nothing to draw, at the loupe's priority: off screen and
+        // painted rows download nothing.
+        try #require(staging.requests.map(\.id) == [onScreen])
+        #expect(staging.requests.map(\.priority) == [.interactive])
+        let rendered = try await waitForValue {
+            let asset = try await fixture.store.windowReads.mediaAssets(for: [onScreen])[onScreen]
+            return asset?.thumbnailPath != nil ? asset : nil
+        }
+        // Otos's own rendering, from the original: the server gave nothing to draw.
+        #expect(rendered.renderedSourceSize == size)
+        #expect(fixture.image(ThumbnailStore.relativeName(for: onScreen))?.width == 256)
+        #expect(try await fixture.store.windowReads.mediaAssets(for: [offScreen])[offScreen]?.thumbnailPath == nil)
+
+        sync.finish()
+        for loop in loops {
+            await loop.value
+        }
+        await enrichment.shutdown()
+        await materializer.shutdown()
+        await fixture.store.shutdown()
+    }
+
+    // Validates: APP-065
+    /// The screen's originals keep the free-space floor the walk keeps (ADR 0027): at the floor
+    /// none is asked for, and the hold answers the request, as a wait free space ends. A server
+    /// that fails one download ends them, the rest unasked, and the request stays owed until a
+    /// pass that syncs, after which they are downloaded.
+    @Test func theScreensOriginalsKeepTheFloorAndStopWhenTheServerFails() async throws {
+        let fixture = try await FileFixture.make()
+        let original = try Self.jpeg(width: 80, height: 60)
+        let size = Int64(original.count)
+        let server = ScriptedServer([
+            [Self.asset("a", hasPreview: false), Self.asset("b", hasPreview: false),
+             Self.exif("a", size: size), Self.exif("b", size: size), Self.complete],
+            [Self.complete],
+        ])
+        let staging = StagingOriginals(data: original, store: fixture.store)
+        let materializer = MaterializationCoordinator(
+            store: fixture.store,
+            executor: { request, _ in await staging.download(request) },
+            volumeCapacity: ampleVolumeCapacity
+        )
+        await materializer.start()
+        let rows = [fixture.id("a/IMG.JPG"), fixture.id("b/IMG.JPG")]
+
+        // At the floor: nothing is asked for, and nothing is owed.
+        let atFloor = ImmichCatalogSync(
+            rootPath: fixture.rootPath, source: server, store: fixture.store,
+            volumeCapacity: { _ in FreeSpaceFloor.bytes }, originals: materializer
+        )
+        _ = await atFloor.pass()
+        let heldLoops = [Task { await atFloor.runVisible() }, Task { await atFloor.runOriginalsOnScreen() }]
+        atFloor.showVisible(rows)
+        _ = try await atFloor.untilQuiescent()
+        #expect(staging.requests.isEmpty)
+        atFloor.finish()
+        for loop in heldLoops {
+            await loop.value
+        }
+
+        // A server that fails the first download: the second is not asked for.
+        let sync = ImmichCatalogSync(
+            rootPath: fixture.rootPath, source: server, store: fixture.store, volumeCapacity: ampleVolumeCapacity,
+            originals: materializer
+        )
+        staging.fails(true)
+        let loops = [
+            Task { await sync.run() }, Task { await sync.runVisible() }, Task { await sync.runOriginalsOnScreen() },
+        ]
+        sync.showVisible(rows)
+        // Until the failed download's run ends, or the sync owes nothing, which a run that
+        // answered the screen without asking for a download would.
+        try await waitUntil {
+            let running = await sync.status.runningPasses
+            let owes = await sync.holdsWork
+            return (!staging.requests.isEmpty && running == 0) || !owes
+        }
+        try #require(staging.requests.map(\.id) == [rows[0]])
+        #expect(await sync.holdsWork, "the screen's downloads are owed")
+
+        // The server answers again: the next pass that syncs gets them downloaded.
+        staging.fails(false)
+        sync.requestSync()
+        _ = try await sync.untilQuiescent()
+        #expect(staging.requests.map(\.id) == [rows[0], rows[0], rows[1]])
+        #expect(rows.allSatisfy { FileManager.default.fileExists(atPath: $0.fileURL.path(percentEncoded: false)) })
+
+        sync.finish()
+        for loop in loops {
+            await loop.value
+        }
+        await materializer.shutdown()
         await fixture.store.shutdown()
     }
 }

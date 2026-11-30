@@ -257,6 +257,11 @@ extension CatalogReads where Lane == WindowLane {
         try await store.sourceProductCandidates(rootPath: rootPath, among: ids, lane: lane)
     }
 
+    /// The rows on screen whose server has said it has no images of them, and that hold none.
+    func sourceRowsWithoutImages(rootPath: LibraryRootPath, among ids: [MediaAssetID]) async throws -> [SourceProductCandidate] {
+        try await store.sourceRowsWithoutImages(rootPath: rootPath, among: ids, lane: lane)
+    }
+
     func peopleGallery(availableLibraryPaths: Set<LibraryRootPath>) async throws -> PeopleGalleryRead? {
         try await store.peopleGallery(availableLibraryPaths: availableLibraryPaths, lane: lane)
     }

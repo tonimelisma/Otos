@@ -243,13 +243,17 @@ of the file's own status immediately before the read. The executor gains an `imm
    name, so a reader never sees half a file;
 3. the existing priorities and per-root breaker throughout. Only the user's work —
    interactive or command priority — downloads an original, because an account's
-   originals are never downloaded to render the library. Locality says
+   originals are never downloaded to render the library in the background; a row on
+   screen the server has no images of is the user's work (§7). Locality says
    so, so no background or device request reaches the executor; its refusal of one stays
    as the boundary's own guard.
 
 An original that lands is offered to enrichment ahead of other work, for every product it
 still owes (`CatalogStore.originalBecameLocal`, the list imported copies use): Otos's
-rendering — RAW9 for a RAW — replaces Immich's images, and its digest is taken. Ranged
+rendering — RAW9 for a RAW — replaces Immich's images, and its digest is taken. One that
+lands while the row is claimed by work in flight — its metadata read in ranges, which renders
+nothing — stays first in that list until the claim is given back, since the account's own
+claims are for metadata and a video's faces alone. Ranged
 reads serve only claims that need no rendering or digest — metadata and a video's faces
 (`EnrichmentScope.isReadableInRanges`).
 
@@ -398,9 +402,9 @@ screen's order (`ImmichCatalogSync.runVisible`): when the rows on screen change,
 each listing batch lands, which can make a row on screen owed. The fetch is the walk's own,
 with the same floor, refusals and stop; a row both reach is fetched twice at most. Enrichment
 gives an account row no thumbnail: it reads the original only in ranges, for metadata and a
-video's faces, so the server's images are the only thing that paints a listed row. An asset
-the server has made no previews of stays without images until a listing carries its
-thumbhash.
+video's faces, so the server's images are the only thing that paints a listed row, except
+one the server has none of: on screen, it is rendered from its original (below); off
+screen, it stays without images until a listing carries its thumbhash.
 
 Only the server knows whether it has an asset's previews, and it says so twice. Immich
 writes an asset's `thumbhash` only after it has generated the previews, and that write
@@ -417,6 +421,7 @@ Enrichment never downloads an account's original only to render it. A video's fa
 in byte ranges of its original, never a download (ADR 0047). Otos renders its own
 products (ADR 0035) from an original that is local for another reason:
 
+- a row on screen the server has no images of (below);
 - full-resolution zoom;
 - a new edit, whose rendering only Otos can make;
 - export, hand-off, Reveal in Finder, drag of the original;
@@ -425,6 +430,30 @@ products (ADR 0035) from an original that is local for another reason:
 That one read writes every product the row is missing, as ADR 0009 requires: rendering,
 metadata from the full file, digest. The Otos rendering then replaces Immich's for that
 asset, under the no-blank rule (APP-015).
+
+A row on screen that the server has said it has no images of, and that holds no thumbnail
+of any kind, is the user's work, as it is when it is opened. A busy server writes thumbhashes
+hours late (its thumbnail queue held 3,087 jobs on the reference library), so such a tile
+would stay blank while the user looks at it, although opening it renders it at once. Its
+original is downloaded the way the loupe's is: asked of the window's materializer at
+interactive priority (`ImmichCatalogSync.downloadOriginalsOnScreen`, `ensureLocal`), staged by
+the account, and rendered by enrichment from the landed copy. The download keeps what the
+walk keeps:
+
+- only rows on screen: a row off screen downloads nothing, and a pass's walk never
+  downloads an original, so downloading every original stays rejected;
+- one download at a time, in the screen's order; a newer screen ends the run after the
+  download in flight;
+- the staging volume's free-space floor (ADR 0027), which ends the run and answers it, as a
+  wait free space ends;
+- the first download that fails ends the run with its request owed, and the next pass that
+  syncs asks again.
+
+It runs in its own loop beside `runVisible` (`runOriginalsOnScreen`), rung after each fetch
+for the rows on screen and after each pass that synced, so a download, which takes minutes
+for a large video on a slow link, never holds back the server's images of the next screen.
+Each download logs why (`op=immich.screenOriginal phase=requested
+reason=onScreenServerHasNoImages`).
 
 Consequences per product:
 
@@ -473,7 +502,8 @@ is never tagged Trash (`DuplicateCopy.canMoveToTrash`, from the capability table
 - Offline, everything that needs no original bytes keeps working.
 - A first sync of a large account downloads Immich's preview of each asset, from which
   Otos draws its grid thumbnail, about 6 GB for 14,000 stills, under the free-space floor.
-  Originals are downloaded only for work that needs their bytes.
+  Originals are downloaded only for work that needs their bytes, a row on screen with no
+  server images among it.
 - Until Otos renders them, an account's RAWs show Immich's development and its stills a
   smaller loupe preview.
 - Otos gains its first networking code (URLSession) and Keychain code (Security

@@ -484,6 +484,47 @@ struct ImmichAccountsTests {
     }
 
     // Validates: APP-067
+    /// A row on screen that its server lists without previews has its original downloaded
+    /// through the materializer the window binds, the loupe's path, and staged where it lives:
+    /// with no row opened and no product of the server's to draw.
+    @Test func aRowOnScreenTheServerHasNoPreviewsOfHasItsOriginalStaged() async throws {
+        let server = FakeServer(host: "screen.test")
+        let store = try await makeStore()
+        let accounts = try ImmichAccounts(
+            store: store, sessions: MemorySessions(), urlSession: server.session(), schedule: Self.quick,
+            volumeCapacity: ampleVolumeCapacity
+        )
+        let materializer = MaterializationCoordinator(
+            store: store,
+            executor: { [weak accounts] request, report in
+                await accounts?.downloadOriginal(request, report: report)
+                    ?? MaterializationResult(outcome: .requestFailed, rerequestCount: 0, elapsedMs: 0)
+            },
+            volumeCapacity: ampleVolumeCapacity
+        )
+        accounts.bindOriginals(materializer)
+        await materializer.start()
+        // The fake stream lists its one asset without a thumbhash.
+        guard case let .added(rootPath) = try await accounts.add(
+            server: #require(URL(string: "http://screen.test")), email: "a", password: "right"
+        ) else {
+            Issue.record("Expected the account added")
+            return
+        }
+        await waitForListing(of: rootPath, in: accounts)
+        let id = MediaAssetID(libraryRootPath: rootPath, relativePath: MediaRelativePath(rawValue: "a1/IMG_1.JPG"))
+        #expect(!server.paths.contains("/api/assets/a1/original"), "off screen, nothing is downloaded")
+
+        await accounts.showVisible([id])
+        try await waitUntil { FileManager.default.fileExists(atPath: id.fileURL.path(percentEncoded: false)) }
+        #expect(FileManager.default.contents(atPath: id.fileURL.path(percentEncoded: false)) == FakeServer.original)
+        #expect(!server.paths.contains("/api/assets/a1/preview"), "the server said it has none")
+        await accounts.shutdown()
+        await materializer.shutdown()
+        await store.shutdown()
+    }
+
+    // Validates: APP-067
     @Test func onlyMetadataIsReadInRanges() {
         #expect(EnrichmentScope.metadata.isReadableInRanges)
         #expect(EnrichmentScope([.metadata, .provisionalThumbnail]).isReadableInRanges)

@@ -104,6 +104,12 @@ nonisolated enum ImmichSyncPassOutcome: Equatable, Sendable {
 /// or fetch that failed answers nothing (ADR 0032 rule 4): its ring stays owed until one that
 /// succeeds, which the account's retry rings (`ImmichAccounts`), so a server that does not
 /// answer keeps the account owing its sync rather than reading as caught up.
+///
+/// Two more loops serve the rows on screen (ADR 0046 §7), each woken by its own doorbell:
+/// `runVisible()` fetches the server's images of those owed them ahead of the pass's walk, and
+/// `runOriginalsOnScreen()` downloads, through the window's materializer at the loupe's
+/// priority, the originals of those the server has said it has no images of, so Otos renders
+/// them. Only the screen's loop downloads originals; a pass's walk never does.
 actor ImmichCatalogSync: QuiescentOwner {
     /// Lines applied per Store transaction, and acknowledged together after it.
     static let batchSize = 500
@@ -124,11 +130,22 @@ actor ImmichCatalogSync: QuiescentOwner {
     /// row on screen owed its images (listed, or sized by a later line).
     private let visibleDoorbell: AsyncStream<Void>
     private let visibleRing: AsyncStream<Void>.Continuation
+    /// The window's materializer, through which the rows on screen whose server has no images
+    /// of them have their originals downloaded, as the loupe's are (`runOriginalsOnScreen`); nil
+    /// downloads none.
+    private let originals: (any MaterializationRequesting)?
+    /// Rung after each fetch for the rows on screen, which can find a row the server has no
+    /// images of, and after each pass that synced, whose walk can, or after which a server that
+    /// failed a download answers again.
+    private let originalsDoorbell: AsyncStream<Void>
+    private let originalsRing: AsyncStream<Void>.Continuation
     /// Rings of each doorbell, and the newest ring a pass or fetch that succeeded answered.
     private nonisolated let syncRequests = RequestCount()
     private nonisolated let visibleRequests = RequestCount()
+    private nonisolated let originalsRequests = RequestCount()
     private var syncsAnswered: UInt64 = 0
     private var visibleAnswered: UInt64 = 0
+    private var originalsAnswered: UInt64 = 0
     /// Listing batches this sync applied that changed the catalog: each can list an asset a
     /// library file pairs with, or a file a mirror is learned from (ADR 0054).
     private var listingsApplied: UInt64 = 0
@@ -151,15 +168,18 @@ actor ImmichCatalogSync: QuiescentOwner {
         source: any ImmichSyncSource,
         store: CatalogStore,
         volumeCapacity: @escaping VolumeCapacityReader,
-        admission: LoadAdmission = LoadAdmission(isOpen: true)
+        admission: LoadAdmission = LoadAdmission(isOpen: true),
+        originals: (any MaterializationRequesting)? = nil
     ) {
         self.admission = admission
         self.rootPath = rootPath
         self.source = source
         self.store = store
         self.volumeCapacity = volumeCapacity
+        self.originals = originals
         (doorbell, ring) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
         (visibleDoorbell, visibleRing) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
+        (originalsDoorbell, originalsRing) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
     }
 
     /// The rows now on screen. This account's owed images among them are fetched at once,
@@ -194,6 +214,9 @@ actor ImmichCatalogSync: QuiescentOwner {
             if await fetchVisibleProducts(ids).answers {
                 visibleAnswered = max(visibleAnswered, taking)
             }
+            // A row on screen may have been listed without previews, or answered with a 404 by
+            // this fetch: its original is the screen's to download.
+            ringOriginalsOnScreen()
             activity.endPass(covering: nil)
             settleQuiescence()
         }
@@ -205,9 +228,10 @@ actor ImmichCatalogSync: QuiescentOwner {
         ring.yield()
     }
 
-    /// A ring of either doorbell that no pass or fetch that succeeded has answered yet.
+    /// A ring of any of the three doorbells that no pass or run that succeeded has answered yet.
     var holdsWork: Bool {
         syncRequests.value != syncsAnswered || visibleRequests.value != visibleAnswered
+            || originalsRequests.value != originalsAnswered
     }
 
     /// Rings the pass, as the account's poll does.
@@ -219,6 +243,36 @@ actor ImmichCatalogSync: QuiescentOwner {
     nonisolated func finish() {
         ring.finish()
         visibleRing.finish()
+        originalsRing.finish()
+    }
+
+    /// The loop that downloads the originals of the rows on screen whose server has said it has
+    /// no images of them (`downloadOriginalsOnScreen`), until `finish()` or cancellation. It runs
+    /// beside `runVisible`, so a download, which takes minutes for a large video on a slow link,
+    /// never holds back the server's images of the next screen.
+    func runOriginalsOnScreen() async {
+        for await _ in originalsDoorbell {
+            guard !Task.isCancelled else {
+                return
+            }
+            let taking = originalsRequests.value
+            activity.beginPass()
+            let ids = visibleRows.withLock { $0 }
+            if await downloadOriginalsOnScreen(ids).answers {
+                originalsAnswered = max(originalsAnswered, taking)
+            }
+            activity.endPass(covering: nil)
+            settleQuiescence()
+        }
+    }
+
+    /// Rings the loop for the screen's originals, when rows are on screen.
+    private func ringOriginalsOnScreen() {
+        guard !visibleRows.withLock({ $0.isEmpty }) else {
+            return
+        }
+        originalsRequests.record()
+        originalsRing.yield()
     }
 
     /// The loop: one pass per doorbell ring, until `finish()` or cancellation. `onReport`
@@ -241,6 +295,10 @@ actor ImmichCatalogSync: QuiescentOwner {
                 // among them, so it answers the screen's rings from before it as well: one a
                 // failed fetch left owed is answered by the next pass that succeeds.
                 visibleAnswered = max(visibleAnswered, visibleTaking)
+                // The walk never downloads an original, so the screen's are asked for again: the
+                // walk may have found a row on screen the server has no images of, and a server
+                // that failed the screen's last download has answered this pass.
+                ringOriginalsOnScreen()
             }
             activity.endPass(covering: nil)
             settleQuiescence()
@@ -939,6 +997,100 @@ actor ImmichCatalogSync: QuiescentOwner {
             "elapsedMs": "\(DiagnosticsTiming.milliseconds(since: started))",
         ])
         return stop ?? .finished(made: tally.made, unreadable: tally.unreadable)
+    }
+
+    /// What one run of the screen's originals did.
+    enum ScreenOriginalsOutcome: Equatable, Sendable {
+        /// Every row on screen without images was downloaded or found local, or the rest were
+        /// left to the next run because a newer ring waits.
+        case finished(downloaded: Int)
+        /// The staging volume is at its free-space floor (ADR 0027); the rest are not asked for.
+        case floorHeld(downloaded: Int)
+        /// A download failed: the server did not answer it or refused it. The rest are not asked
+        /// for, and the next pass that syncs asks again.
+        case failed(downloaded: Int)
+        /// The Store could not read which rows on screen have no images.
+        case catalogFailed
+
+        /// Whether the run answered what it was asked: every row tried, or held at the floor, a
+        /// wait free space ends. A download or a read that failed answers nothing.
+        var answers: Bool {
+            switch self {
+            case .finished, .floorHeld: true
+            case .failed, .catalogFailed: false
+            }
+        }
+    }
+
+    /// Downloads the originals of those of `ids` the server has said it has no images of and
+    /// that hold none of Otos's (ADR 0046 §7). Such a row is blank until a listing carries its
+    /// thumbhash, which a busy server can take hours to write, so on screen it is the user's
+    /// work: its original is asked of the window's materializer at the loupe's priority, as
+    /// opening the row asks (`ensureLocal`); the account stages it and offers it to enrichment,
+    /// which renders Otos's products from it (`CatalogStore.originalBecameLocal`), and they
+    /// replace nothing shown (APP-015). One download at a time, in the screen's order, under the
+    /// free-space floor of the staging volume, and ended by the first that fails, as the walk is
+    /// by a server that stops answering. A row off screen is never asked for, and neither is one
+    /// whose original is local already: enrichment renders it.
+    func downloadOriginalsOnScreen(_ ids: [MediaAssetID]) async -> ScreenOriginalsOutcome {
+        guard let originals, !ids.isEmpty else {
+            return .finished(downloaded: 0)
+        }
+        let taking = originalsRequests.value
+        let rows: [SourceProductCandidate]
+        do {
+            rows = try await store.windowReads.sourceRowsWithoutImages(rootPath: rootPath, among: ids)
+        } catch {
+            OtosLog.mediaIO.errorOperation("immich.screenOriginal", phase: "readFailed", fields: [
+                "rootPath": rootPath.rawValue, "error": String(describing: error),
+            ])
+            return .catalogFailed
+        }
+        activity.read(rows: rows.count)
+        guard !rows.isEmpty else {
+            return .finished(downloaded: 0)
+        }
+        let order = Dictionary(ids.enumerated().map { ($1, $0) }, uniquingKeysWith: min)
+        let ordered = rows.sorted { (order[$0.id] ?? .max) < (order[$1.id] ?? .max) }
+        let started = ContinuousClock.now
+        var ledger = FreeSpaceLedger()
+        var downloaded = 0
+        for row in ordered {
+            // A newer ring waits: the next run reads the screen as it is then.
+            guard originalsRequests.value == taking else {
+                break
+            }
+            guard await originals.locality(of: row.id) != .local else {
+                continue
+            }
+            let reported = await Self.reportedCapacity(of: rootPath.url, volumeCapacity)
+            guard ledger.admit(row.byteSize, reported: reported) else {
+                OtosLog.mediaIO.noticeOperation("immich.screenOriginal", phase: "floorHeld", fields: [
+                    "rootPath": rootPath.rawValue, "downloaded": "\(downloaded)", "bytes": "\(row.byteSize)",
+                ])
+                return .floorHeld(downloaded: downloaded)
+            }
+            OtosLog.mediaIO.noticeOperation("immich.screenOriginal", phase: "requested", fields: [
+                "relativePath": row.id.relativePath.rawValue, "reason": "onScreenServerHasNoImages",
+                "bytes": "\(row.byteSize)",
+            ])
+            let outcome = await originals.ensureLocal(MaterializationCoordinator.Request(
+                id: row.id, sourceSize: row.byteSize, isVideo: row.kind == .video, priority: .interactive
+            ))
+            guard outcome.isLocal else {
+                OtosLog.mediaIO.noticeOperation("immich.screenOriginal", phase: "failed", fields: [
+                    "relativePath": row.id.relativePath.rawValue, "outcome": String(describing: outcome),
+                    "downloaded": "\(downloaded)",
+                ])
+                return .failed(downloaded: downloaded)
+            }
+            downloaded += 1
+        }
+        OtosLog.mediaIO.noticeOperation("immich.screenOriginal", phase: "finished", fields: [
+            "rootPath": rootPath.rawValue, "visible": "\(ids.count)", "withoutImages": "\(rows.count)",
+            "downloaded": "\(downloaded)", "elapsedMs": "\(DiagnosticsTiming.milliseconds(since: started))",
+        ])
+        return .finished(downloaded: downloaded)
     }
 
     private struct ProductTally {
