@@ -152,7 +152,7 @@ nonisolated enum DolbyVisionExport {
             return refuse(refusal, original)
         }
         try requireRoom(Int64(plan.outputSize))
-        try MovieContainerWriter.write(plan, to: url)
+        try await MovieContainerWriter.write(plan, to: url)
         OtosLog.mediaIO.noticeOperation("export.dolbyVision", phase: "finish", fields: [
             "name": original.lastPathComponent,
             "samples": "\(addition.suffixes.count)",

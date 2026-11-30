@@ -77,8 +77,9 @@ Re-encode the video alone and rewrite the source's container around it (`MediaFi
   all samples), so a million-sample PCM track costs a few runs.
 - **Trim without an edit**: the same rewrite of the original's samples, no re-encode.
 - **Remove location**: the same rewrite, dropping every box that can carry a place — `meta`,
-  `udta` and `uuid` at any level, timed-metadata tracks, and every top-level box but `ftyp`,
-  `wide`, `moov` and `mdat`. A camera's XML `meta` carries an `ExifGPS` group and its `rtmd`
+  `udta` and `uuid` at any level, every track but video and sound (places ride in timed
+  metadata, a 360 camera's `camm` track, a dashcam's subtitles), and every top-level box but
+  `ftyp`, `wide`, `moov` and `mdat`. A camera's XML `meta` carries an `ExifGPS` group and its `rtmd`
   track per-frame GPS, so a box is dropped whole rather than filtered.
 - **Dolby Vision** is an export's, never a hand-off's (issue #7: "Dolby Vision is an export
   feature"): a re-encode turns the encoder's insertion off, then decodes the encoded video once

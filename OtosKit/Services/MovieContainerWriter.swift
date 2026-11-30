@@ -14,8 +14,8 @@ import Foundation
 ///   early for its decoder's priming — and gets an edit list that shows exactly the window,
 ///   so the tracks stay in step to the tick. With no window every edit list is kept as it is.
 /// - **Metadata**: kept, or dropped for a location removal: every box that can carry a place
-///   (`meta`, `udta` and `uuid` at any level, timed-metadata tracks, and every top-level box
-///   but `ftyp`, `wide`, `moov` and `mdat`).
+///   (`meta`, `udta` and `uuid` at any level, every track but video and sound, and every
+///   top-level box but `ftyp`, `wide`, `moov` and `mdat`).
 ///
 /// Everything else is the original's, byte for byte: `ftyp`, `uuid`, `free`, a camera's XML
 /// `meta`, `mvhd`, each track's boxes and sample entries, and each sample. What moves is
@@ -87,6 +87,8 @@ nonisolated enum MovieContainerWriter {
     ]
     /// The boxes a location removal drops wherever they are.
     private static let placeBearing: Set<MovieBoxType> = [.meta, .userData, .uuid]
+    /// The tracks a location removal keeps.
+    private static let pictureAndSound: Set<MovieBoxType> = [.videoHandler, .soundHandler]
     /// The top-level boxes a location removal keeps.
     private static let bareTopLevel: Set<MovieBoxType> = [.fileType, .wide, .movie, .mediaData]
 
@@ -257,7 +259,9 @@ nonisolated enum MovieContainerWriter {
             tracks.append(resolved)
         }
         if !rewrite.keepsMetadata {
-            tracks.removeAll { $0.original.handler == .metadataHandler }
+            // Places ride in tracks of many handlers (timed metadata, a 360 camera's `camm`, a
+            // dashcam's subtitles): only the picture and the sound are kept.
+            tracks.removeAll { !pictureAndSound.contains($0.original.handler) }
         }
         let chunks = outputChunks(of: tracks)
         let media = mediaPayload(tracks, chunks: chunks)
@@ -461,9 +465,21 @@ nonisolated enum MovieContainerWriter {
         }
     }
 
-    /// Writes `plan` into a new file at `url`. Throws `CancellationError` when the task is
-    /// cancelled, leaving the partial file for the caller's scratch folder to remove.
-    static func write(_ plan: Plan, to url: URL) throws {
+    /// The label of the queue a plan is written on.
+    static let writeQueueLabel = "net.melisma.Otos.movie.write"
+
+    /// Writes `plan` into a new file at `url`, on a queue of its own: the copy blocks its thread
+    /// for as long as gigabytes take to write, which no cooperative-pool thread may (docs/lessons.md).
+    /// Throws `CancellationError` when the task is cancelled, leaving the partial file for the
+    /// caller's scratch folder to remove.
+    @concurrent
+    static func write(_ plan: Plan, to url: URL) async throws {
+        try await withTaskExecutorPreference(DispatchQueue(label: writeQueueLabel, qos: .utility)) {
+            try writeBlocking(plan, to: url)
+        }
+    }
+
+    private static func writeBlocking(_ plan: Plan, to url: URL) throws {
         guard FileManager.default.createFile(atPath: url.path(percentEncoded: false), contents: nil) else {
             throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: url.path(percentEncoded: false)])
         }
@@ -596,7 +612,8 @@ nonisolated enum MovieContainerWriter {
                         try body.append(references(child, in: plan.container, reader: reader))
                     }
                 default:
-                    if plan.isReplacement || keepsMetadataBox(child) {
+                    // A replacement's own metadata boxes give way to the original track's.
+                    if plan.isReplacement ? !placeBearing.contains(child.type) : keepsMetadataBox(child) {
                         body.append(plan.container.data(of: child))
                     }
                 }
@@ -651,13 +668,15 @@ nonisolated enum MovieContainerWriter {
                     for grandchild in try reader.boxes(in: child.payload) {
                         if grandchild.type == .sampleTable {
                             try information.append(sampleTable(plan, reader: reader, chunks: chunks))
-                        } else {
+                        } else if keepsMetadataBox(grandchild) {
                             information.append(plan.container.data(of: grandchild))
                         }
                     }
                     try body.append(box(child.type, information, like: child))
                 default:
-                    body.append(plan.container.data(of: child))
+                    if keepsMetadataBox(child) {
+                        body.append(plan.container.data(of: child))
+                    }
                 }
             }
             return try box(media.type, body, like: media)
@@ -695,6 +714,9 @@ nonisolated enum MovieContainerWriter {
                     try body.append(box(child.type, payload, like: child))
                 case .sampleDependencies where cut:
                     let start = child.payload.lowerBound + 4
+                    guard start + plan.samples.upperBound <= child.end else {
+                        throw MovieContainerRefusal.malformed("sdtp")
+                    }
                     var payload = versionAndFlags(of: child, in: plan.container)
                     payload.append(plan.container.data(start + plan.samples.lowerBound ..< start + plan.samples.upperBound))
                     try body.append(box(child.type, payload, like: child))
@@ -992,7 +1014,7 @@ extension MovieByteReader {
                 let run = try Int(uint32(at: position))
                 let index = try Int(uint32(at: position + 4))
                 position += 8
-                for _ in 0 ..< run where sample < sampleCount {
+                for _ in 0 ..< min(run, sampleCount - sample) {
                     indices[sample] = index
                     sample += 1
                 }
@@ -1042,7 +1064,8 @@ extension MovieByteReader {
                 }
                 values.append(value)
             }
-            for offset in 0 ..< pattern.samples where sample < sampleCount && !values.isEmpty {
+            guard !values.isEmpty else { continue }
+            for offset in 0 ..< min(pattern.samples, sampleCount - sample) {
                 indices[sample] = values[offset % values.count]
                 sample += 1
             }

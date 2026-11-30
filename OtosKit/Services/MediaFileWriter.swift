@@ -227,8 +227,13 @@ nonisolated enum MediaFileWriter {
             return track.timing().presentationTimes.sorted().map {
                 delay + CMTime(value: CMTimeValue($0 - mediaStart), timescale: CMTimeScale(track.mediaTimescale))
             }
-        } catch {
+        } catch let refusal as MovieContainerRefusal {
             // Two video tracks: the rewrite refuses the container, and the grid stands in.
+            OtosLog.mediaIO.noticeOperation("video.write", phase: "frameStartsUnread", fields: [
+                "reason": refusal.diagnosticName,
+            ])
+            return nil
+        } catch {
             return nil
         }
     }
@@ -311,7 +316,7 @@ nonisolated enum MediaFileWriter {
             let tracks = original.tracks.indices.compactMap { index -> MovieContainerWriter.Track? in
                 index == videoIndex ? replacement : MovieContainerWriter.Track(source: .original(index: index))
             }
-            try rewrite(original, tracks: tracks, window: window, job: job)
+            try await rewrite(original, tracks: tracks, window: window, job: job)
             return "rewrite"
         } catch let refusal as MovieContainerRefusal {
             OtosLog.mediaIO.errorOperation("video.write", phase: "containerRefused", fields: [
@@ -336,11 +341,19 @@ nonisolated enum MediaFileWriter {
             let frames = try await DolbyVisionExport.metadataFrames(asset: asset, video: video, timeRange: nil, progress: job.progress)
             return try DolbyVisionExport.addition(frames, to: track, samples: 0 ..< track.sampleCount, in: movie)
         } catch let refusal as DolbyVisionExport.Refusal {
-            OtosLog.mediaIO.errorOperation("video.write", phase: "dolbyVisionRefused", fields: [
-                "name": job.original.lastPathComponent, "reason": refusal.diagnosticName,
-            ])
+            logDolbyVisionRefused(refusal.diagnosticName, job)
+            return nil
+        } catch let refusal as MovieContainerRefusal {
+            // A structure Dolby Vision cannot read costs the metadata, not the rewrite.
+            logDolbyVisionRefused(refusal.diagnosticName, job)
             return nil
         }
+    }
+
+    private static func logDolbyVisionRefused(_ reason: String, _ job: VideoJob) {
+        OtosLog.mediaIO.errorOperation("video.write", phase: "dolbyVisionRefused", fields: [
+            "name": job.original.lastPathComponent, "reason": reason,
+        ])
     }
 
     /// Cuts the job's range (or keeps it whole while dropping metadata) without re-encoding,
@@ -358,7 +371,7 @@ nonisolated enum MediaFileWriter {
                 tracks[videoIndex].sampleSuffixes = addition.suffixes
                 tracks[videoIndex].sampleEntryBoxes = addition.entryBoxes
             }
-            try rewrite(container, tracks: tracks, window: window, job: job)
+            try await rewrite(container, tracks: tracks, window: window, job: job)
             return "rewrite"
         } catch let refusal as MovieContainerRefusal {
             OtosLog.mediaIO.errorOperation("video.write", phase: "containerRefused", fields: [
@@ -396,11 +409,15 @@ nonisolated enum MediaFileWriter {
             let frames = try await DolbyVisionExport.metadataFrames(
                 asset: job.asset, video: video, timeRange: timeRange, progress: job.progress
             )
-            return try DolbyVisionExport.addition(frames, to: track, samples: samples, in: container)
+            do {
+                return try DolbyVisionExport.addition(frames, to: track, samples: samples, in: container)
+            } catch let refusal as MovieContainerRefusal {
+                // A structure Dolby Vision cannot read costs the metadata, not the rewrite.
+                logDolbyVisionRefused(refusal.diagnosticName, job)
+                return nil
+            }
         } catch let refusal as DolbyVisionExport.Refusal {
-            OtosLog.mediaIO.errorOperation("video.write", phase: "dolbyVisionRefused", fields: [
-                "name": job.original.lastPathComponent, "reason": refusal.diagnosticName,
-            ])
+            logDolbyVisionRefused(refusal.diagnosticName, job)
             return nil
         }
     }
@@ -426,13 +443,13 @@ nonisolated enum MediaFileWriter {
     /// room for the exact size, and writes the file.
     private static func rewrite(
         _ container: MovieContainer, tracks: [MovieContainerWriter.Track], window: MovieWindow?, job: VideoJob
-    ) throws {
+    ) async throws {
         let plan = try MovieContainerWriter.plan(container, MovieContainerWriter.Rewrite(
             tracks: tracks, window: window, keepsMetadata: !job.removingLocation
         ))
         try job.requireRoom(Int64(plan.outputSize))
         do {
-            try MovieContainerWriter.write(plan, to: job.url)
+            try await MovieContainerWriter.write(plan, to: job.url)
         } catch {
             throw FreeSpaceFloor.refusedForSpace(error) ? WriteError.outOfSpace : error
         }

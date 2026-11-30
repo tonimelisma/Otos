@@ -160,6 +160,77 @@ struct EditedVideoExportTests {
     }
 
     // Validates: MED-006
+    /// A track that carries places under another handler — a 360 camera's `camm` motion and
+    /// GPS track — is dropped too: removing location keeps the picture and the sound alone.
+    @Test func removingLocationDropsATrackOfAnyOtherHandler() async throws {
+        var clip = GeneratedVideoClip()
+        clip.withTimedMetadata = true
+        let directory = try makeTestDirectory()
+        let original = directory.appending(path: "camera.mp4")
+        try await clip.write(to: original)
+        // Relabel the timed-metadata track's handler as Google's camera motion metadata.
+        var bytes = try Data(contentsOf: original)
+        let container = try MovieContainer(bytes: bytes)
+        let track = try #require(container.tracks.first { $0.handler == .metadataHandler })
+        let reader = MovieByteReader(bytes)
+        let handler = try reader.child(.handler, of: reader.boxes(in: track.media.payload))
+        bytes.replaceSubrange(handler.payload.lowerBound + 8 ..< handler.payload.lowerBound + 12, with: Data("camm".utf8))
+        try bytes.write(to: original)
+        var settings = ExportSettings.default
+        settings.removesLocation = true
+        let outcome = try await MediaExporter.export(
+            item(at: original, in: directory, recipe: EditRecipe(trimStart: 0.2)), settings: settings,
+            to: makeFolder(in: directory), materialization: localOriginals, volumeCapacity: ampleVolumeCapacity
+        )
+        guard case let .exported(exported) = outcome else {
+            Issue.record("export ended \(outcome)")
+            return
+        }
+        #expect(try MovieContainer(contentsOf: exported).tracks.map(\.handler) == [.videoHandler, .soundHandler])
+    }
+
+    // Validates: MED-006
+    /// A sample-to-group run longer than the track ends with the track's samples: a table that
+    /// claims four billion samples is read in no more steps than the track has.
+    @Test func aSampleGroupRunEndsWithTheTrack() throws {
+        var payload = Data([0, 0, 0, 0]) + Data("roll".utf8)
+        payload.appendBigEndian(UInt32(1))
+        payload.appendBigEndian(UInt32.max)
+        payload.appendBigEndian(UInt32(1))
+        var box = Data()
+        box.appendBigEndian(UInt32(8 + payload.count))
+        box.append(Data("sbgp".utf8))
+        box.append(payload)
+        let reader = MovieByteReader(box)
+        let parsed = try #require(try reader.boxes(in: 0 ..< box.count).first)
+        let start = ContinuousClock.now
+        let groups = try reader.sampleGroups(parsed, sampleCount: 3)
+        #expect(groups.indices == [1, 1, 1])
+        // time: measurement — four billion steps take minutes; three take microseconds.
+        #expect(ContinuousClock.now - start < .seconds(1))
+    }
+
+    // Validates: MED-006
+    /// ProRes is written in QuickTime whatever the source's extension, since MPEG-4 cannot
+    /// carry it; HEVC and H.264 keep the source's container.
+    @Test func proResIsWrittenInQuickTime() {
+        let source = VideoEncodingFormat.Source(
+            codec: kCMVideoCodecType_AppleProRes422HQ, bitsPerComponent: 10, chromaFormat: 2, fullRange: false,
+            bitsPerSecond: 700_000_000, frameRate: 30, uprightSize: CGSize(width: 1920, height: 1080)
+        )
+        var configuration = AVVideoComposition.Configuration()
+        configuration.renderSize = CGSize(width: 1920, height: 1080)
+        configuration.frameDuration = CMTime(value: 1, timescale: 30)
+        let composition = AVVideoComposition(configuration: configuration)
+        #expect(VideoEncodingFormat.matching(source, composition: composition, fileType: .mp4).fileType == .mov)
+        let hevc = VideoEncodingFormat.Source(
+            codec: kCMVideoCodecType_HEVC, bitsPerComponent: 10, chromaFormat: 1, fullRange: false,
+            bitsPerSecond: 50_000_000, frameRate: 30, uprightSize: CGSize(width: 1920, height: 1080)
+        )
+        #expect(VideoEncodingFormat.matching(hevc, composition: composition, fileType: .mp4).fileType == .mp4)
+    }
+
+    // Validates: MED-006
     /// Cancelled while it encodes, the export stops there and leaves nothing in the folder.
     @Test func cancellingWhileEncodingLeavesNoFile() async throws {
         let directory = try makeTestDirectory()

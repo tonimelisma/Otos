@@ -80,11 +80,21 @@ nonisolated enum VideoEncoder {
         ])
         output.videoComposition = composition
         output.alwaysCopiesSampleData = false
+        // AVFoundation raises rather than throws for an output or input it cannot take.
+        guard reader.canAdd(output) else {
+            throw EncodeError.readerFailed("cannot add the composition's output")
+        }
         reader.add(output)
 
         let writer = try AVAssetWriter(outputURL: url, fileType: format.fileType)
+        guard writer.canApply(outputSettings: format.outputSettings, forMediaType: .video) else {
+            throw EncodeError.writerFailed("cannot encode \(format.codec.rawValue) in \(format.fileType.rawValue)")
+        }
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: format.outputSettings)
         input.expectsMediaDataInRealTime = false
+        guard writer.canAdd(input) else {
+            throw EncodeError.writerFailed("cannot add the video input")
+        }
         writer.add(input)
         guard reader.startReading() else {
             throw EncodeError.readerFailed(String(describing: reader.error))
@@ -184,21 +194,37 @@ nonisolated struct VideoEncodingFormat: Equatable, Sendable {
         /// The source's frame as displayed, which the bitrate scales from.
         let uprightSize: CGSize
 
+        /// The whole file's rate, which bounds the video's from above, for a track AVFoundation
+        /// reports no rate for.
+        private static func fileBitsPerSecond(_ track: AVAssetTrack, seconds: Double) throws -> Int {
+            guard let url = (track.asset as? AVURLAsset)?.url, seconds > 0 else {
+                throw VideoEditComposition.CompositionError.noVideoTrack
+            }
+            let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            return Int(Double(size) * 8 / seconds)
+        }
+
         static func read(_ track: AVAssetTrack, facts: VideoTrackFacts) async throws -> Source {
-            let (formats, rate, fps) = try await track.load(.formatDescriptions, .estimatedDataRate, .nominalFrameRate)
+            let (formats, rate, fps, range) = try await track.load(
+                .formatDescriptions, .estimatedDataRate, .nominalFrameRate, .timeRange
+            )
             guard let format = formats.first else {
                 throw VideoEditComposition.CompositionError.noVideoTrack
             }
             let extensions = CMFormatDescriptionGetExtensions(format) as? [String: Any] ?? [:]
             let atoms = extensions[kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms as String] as? [String: Any] ?? [:]
-            // HEVCDecoderConfigurationRecord: chroma_format_idc is the low 2 bits of byte 16.
-            let chroma = (atoms["hvcC"] as? Data).flatMap { $0.count > 16 ? Int($0[$0.startIndex + 16] & 0x03) : nil } ?? 1
+            // HEVCDecoderConfigurationRecord: chroma_format_idc is the low 2 bits of byte 16,
+            // bitDepthLumaMinus8 the low 3 of byte 17.
+            let hevc = atoms["hvcC"] as? Data
+            let chroma = hevc.flatMap { $0.count > 16 ? Int($0[$0.startIndex + 16] & 0x03) : nil } ?? 1
+            let hevcBits = hevc.flatMap { $0.count > 17 ? Int($0[$0.startIndex + 17] & 0x07) + 8 : nil }
+            let bitsPerSecond = try rate > 0 ? Int(rate) : fileBitsPerSecond(track, seconds: range.duration.seconds)
             return Source(
                 codec: CMFormatDescriptionGetMediaSubType(format),
-                bitsPerComponent: extensions[kCMFormatDescriptionExtension_BitsPerComponent as String] as? Int ?? 8,
+                bitsPerComponent: extensions[kCMFormatDescriptionExtension_BitsPerComponent as String] as? Int ?? hevcBits ?? 8,
                 chromaFormat: chroma,
                 fullRange: facts.fullRange,
-                bitsPerSecond: Int(rate),
+                bitsPerSecond: bitsPerSecond,
                 frameRate: fps,
                 uprightSize: facts.uprightSize
             )
@@ -223,7 +249,9 @@ nonisolated struct VideoEncodingFormat: Equatable, Sendable {
         let bitrate = VideoBitrate.target(
             sourceBitsPerSecond: source.bitsPerSecond, sourceSize: source.uprightSize, outputSize: size
         )
-        func format(_ codec: AVVideoCodecType, profile: String?, pixelFormat: OSType, bitrate: Int?) -> VideoEncodingFormat {
+        func format(
+            fileType: AVFileType = fileType, _ codec: AVVideoCodecType, profile: String?, pixelFormat: OSType, bitrate: Int?
+        ) -> VideoEncodingFormat {
             VideoEncodingFormat(
                 codec: codec, profile: profile, pixelFormat: pixelFormat, size: size, frameRate: source.frameRate,
                 colorPrimaries: composition.colorPrimaries, transferFunction: transfer,
@@ -232,11 +260,11 @@ nonisolated struct VideoEncodingFormat: Equatable, Sendable {
         }
         if let proRes = proResCodecs[source.codec] {
             let fourFourFour = proRes == .proRes4444 || proRes.rawValue == "ap4x"
-            return format(
-                proRes, profile: nil,
-                pixelFormat: fourFourFour ? kCVPixelFormatType_4444AYpCbCr16 : kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange,
-                bitrate: nil
-            )
+            // MPEG-4 cannot carry ProRes: it is written in QuickTime.
+            return format(fileType: .mov,
+                          proRes, profile: nil,
+                          pixelFormat: fourFourFour ? kCVPixelFormatType_4444AYpCbCr16 : kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange,
+                          bitrate: nil)
         }
         if source.codec == kCMVideoCodecType_H264, !tenBit {
             return format(
@@ -261,25 +289,29 @@ nonisolated struct VideoEncodingFormat: Equatable, Sendable {
         return format(.hevc, profile: profile as String, pixelFormat: pixelFormat, bitrate: bitrate)
     }
 
-    /// `AVAssetWriterInput`'s output settings for this encoding.
+    /// `AVAssetWriterInput`'s output settings for this encoding. ProRes takes no compression
+    /// properties: its flavour sets them, and an encoder may refuse any it does not know
+    /// (CI's runner raised on an expected frame rate for ProRes 422 HQ).
     var outputSettings: [String: Any] {
-        var compression: [String: Any] = [AVVideoExpectedSourceFrameRateKey: max(1, Int(frameRate.rounded()))]
-        if let profile {
-            compression[AVVideoProfileLevelKey] = profile
-        }
-        if let bitsPerSecond {
-            compression[AVVideoAverageBitRateKey] = bitsPerSecond
-        }
-        if codec == .hevc {
-            // Dolby Vision is added after the encode, for every chroma format alike.
-            compression[kVTCompressionPropertyKey_HDRMetadataInsertionMode as String] = kVTHDRMetadataInsertionMode_None
-        }
         var settings: [String: Any] = [
             AVVideoCodecKey: codec,
             AVVideoWidthKey: Int(size.width),
             AVVideoHeightKey: Int(size.height),
-            AVVideoCompressionPropertiesKey: compression,
         ]
+        if codec == .hevc || codec == .h264 {
+            var compression: [String: Any] = [AVVideoExpectedSourceFrameRateKey: max(1, Int(frameRate.rounded()))]
+            if let profile {
+                compression[AVVideoProfileLevelKey] = profile
+            }
+            if let bitsPerSecond {
+                compression[AVVideoAverageBitRateKey] = bitsPerSecond
+            }
+            if codec == .hevc {
+                // Dolby Vision is added after the encode, for every chroma format alike.
+                compression[kVTCompressionPropertyKey_HDRMetadataInsertionMode as String] = kVTHDRMetadataInsertionMode_None
+            }
+            settings[AVVideoCompressionPropertiesKey] = compression
+        }
         if let colorPrimaries, let transferFunction, let yCbCrMatrix {
             settings[AVVideoColorPropertiesKey] = [
                 AVVideoColorPrimariesKey: colorPrimaries,
