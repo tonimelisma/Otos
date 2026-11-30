@@ -47,8 +47,8 @@
         /// `0` to `1`: how far down every scroll view in the window is scrolled before the
         /// capture, so a design pass can see a list past its first screen. Default 0.
         static let scrollVariable = "OTOS_SMOKE_CAPTURE_SCROLL_FRACTION"
-        /// How far into the grid's order the Edit view looks for a still to open, and the
-        /// library view waits for thumbnails.
+        /// How far into the grid's order the Edit views look for a still or a video to open,
+        /// and the library view waits for thumbnails.
         static let editorSearchLimit = 24
 
         /// A view a capture walk shows, by the name `script/app-capture.sh` gives it.
@@ -62,6 +62,9 @@
             /// The library's grid with the Edit pane open on the first still near the top of
             /// its order. Nothing is edited: opening the pane writes no recipe.
             case edit
+            /// The same with the Edit pane open on the first video, its Source line naming
+            /// what was detected (ADR 0071).
+            case editVideo = "edit-video"
         }
 
         enum Appearance: String, Sendable {
@@ -136,7 +139,7 @@
         static func selection(for view: View, in state: CatalogWindowState, today: CalendarDay) -> SidebarSelection? {
             let request: SmokeLibrarySelection.Request
             switch view {
-            case .library, .edit:
+            case .library, .edit, .editVideo:
                 guard state.mediaEmptyState != .loadingCatalog, let library = state.libraries.first else {
                     return nil
                 }
@@ -329,7 +332,7 @@
             guard let chosen, let model = owner() else {
                 return false
             }
-            if view != .edit {
+            if view != .edit, view != .editVideo {
                 model.setInspectorPane(nil)
             }
             model.selectSidebar(chosen)
@@ -340,11 +343,11 @@
                     return false
                 }
                 return await gridThumbnailsRendered(in: owner)
-            case .edit:
+            case .edit, .editVideo:
                 guard await isReady(for: view, in: owner, awaitsStory: awaitsStory) else {
                     return false
                 }
-                return await openEditor(in: owner)
+                return await openEditor(video: view == .editVideo, in: owner)
             case .places, .onThisDay, .duplicates:
                 return true
             }
@@ -450,7 +453,7 @@
         @MainActor
         private static func shows(_ view: View, _ model: CatalogWindowViewModel) -> Bool {
             switch view {
-            case .library, .edit:
+            case .library, .edit, .editVideo:
                 model.showsSelectedScope && model.queryDescriptor.scope.detailSurface == nil
             case .places:
                 model.showsPlacesMap
@@ -461,13 +464,13 @@
             }
         }
 
-        /// Selects the first still near the top of the grid and opens the Edit pane on it;
-        /// returns once the pane has the photo's histogram, the last of the facts it draws
-        /// that opening the photo publishes, or false (and says why) when there is no still
-        /// to open or the window went. The window model is asked for through `owner` at each
-        /// step, so no wait holds it.
+        /// Selects the first still (or video) near the top of the grid and opens the Edit pane
+        /// on it; returns once the pane has its histogram and, for a video, its detected source
+        /// — the last of the facts it draws that opening it publishes — or false (and says
+        /// why) when there is none to open or the window went. The window model is asked for
+        /// through `owner` at each step, so no wait holds it.
         @MainActor
-        private static func openEditor(in owner: @escaping @MainActor () -> CatalogWindowViewModel?) async -> Bool {
+        private static func openEditor(video: Bool, in owner: @escaping @MainActor () -> CatalogWindowViewModel?) async -> Bool {
             guard let start = owner().map({
                 (Array($0.parts.mediaGrid.orderedAssetIDs.prefix(editorSearchLimit)), $0.tileDetailReader)
             }) else {
@@ -483,8 +486,11 @@
                 )
                 return false
             }
-            guard let photo = candidates.first(where: { details[$0].map { $0.bestKind != .video } ?? false }) else {
-                OtosLog.app.error("op=smoke.capture phase=failed reason=noStillToEdit candidates=\(candidates.count, privacy: .public)")
+            guard let photo = candidates.first(where: { details[$0].map { ($0.bestKind == .video) == video } ?? false }) else {
+                let reason = video ? "noVideoToEdit" : "noStillToEdit"
+                OtosLog.app.error(
+                    "op=smoke.capture phase=failed reason=\(reason, privacy: .public) candidates=\(candidates.count, privacy: .public)"
+                )
                 return false
             }
             guard let model = owner() else {
@@ -496,7 +502,8 @@
                 owner().map { model in
                     let session = model.editSession
                     let isTarget = session.editTarget?.id == photo
-                    return (shown: isTarget && session.editHistogram != nil, unreadable: isTarget && session.isOriginalUnreadable)
+                    let facts = session.editHistogram != nil && (!video || session.editPhotoFacts?.videoSource != nil)
+                    return (shown: isTarget && facts, unreadable: isTarget && session.isOriginalUnreadable)
                 }
             }
             var saidUnreadable = false

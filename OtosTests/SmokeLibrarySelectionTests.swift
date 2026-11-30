@@ -103,13 +103,15 @@ struct SmokeLibrarySelectionTests {
 
         let walk = SmokeWindowCapture.plan(environment: [
             SmokeWindowCapture.pathVariable: "/tmp/captures",
-            SmokeWindowCapture.viewsVariable: "library, edit",
+            SmokeWindowCapture.viewsVariable: "library, edit, edit-video",
         ])
         #expect(walk == .steps([
             .init(view: .library, appearance: .light, path: "/tmp/captures/library-light-rendering.png"),
             .init(view: .library, appearance: .dark, path: "/tmp/captures/library-dark-rendering.png"),
             .init(view: .edit, appearance: .light, path: "/tmp/captures/edit-light-rendering.png"),
             .init(view: .edit, appearance: .dark, path: "/tmp/captures/edit-dark-rendering.png"),
+            .init(view: .editVideo, appearance: .light, path: "/tmp/captures/edit-video-light-rendering.png"),
+            .init(view: .editVideo, appearance: .dark, path: "/tmp/captures/edit-video-dark-rendering.png"),
         ]))
 
         #expect(SmokeWindowCapture.plan(environment: [:]) == SmokeWindowCapture.Plan.none)

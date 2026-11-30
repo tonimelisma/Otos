@@ -41,21 +41,13 @@ nonisolated struct LogConversion: Equatable, Sendable {
         self.gamut = gamut
     }
 
-    /// The conversion a video's frames go through: the person's choice when there is one
-    /// (`EditRecipe.logEncoding`), else what its file records; nil for a clip shown as
-    /// recorded.
-    init?(recorded: LogEncoding?, choice: LogEncodingChoice?) {
-        switch choice {
-        case .asRecorded?:
+    /// The conversion a video's frames go through for its source (ADR 0071): a log source's,
+    /// detected or chosen; nil for any other, drawn as recorded.
+    init?(_ source: VideoSource) {
+        guard case let .log(encoding) = source else {
             return nil
-        case let .encoding(chosen)?:
-            self.init(chosen)
-        case nil:
-            guard let recorded else {
-                return nil
-            }
-            self.init(recorded)
         }
+        self.init(encoding)
     }
 
     /// The frame as HLG. `frame` is the decoded frame as Core Image makes it from the pixel

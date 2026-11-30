@@ -12,8 +12,8 @@ import OSLog
 /// no adjustment — upright, turned, flipped and cropped as the recipe frames them, a camera log
 /// clip converted to HLG (ADR 0066) — the picture the edit acts on.
 ///
-/// A clip that already carries Dolby Vision was graded for HDR display by its camera and is left as
-/// it is: Auto makes no tone change there.
+/// A clip whose source is Finished (ADR 0071) — HDR carrying Dolby Vision, PQ, a phone's HDR, or
+/// one the person marked so — is left as it is: Auto makes no tone change there.
 ///
 /// An SDR video is fitted as a photo is, to the median of Apple's Auto over its frames. An HDR
 /// video (HLG or PQ, which Core Image decodes alike, with reference white at 1.0; a log clip,
@@ -50,25 +50,27 @@ nonisolated enum VideoAutoAdjustment {
         let asset = AVURLAsset(url: url)
         let track = try await VideoTrackFacts.read(asset)
         let base = recipe.autoBase
-        // A camera log clip is drawn converted to HLG as recorded or chosen (ADR 0066): Auto reads
-        // that picture.
-        let isLog = LogConversion(recorded: track.logEncoding, choice: base.logEncoding) != nil
+        // What the recording is, detected or overridden (ADR 0071). A camera log clip is drawn
+        // converted to HLG (ADR 0066): Auto reads that picture.
+        let source = track.source(base.source)
+        let sourceFields = ["source": source.logValue, "sourceChosen": base.source != nil ? "true" : "false"]
+        let isLog = LogConversion(source) != nil
         let transfer = isLog ? AVVideoTransferFunction_ITU_R_2100_HLG : track.colorTransferFunction
         let isHDR = isHDR(transferFunction: transfer)
-        // A clip the camera already graded for HDR display — one carrying Dolby Vision, as every
-        // iPhone HDR clip does — keeps its look: Auto makes no tone change (owner, 2026-11-29,
-        // ADR 0068). The iPhone profile the HDR match aims at is measured from such clips.
-        if track.carriesDolbyVision, !isLog {
+        // A finished clip — one carrying Dolby Vision, as every iPhone HDR clip does, or marked so —
+        // keeps its look: Auto makes no tone change (owner, 2026-11-29 and 2026-11-30). The iPhone
+        // profile the HDR match aims at is measured from such clips.
+        if source == .finished {
             let reading = AutoAdjustmentReading(
                 result: AutoAdjustmentResult(recipe: base, deltaE: 0, renders: 0, developments: 0, stages: []),
                 apple: nil,
                 frames: 0,
                 analysis: ContinuousClock.now - start,
                 fit: .zero,
-                leftAsGraded: true
+                leftFinished: true
             )
-            OtosLog.rendering.noticeOperation("edit.auto", phase: "read", fields: reading.logFields.merging([
-                "kind": "dolbyVision", "transfer": transfer ?? "unknown", "path": url.path(percentEncoded: false),
+            OtosLog.rendering.noticeOperation("edit.auto", phase: "read", fields: reading.logFields.merging(sourceFields) { $1 }.merging([
+                "kind": "finished", "transfer": transfer ?? "unknown", "path": url.path(percentEncoded: false),
             ]) { $1 })
             return reading
         }
@@ -135,7 +137,7 @@ nonisolated enum VideoAutoAdjustment {
             )
             reading = AutoAdjustmentReading(result: result, apple: apple, frames: frames.count, analysis: analysed - start, fit: ContinuousClock.now - analysed)
         }
-        OtosLog.rendering.noticeOperation("edit.auto", phase: "read", fields: reading.logFields.merging([
+        OtosLog.rendering.noticeOperation("edit.auto", phase: "read", fields: reading.logFields.merging(sourceFields) { $1 }.merging([
             "kind": isHDR ? "hdrVideo" : "sdrVideo",
             "transfer": transfer ?? "unknown",
             "frame": "\(Int(mosaic.extent.width))x\(Int(mosaic.extent.height))",

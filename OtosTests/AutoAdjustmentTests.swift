@@ -76,17 +76,17 @@ struct AutoAdjustmentTests {
 
     // Validates: APP-105
     /// Auto sets every adjustment but straighten and crop: what it starts from keeps the turn,
-    /// flip, straighten, crop, trim and how a log recording is read, and nothing else.
+    /// flip, straighten, crop, trim and the source override, and nothing else.
     @Test func autoKeepsGeometryAndTrimAndNothingElse() {
         let crop = EditCrop(left: 0.1, top: 0.2, width: 0.5, height: 0.6)
         let edited = EditRecipe(
             exposure: 1, contrast: 20, highlights: -30, shadows: 10, temperature: 4000, tint: 5,
             vibrance: 7, saturation: 3, vignette: -20, sharpening: 40, noiseReduction: 30,
             lensCorrection: false, quarterTurns: 1, flipHorizontal: true, straighten: 2.5,
-            crop: crop, trimStart: 1, trimEnd: 4, logEncoding: .asRecorded
+            crop: crop, trimStart: 1, trimEnd: 4, source: .neutral
         )
         let expected = EditRecipe(
-            quarterTurns: 1, flipHorizontal: true, straighten: 2.5, crop: crop, trimStart: 1, trimEnd: 4, logEncoding: .asRecorded
+            quarterTurns: 1, flipHorizontal: true, straighten: 2.5, crop: crop, trimStart: 1, trimEnd: 4, source: .neutral
         )
         #expect(edited.autoBase == expected)
     }
@@ -188,10 +188,10 @@ struct AutoAdjustmentTests {
     }
 
     // Validates: APP-105
-    /// A clip its camera graded for HDR display — Dolby Vision, as every iPhone HDR clip is — keeps
-    /// its look: Auto makes no tone change and keeps the clip's framing. The same clip without
-    /// Dolby Vision gets the HDR match.
-    @Test func aDolbyVisionClipIsLeftAsGraded() async throws {
+    /// A finished clip — Dolby Vision, as every iPhone HDR clip is — keeps its look: Auto makes
+    /// no tone change and keeps the clip's framing. The same clip without Dolby Vision is a
+    /// camera's neutral HLG and gets the HDR match.
+    @Test func aFinishedClipIsLeftAsItIs() async throws {
         let directory = try makeTestDirectory()
         let graded = directory.appending(path: "graded.mp4")
         var withDolbyVision = GeneratedVideoClip()
@@ -202,9 +202,31 @@ struct AutoAdjustmentTests {
 
         let reading = try await VideoAutoAdjustment.read(graded, recipe: EditRecipe(exposure: 1, quarterTurns: 1))
 
-        #expect(reading.leftAsGraded)
+        #expect(reading.leftFinished)
         #expect(reading.recipe == EditRecipe(quarterTurns: 1))
-        #expect(try await !VideoAutoAdjustment.read(camera, recipe: .neutral).leftAsGraded)
+        #expect(try await !VideoAutoAdjustment.read(camera, recipe: .neutral).leftFinished)
+    }
+
+    // Validates: APP-105
+    /// The source override decides both ways: a Dolby Vision clip overridden as Neutral HLG gets
+    /// the HDR match, and a camera's HLG overridden as Finished gets no tone change.
+    @Test func autoFollowsTheSourceOverride() async throws {
+        let directory = try makeTestDirectory()
+        let graded = directory.appending(path: "graded.mp4")
+        var withDolbyVision = GeneratedVideoClip()
+        withDolbyVision.picture = .hlgWithDolbyVision
+        try await withDolbyVision.write(to: graded)
+        let camera = directory.appending(path: "camera.mp4")
+        try await GeneratedVideoClip().write(to: camera)
+
+        let neutral = try await VideoAutoAdjustment.read(graded, recipe: EditRecipe(source: .neutral))
+        #expect(!neutral.leftFinished)
+        #expect(neutral.apple == nil, "read as HDR")
+        #expect(neutral.recipe.source == .neutral)
+
+        let finished = try await VideoAutoAdjustment.read(camera, recipe: EditRecipe(exposure: 1, quarterTurns: 1, source: .finished))
+        #expect(finished.leftFinished)
+        #expect(finished.recipe == EditRecipe(quarterTurns: 1, source: .finished))
     }
 
     // Validates: APP-105

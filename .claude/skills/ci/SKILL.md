@@ -70,7 +70,7 @@ wait for a CI notification: a green run may never send one.
 
 Shard 3 of a full-tier run launches the dev build it tested, once per appearance, on a
 library of generated media, and writes its window in each view (the library's grid, Places, On This Day, Duplicates, and
-the Edit pane), light and dark (`script/app-capture.sh`), as the artifact
+the Edit pane on a still and on a video), light and dark (`script/app-capture.sh`), as the artifact
 `app-captures-<run>-<attempt>`. The window is zoomed to the runner's 1024 × 768 screen
 and drawn inactive (a shell-launched app cannot take activation: gray window buttons, a
 dimmed toolbar), and the grid is captured once the items at its top have their thumbnails.
@@ -82,7 +82,7 @@ them into the scratchpad and read the PNGs:
     gh api repos/tonimelisma/Otos/actions/runs/<run>/artifacts --jq '.artifacts[] | "\(.id) \(.name)"'
     gh api repos/tonimelisma/Otos/actions/artifacts/<id>/zip > <scratchpad>/captures.zip
 
-`<view>-<appearance>.png` (`library`, `places`, `on-this-day`, `duplicates`, `edit`) is
+`<view>-<appearance>.png` (`library`, `places`, `on-this-day`, `duplicates`, `edit`, `edit-video`) is
 the window as the screen composes it (`screencapture`); `<view>-<appearance>-rendering.png`
 is the app's own `cacheDisplay` rendering, which leaves out layer-backed content (the
 grid's tiles, the map) and the toolbar. For a branch whose CI built no app (the

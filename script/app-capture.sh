@@ -5,8 +5,8 @@
 #   script/app-capture.sh <Otos.app> <output folder> [photos [view...]]
 #
 # The views: `library` (the library's grid), `places` (the map), `on-this-day`, `duplicates`,
-# and `edit` (the grid with the Edit pane open on its first still); all of them unless some
-# are named.
+# `edit` (the grid with the Edit pane open on its first still) and `edit-video` (the same on its
+# first video, showing its Source line); all of them unless some are named.
 # People is not captured: the generated photos hold no faces. The
 # library's photos include what each view needs: some with GPS, some on today's day in past
 # years, an exact copy and a re-encoded version (script/sandbox-library-media.swift).
@@ -36,7 +36,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$ROOT_DIR/script/lib/run-context.sh"
 
 usage() {
-  echo "usage: script/app-capture.sh <Otos.app> <output folder> [photos [library|places|on-this-day|duplicates|edit]...]" >&2
+  echo "usage: script/app-capture.sh <Otos.app> <output folder> [photos [library|places|on-this-day|duplicates|edit|edit-video]...]" >&2
   exit 2
 }
 [[ $# -ge 2 ]] || usage
@@ -46,11 +46,11 @@ PHOTOS="${3:-120}"
 [[ "$PHOTOS" =~ ^[1-9][0-9]*$ ]] || usage
 shift $(( $# >= 3 ? 3 : 2 ))
 VIEWS=("$@")
-[[ ${#VIEWS[@]} -gt 0 ]] || VIEWS=(library places on-this-day duplicates edit)
+[[ ${#VIEWS[@]} -gt 0 ]] || VIEWS=(library places on-this-day duplicates edit edit-video)
 
 for view in "${VIEWS[@]}"; do
   case "$view" in
-    library | places | on-this-day | duplicates | edit) ;;
+    library | places | on-this-day | duplicates | edit | edit-video) ;;
     *) echo "op=appCapture phase=failed reason=unknownView view=$view" >&2; usage ;;
   esac
 done

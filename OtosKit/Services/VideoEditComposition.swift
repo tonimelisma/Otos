@@ -37,7 +37,7 @@ nonisolated enum VideoEditComposition {
     /// The composition for a video whose track facts are already read: built at once, so a
     /// player can take a new one for every change of the edit.
     static func make(for track: VideoTrackFacts, recipe: EditRecipe) -> AVVideoComposition? {
-        let conversion = LogConversion(recorded: track.logEncoding, choice: recipe.logEncoding)
+        let conversion = LogConversion(track.source(recipe.source))
         guard recipe.editsPixels || conversion != nil else {
             return nil
         }
@@ -148,6 +148,22 @@ nonisolated struct VideoTrackFacts: Equatable, Sendable {
     /// The stream already carries Dolby Vision (`DolbyVisionExport.carriesDolbyVision`): the
     /// camera graded it for HDR display, as an iPhone does every HDR clip.
     var carriesDolbyVision = false
+    /// The maker the file records (MediaMetadata's `Camera.make`); nil when it records none,
+    /// or for an asset that is not a local file.
+    var cameraMake: String?
+
+    /// What the source stage detects for the recording (ADR 0071).
+    var detectedSource: VideoSource {
+        VideoSource.detected(
+            logEncoding: logEncoding, transferFunction: colorTransferFunction,
+            carriesDolbyVision: carriesDolbyVision, cameraMake: cameraMake
+        )
+    }
+
+    /// The recording's source with the recipe's override (`EditRecipe.source`).
+    func source(_ choice: VideoSourceChoice?) -> VideoSource {
+        detectedSource.overridden(by: choice)
+    }
 
     var uprightSize: CGSize {
         VideoEditComposition.uprightSize(naturalSize: naturalSize, preferredTransform: preferredTransform)
@@ -166,7 +182,7 @@ nonisolated struct VideoTrackFacts: Equatable, Sendable {
         return CGColorSpace(name: CGColorSpace.itur_709) ?? CGColorSpaceCreateDeviceRGB()
     }
 
-    /// Reads the track, and for a local file the log encoding it records.
+    /// Reads the track, and for a local file the log encoding and maker it records.
     static func read(_ asset: AVAsset) async throws -> VideoTrackFacts {
         guard let track = try await asset.loadTracks(withMediaType: .video).first else {
             throw VideoEditComposition.CompositionError.noVideoTrack
@@ -184,7 +200,7 @@ nonisolated struct VideoTrackFacts: Equatable, Sendable {
         let fullRange = formats.first.flatMap {
             CMFormatDescriptionGetExtension($0, extensionKey: kCMFormatDescriptionExtension_FullRangeVideo) as? Bool
         } ?? false
-        let logEncoding = await recordedLogEncoding((asset as? AVURLAsset)?.url)
+        let recorded = await recorded((asset as? AVURLAsset)?.url)
         return VideoTrackFacts(
             trackID: track.trackID,
             naturalSize: naturalSize,
@@ -195,22 +211,24 @@ nonisolated struct VideoTrackFacts: Equatable, Sendable {
             colorTransferFunction: colorExtension(kCMFormatDescriptionExtension_TransferFunction),
             colorYCbCrMatrix: colorExtension(kCMFormatDescriptionExtension_YCbCrMatrix),
             fullRange: fullRange,
-            logEncoding: logEncoding,
-            carriesDolbyVision: formats.first.map(DolbyVisionExport.carriesDolbyVision) ?? false
+            logEncoding: recorded.logEncoding,
+            carriesDolbyVision: formats.first.map(DolbyVisionExport.carriesDolbyVision) ?? false,
+            cameraMake: recorded.cameraMake
         )
     }
 }
 
 nonisolated extension VideoTrackFacts {
-    /// The log encoding a local file records, as MediaMetadata reads it; nil for none, or
-    /// for an asset that is not a local file. Off the caller's actor: the library reads the
-    /// file's boxes synchronously.
+    /// The log encoding and the maker a local file records, as MediaMetadata reads them in
+    /// one read; nil for either it records none of, and both for an asset that is not a local
+    /// file. Off the caller's actor: the library reads the file's boxes synchronously.
     @concurrent
-    static func recordedLogEncoding(_ url: URL?) async -> LogEncoding? {
+    static func recorded(_ url: URL?) async -> (logEncoding: LogEncoding?, cameraMake: String?) {
         guard let url, url.isFileURL else {
-            return nil
+            return (nil, nil)
         }
-        return MediaMetadataReader.read(url: url).video?.logEncoding
+        let result = MediaMetadataReader.read(url: url)
+        return (result.video?.logEncoding, result.camera?.make)
     }
 }
 

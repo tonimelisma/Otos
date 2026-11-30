@@ -49,7 +49,7 @@ was green while half of All Media's tiles were blank.
 - **A finding the increment caused** is fixed in this increment. One it did not cause is
   diagnosed from logs and catalog, then fixed.
 - **From a cloud session:** read CI's captures of each view (the library's grid, Places, On This
-  Day, Duplicates, the Edit pane), light and dark, on generated media, from the PR's final
+  Day, Duplicates, the Edit pane on a still and on a video), light and dark, on generated media, from the PR's final
   run (`ci` skill).
 - **From a session on a Mac:** also build and look at the dev app on a generated library, and,
   read-only, at the installed app, as the `mac-session` skill says; name the release it shows.

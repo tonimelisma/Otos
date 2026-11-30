@@ -52,8 +52,8 @@ struct EditPanelView: View {
     /// shows it (Photo ▸ Trim Video…, ⌘T).
     var canTrim = false
     var trim: @MainActor () -> Void = {}
-    /// A video's Log line: how its recording is read (ADR 0066). Nil is Automatic.
-    var setLogEncoding: @MainActor (LogEncodingChoice?) -> Void = { _ in }
+    /// A video's Source line: what its recording is (ADR 0071). Nil is Automatic.
+    var setSource: @MainActor (VideoSourceChoice?) -> Void = { _ in }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -73,7 +73,7 @@ struct EditPanelView: View {
                         EditHistogramView(histogram: histogram, isOriginalUnreadable: isOriginalUnreadable)
                         headerRow
                         if facts?.isVideo == true {
-                            logRow
+                            sourceRow
                         }
                     }
                     // A section the photo has nothing to adjust in is left out (ADR 0036): Optics
@@ -124,42 +124,43 @@ struct EditPanelView: View {
         }
     }
 
-    /// A video's Log line (DES-054): `Log`, then a pop-up of how the recording is read —
-    /// Automatic (what the file records), each encoding by maker, or None — titled with the
-    /// encoding in use. It sits with the edit as a whole because the conversion is below
-    /// every adjustment, not one of them.
-    private var logRow: some View {
+    /// A video's Source line (DES-054): `Source`, then a pop-up of what the recording is —
+    /// Automatic (what the source stage detected), each log encoding by maker, Neutral HLG or
+    /// Finished — titled with the source in use (ADR 0071). It sits with the edit as a whole
+    /// because the source is below every adjustment, not one of them.
+    private var sourceRow: some View {
         HStack(spacing: 7) {
-            Text("Log")
+            Text("Source")
                 .font(.body)
             Spacer(minLength: 0)
             Picker(
-                "Log",
+                "Source",
                 selection: Binding(
-                    get: { LogEncodingMenuSelection(recipe.logEncoding) },
-                    set: { setLogEncoding($0.choice) }
+                    get: { VideoSourceMenuSelection(recipe.source) },
+                    set: { setSource($0.choice) }
                 )
             ) {
                 Section("Automatic") {
-                    Text(LogEncodingPresentation.automaticName(recorded: facts?.recordedLogEncoding))
-                        .tag(LogEncodingMenuSelection.automatic)
+                    Text(VideoSourcePresentation.automaticName(detected: facts?.videoSource))
+                        .tag(VideoSourceMenuSelection.automatic)
                 }
-                ForEach(LogEncodingPresentation.makers) { maker in
+                ForEach(VideoSourcePresentation.makers) { maker in
                     Section(maker.name) {
                         ForEach(maker.encodings, id: \.self) { encoding in
-                            Text(LogEncodingPresentation.name(encoding)).tag(LogEncodingMenuSelection.encoding(encoding))
+                            Text(VideoSourcePresentation.name(encoding)).tag(VideoSourceMenuSelection.log(encoding))
                         }
                     }
                 }
                 Divider()
-                Text("None").tag(LogEncodingMenuSelection.asRecorded)
+                Text(VideoSourcePresentation.name(.neutral)).tag(VideoSourceMenuSelection.neutral)
+                Text(VideoSourcePresentation.name(.finished)).tag(VideoSourceMenuSelection.finished)
             }
             .labelsHidden()
             .pickerStyle(.menu)
             .controlSize(.small)
             .fixedSize(horizontal: false, vertical: true)
             .disabled(unavailableHelp != nil)
-            .help(unavailableHelp ?? "How the camera recorded the video: a log recording is converted to HDR")
+            .help(unavailableHelp ?? "What the recording is: log is converted to HDR, and Auto keeps a finished video’s tones")
         }
     }
 

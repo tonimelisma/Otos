@@ -4364,15 +4364,13 @@ extension CatalogStore {
         return db.changesCount > 0
     }
 
-    /// The recipe as `edit_recipe_json` stores it: sorted-key JSON, so one recipe always
-    /// encodes to the same text.
     /// Whether a video's products — its thumbnail and preview — stay current across an
     /// edit: they show the recorded frame, or a log clip's converted first frame, so they do
-    /// while neither edit changes a pixel (a trim, or none) and the log choice stays
-    /// (ADR 0066); otherwise enrichment would download the video again for nothing. A
+    /// while neither edit changes a pixel (a trim, or none) and the source override stays
+    /// (ADR 0071); otherwise enrichment would download the video again for nothing. A
     /// still's products always carry its edit.
     nonisolated static func videoProductsStayCurrent(isVideo: Bool, previous: EditRecipe, next: EditRecipe) -> Bool {
-        isVideo && !previous.editsPixels && !next.editsPixels && previous.logEncoding == next.logEncoding
+        isVideo && !previous.editsPixels && !next.editsPixels && previous.source == next.source
     }
 
     /// Saves `json` (nil: no edit) as a photo's edit under the given revision, marking its
@@ -4423,6 +4421,8 @@ extension CatalogStore {
         return true
     }
 
+    /// The recipe as `edit_recipe_json` stores it: sorted-key JSON, so one recipe always
+    /// encodes to the same text.
     nonisolated static func editRecipeJSON(_ recipe: EditRecipe) throws -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
