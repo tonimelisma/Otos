@@ -65,7 +65,8 @@ nonisolated enum AutoAdjustmentFixtures {
     static let nightStreetStops = [-13.0, -12.0, -10.0, -8.5, -7.5, -5.5, -1.0, 1.5]
 
     /// Writes a clip of `frames` frames of `scene(stops:)` at 12 frames a second: HEVC 10-bit
-    /// HLG (BT.2020) when `hlg`, else H.264 SDR (BT.709).
+    /// HLG (BT.2020) without Dolby Vision, as a camera records it, when `hlg`, else H.264 SDR
+    /// (BT.709).
     static func writeClip(to url: URL, stops: [Double], hlg: Bool, frames: Int = 12) async throws {
         let width = 160, height = 100
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
@@ -83,7 +84,12 @@ nonisolated enum AutoAdjustmentFixtures {
             AVVideoColorPropertiesKey: color,
         ]
         if hlg {
-            settings[AVVideoCompressionPropertiesKey] = [AVVideoProfileLevelKey: kVTProfileLevel_HEVC_Main10_AutoLevel as String]
+            // As a camera writes HLG: Apple's encoder would add Dolby Vision by default, which
+            // marks a clip as graded for HDR display (ADR 0068).
+            settings[AVVideoCompressionPropertiesKey] = [
+                AVVideoProfileLevelKey: kVTProfileLevel_HEVC_Main10_AutoLevel as String,
+                kVTCompressionPropertyKey_HDRMetadataInsertionMode as String: kVTHDRMetadataInsertionMode_None as String,
+            ]
         }
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
         let format = hlg ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_32BGRA

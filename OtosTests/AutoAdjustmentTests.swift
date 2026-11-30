@@ -188,6 +188,26 @@ struct AutoAdjustmentTests {
     }
 
     // Validates: APP-105
+    /// A clip its camera graded for HDR display — Dolby Vision, as every iPhone HDR clip is — keeps
+    /// its look: Auto makes no tone change and keeps the clip's framing. The same clip without
+    /// Dolby Vision gets the HDR match.
+    @Test func aDolbyVisionClipIsLeftAsGraded() async throws {
+        let directory = try makeTestDirectory()
+        let graded = directory.appending(path: "graded.mp4")
+        var withDolbyVision = GeneratedVideoClip()
+        withDolbyVision.picture = .hlgWithDolbyVision
+        try await withDolbyVision.write(to: graded)
+        let camera = directory.appending(path: "camera.mp4")
+        try await GeneratedVideoClip().write(to: camera)
+
+        let reading = try await VideoAutoAdjustment.read(graded, recipe: EditRecipe(exposure: 1, quarterTurns: 1))
+
+        #expect(reading.leftAsGraded)
+        #expect(reading.recipe == EditRecipe(quarterTurns: 1))
+        #expect(try await !VideoAutoAdjustment.read(camera, recipe: .neutral).leftAsGraded)
+    }
+
+    // Validates: APP-105
     /// A camera log clip is read as it is drawn: converted to HLG (ADR 0066), so Auto takes the HDR
     /// match rather than Apple's SDR Auto of the flat recording.
     @Test func aLogClipIsReadConvertedAsHDR() async throws {

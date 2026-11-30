@@ -193,6 +193,8 @@ nonisolated struct AutoAdjustmentReading: Equatable, Sendable {
     /// Reading the picture and Apple's Auto (a video's frames and their profiles).
     var analysis: Duration
     var fit: Duration
+    /// A video its camera graded for HDR display (Dolby Vision): Auto left its tones alone.
+    var leftAsGraded = false
 
     var recipe: EditRecipe {
         result.recipe
@@ -209,7 +211,8 @@ nonisolated struct AutoAdjustmentReading: Equatable, Sendable {
             "developments": "\(result.developments)",
             "deltaE": String(format: "%.2f", result.deltaE),
             "stages": result.stages.map { String(format: "%.2f", $0) }.joined(separator: ","),
-            "apple": apple?.logValue ?? "hdrMatch",
+            "apple": leftAsGraded ? "none" : apple?.logValue ?? "hdrMatch",
+            "rule": leftAsGraded ? "dolbyVisionGraded" : "fit",
             "values": [
                 String(format: "exposure=%.2f", recipe.exposure),
                 "temperature=\(recipe.temperature.map { String(format: "%.0f", $0) } ?? "asShot")",

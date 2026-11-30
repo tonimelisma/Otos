@@ -131,6 +131,9 @@ nonisolated struct VideoTrackFacts: Equatable, Sendable {
     /// The camera log encoding the file records, as MediaMetadata reads it (ADR 0066); nil
     /// for a clip that records none, or one that is not a local file.
     let logEncoding: LogEncoding?
+    /// The stream already carries Dolby Vision (`DolbyVisionExport.carriesDolbyVision`): the
+    /// camera graded it for HDR display, as an iPhone does every HDR clip.
+    var carriesDolbyVision = false
 
     var uprightSize: CGSize {
         VideoEditComposition.uprightSize(naturalSize: naturalSize, preferredTransform: preferredTransform)
@@ -178,7 +181,8 @@ nonisolated struct VideoTrackFacts: Equatable, Sendable {
             colorTransferFunction: colorExtension(kCMFormatDescriptionExtension_TransferFunction),
             colorYCbCrMatrix: colorExtension(kCMFormatDescriptionExtension_YCbCrMatrix),
             fullRange: fullRange,
-            logEncoding: logEncoding
+            logEncoding: logEncoding,
+            carriesDolbyVision: formats.first.map(DolbyVisionExport.carriesDolbyVision) ?? false
         )
     }
 }

@@ -222,7 +222,9 @@ adjustment but straighten and crop from the picture, as one `Auto` step (ADR 006
 a RAW or a video alike: iPhone Photos' and Lightroom's Auto, in one place. It starts from the
 photo's turn, flip, straighten, crop and trim with no other adjustment, so pressing it twice
 gives the same picture, and Detail, Effects and Optics go back to their defaults. The sliders
-then show what Auto chose, and moving one starts from there.
+then show what Auto chose, and moving one starts from there. A video its camera already graded for
+HDR display — one carrying Dolby Vision, as every iPhone HDR clip does — keeps its look: Auto
+leaves its adjustments at none.
 
 It is read on the edit lane, after any edit still being saved: a second or so for a RAW or a
 video. While it reads, the button is disabled with the tooltip `Reading the picture for Auto`;

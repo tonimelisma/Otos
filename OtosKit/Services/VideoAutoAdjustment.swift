@@ -12,6 +12,9 @@ import OSLog
 /// no adjustment — upright, turned, flipped and cropped as the recipe frames them, a camera log
 /// clip converted to HLG (ADR 0066) — the picture the edit acts on.
 ///
+/// A clip that already carries Dolby Vision was graded for HDR display by its camera and is left as
+/// it is: Auto makes no tone change there.
+///
 /// An SDR video is fitted as a photo is, to the median of Apple's Auto over its frames. An HDR
 /// video (HLG or PQ, which Core Image decodes alike, with reference white at 1.0; a log clip,
 /// drawn as HLG) is fitted to
@@ -52,6 +55,23 @@ nonisolated enum VideoAutoAdjustment {
         let isLog = LogConversion(recorded: track.logEncoding, choice: base.logEncoding) != nil
         let transfer = isLog ? AVVideoTransferFunction_ITU_R_2100_HLG : track.colorTransferFunction
         let isHDR = isHDR(transferFunction: transfer)
+        // A clip the camera already graded for HDR display — one carrying Dolby Vision, as every
+        // iPhone HDR clip does — keeps its look: Auto makes no tone change (owner, 2026-11-29,
+        // ADR 0068). The iPhone profile the HDR match aims at is measured from such clips.
+        if track.carriesDolbyVision, !isLog {
+            let reading = AutoAdjustmentReading(
+                result: AutoAdjustmentResult(recipe: base, deltaE: 0, renders: 0, developments: 0, stages: []),
+                apple: nil,
+                frames: 0,
+                analysis: ContinuousClock.now - start,
+                fit: .zero,
+                leftAsGraded: true
+            )
+            OtosLog.rendering.noticeOperation("edit.auto", phase: "read", fields: reading.logFields.merging([
+                "kind": "dolbyVision", "transfer": transfer ?? "unknown", "path": url.path(percentEncoded: false),
+            ]) { $1 })
+            return reading
+        }
         let duration = track.duration.seconds
         let times = sampleTimes(from: max(0, recipe.trimStart ?? 0), to: min(duration, recipe.trimEnd ?? duration))
 
