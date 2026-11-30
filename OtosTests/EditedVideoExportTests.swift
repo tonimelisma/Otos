@@ -419,6 +419,7 @@ struct EditedVideoExportTests {
     ) async throws -> (original: URL, exported: URL) {
         let directory = try makeTestDirectory()
         let original = directory.appending(path: name)
+        let started = Date()
         try await clip.write(to: original)
         if cameraBoxes {
             try CameraBoxes.appendUUID(to: original)
@@ -429,7 +430,11 @@ struct EditedVideoExportTests {
             materialization: localOriginals, volumeCapacity: ampleVolumeCapacity
         )
         guard case let .exported(url) = outcome else {
-            Issue.record("export ended \(outcome)")
+            // The outcome names no cause; the export's own lines do: its `export.item` line (the
+            // error) and every media line naming the original (encode, Dolby Vision, writer).
+            let reasons = try LoggedLines.read(.mediaIO, since: started, prefix: "op=export.item", naming: "error=")
+                + LoggedLines.read(.mediaIO, since: started, prefix: "op=", naming: directory.path(percentEncoded: false))
+            Issue.record("export ended \(outcome); logged: \(reasons.joined(separator: " | "))")
             throw CancellationError()
         }
         return (original, url)
