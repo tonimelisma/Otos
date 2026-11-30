@@ -18,8 +18,8 @@ import OSLog
 /// every later photo would meet the same wall. Each request's work is a task of its own
 /// (`exportWork`), so Cancel stops it where it is: the item being written is dropped with
 /// its scratch folder, so no partial file reaches the folder, and the photos already
-/// written stay, as with any copy the person stopped. An item that takes long work (Dolby
-/// Vision metadata for an HLG video) reports its seconds through a newest-wins stream the
+/// written stay, as with any copy the person stopped. An item that takes long work (an
+/// edited video's encode, Dolby Vision metadata for an HLG video) reports its seconds through a newest-wins stream the
 /// work drains on the main actor, so the bar fills through it.
 nonisolated struct ExportRequest: Sendable {
     let ids: [MediaAssetID]
@@ -40,19 +40,15 @@ nonisolated struct ExportProgress: Equatable, Sendable {
         "Exporting \(total == 1 ? "1 photo" : "\(total) photos")"
     }
 
-    /// L3 while a video's Dolby Vision metadata is generated: `Adding Dolby Vision: 0:12 of 0:45`.
+    /// L3 while a video is encoded or its Dolby Vision metadata generated:
+    /// `Encoding video: 0:12 of 0:45`, `Adding Dolby Vision: 0:12 of 0:45`.
     var detail: String? {
-        item.map {
-            "Adding Dolby Vision: \(PhotoInfo.durationText($0.processedSeconds)) of \(PhotoInfo.durationText($0.durationSeconds))"
-        }
+        item?.detail
     }
 
     /// The bar's fill, in items: those written plus the share of the current one done.
     var value: Double {
-        guard let item, item.durationSeconds > 0 else {
-            return Double(completed)
-        }
-        return Double(completed) + min(max(item.processedSeconds / item.durationSeconds, 0), 1)
+        Double(completed) + (item?.fraction ?? 0)
     }
 }
 

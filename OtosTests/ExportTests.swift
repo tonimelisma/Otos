@@ -193,13 +193,13 @@ struct ExportTests {
         #expect(counting.detail == nil)
         #expect(counting.value == 1)
         let working = ExportProgress(
-            completed: 1, total: 3, generation: 1, item: ExportItemProgress(processedSeconds: 12, durationSeconds: 48)
+            completed: 1, total: 3, generation: 1, item: ExportItemProgress(work: .addingDolbyVision, processedSeconds: 12, durationSeconds: 48)
         )
         #expect(working.title == "Exporting 3 photos")
         #expect(working.detail == "Adding Dolby Vision: 0:12 of 0:48")
         #expect(working.value == 1.25)
         let done = ExportProgress(
-            completed: 2, total: 3, generation: 1, item: ExportItemProgress(processedSeconds: 50, durationSeconds: 48)
+            completed: 2, total: 3, generation: 1, item: ExportItemProgress(work: .addingDolbyVision, processedSeconds: 50, durationSeconds: 48)
         )
         #expect(done.value == 3)
     }

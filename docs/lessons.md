@@ -25,6 +25,15 @@ here.
   run on the cooperative pool holds one of its threads throughout; on CI's three-core runner,
   parallel passes held them all and the suite hung (PR 14). Run such a loop under
   `withTaskExecutorPreference` on a queue of its own, as `DolbyVisionExport` does.
+- `perFrameHDRDisplayMetadataPolicy = .generate` attaches Dolby Vision metadata only to frames
+  AVFoundation's own compositor draws; a custom compositor's frames carry none. Generate the
+  metadata from a second pass over the encoded video (ADR 0069).
+- An `AVAssetWriter` fed input by input by hand deadlocks once its video encoder holds frames
+  back to reorder them: the video input never becomes ready again (40 to 75 frames into a
+  moving picture with sound, at any lead of the sound). A test fixture marks its inputs
+  `expectsMediaDataInRealTime`; production writes one input (`VideoEncoder`).
+- A test host cannot read `~/Downloads` (macOS asks for consent nobody can give from `xctest`):
+  `AVAsset.load` there waits forever. Copy real media into the worktree's ignored `logs/` first.
 
 ## Open problems
 

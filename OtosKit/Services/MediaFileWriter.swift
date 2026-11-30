@@ -11,8 +11,8 @@ import UniformTypeIdentifiers
 /// - a rendered image as JPEG or HEIC, carrying the original's Exif, GPS, TIFF and IPTC
 ///   metadata except what rendering made untrue: the pixels are upright and may be
 ///   cropped or scaled, so orientation and pixel size are reset rather than copied;
-/// - a video's range: copied without re-encoding, its metadata kept, when its edit is only a
-///   trim; re-encoded through its edit otherwise.
+/// - a video: its range cut from the original's samples, or re-encoded through its edit in
+///   the source's own format, in the source's container rewritten box by box (`writeVideo`).
 ///
 /// Location can be removed from either. A write its volume refused for space throws
 /// `outOfSpace`, so a caller can say so rather than name some other cause.
@@ -76,83 +76,463 @@ nonisolated enum MediaFileWriter {
         }
     }
 
-    /// The recipe's range of a video (the whole video when it is untrimmed) as a QuickTime
-    /// movie. A recipe that changes no pixel copies the range without re-encoding, a log clip
-    /// too (an unedited export is the original, issue #7); any other re-encodes the video
-    /// drawn through its edit (`VideoEditComposition`), keeping the source's dynamic range —
-    /// HEVC for an HEVC or HDR source and for a log clip, which its conversion makes HLG
-    /// (ADR 0066), H.264 otherwise. Removing
-    /// location applies AVFoundation's sharing filter, which drops location and other
-    /// identifying metadata.
+    /// What `writeVideo` did.
+    enum VideoWrite: Equatable, Sendable {
+        /// The file was written at the URL asked for.
+        case written
+        /// Nothing about the video changes: the original is the file, and nothing was written.
+        case original
+    }
+
+    /// Writes a video as an export (ADR 0038) or hand-off (ADR 0037) gives it (ADR 0069):
+    /// - **edited pixels:** the recipe's range re-encoded through its edit, in the source's own
+    ///   format (`VideoEncoder`), in the source's container rewritten box by box
+    ///   (`MovieContainerWriter`) so every other track and box survives, each cut to the range;
+    /// - **a trim, or location removed:** the same rewrite of the original's samples, with no
+    ///   re-encode, a trim taking the video from the sync sample before its start;
+    /// - **neither:** the original; with `addingDolbyVision`, an HLG one gains Dolby Vision
+    ///   (`DolbyVisionExport`).
+    ///
+    /// With `addingDolbyVision` (an export), an HLG result carries Dolby Vision 8.4 too: a
+    /// re-encode's samples get theirs from one decode of the encoded video, and a trim's kept
+    /// samples from one decode of the range. Removing location drops every box that
+    /// can carry a place. A container the rewrite refuses is written by AVFoundation instead:
+    /// the video (re-encoded or copied) and the sound, the container's metadata as
+    /// AVFoundation reads it, and no other track. `requireRoom` is asked for the estimate
+    /// before a re-encode (the encode and the file it goes into, both held at once) and for
+    /// the file's exact size before it is written; `progress` hears the seconds encoded or
+    /// decoded. Throws `CancellationError` when cancelled.
     @concurrent
-    static func writeVideo(_ original: URL, recipe: EditRecipe, removingLocation: Bool, to url: URL) async throws {
-        let session = try await videoExportSession(original, recipe: recipe)
-        if removingLocation {
-            session.metadataItemFilter = .forSharing()
-        }
+    @discardableResult
+    static func writeVideo(
+        _ original: URL,
+        recipe: EditRecipe,
+        removingLocation: Bool,
+        addingDolbyVision: Bool = false,
+        to url: URL,
+        requireRoom: @escaping @Sendable (Int64) throws -> Void = { _ in },
+        progress: @escaping @Sendable (ExportItemProgress) -> Void = { _ in }
+    ) async throws -> VideoWrite {
         let started = ContinuousClock.now
-        do {
-            try await session.export(to: url, as: .mov)
-        } catch {
-            throw Self.isDiskFull(error) ? WriteError.outOfSpace : error
-        }
-        OtosLog.mediaIO.noticeOperation("video.write", phase: "finish", fields: [
-            "reencoded": "\(session.videoComposition != nil)",
-            "preset": session.presetName,
-            "ms": "\(DiagnosticsTiming.milliseconds(ContinuousClock.now - started))",
-        ])
-    }
-
-    /// The bytes `writeVideo` is expected to write for the recipe's range: AVFoundation's
-    /// estimate for a re-encode, the range's share of the original for a copy.
-    @concurrent
-    static func estimatedVideoBytes(_ original: URL, recipe: EditRecipe, originalBytes: Int64) async throws -> Int64 {
-        let session = try await videoExportSession(original, recipe: recipe)
-        guard session.videoComposition != nil else {
-            return originalBytes
-        }
-        return try await max(originalBytes, session.estimatedOutputFileLengthInBytes)
-    }
-
-    private static func videoExportSession(_ original: URL, recipe: EditRecipe) async throws -> AVAssetExportSession {
         let asset = AVURLAsset(url: original)
         let duration = try await asset.load(.duration)
-        let start = recipe.trimStart.map { CMTime(seconds: $0, preferredTimescale: 600) } ?? .zero
-        let end = recipe.trimEnd.map { CMTime(seconds: $0, preferredTimescale: 600) } ?? duration
+        let range = trimmedRange(recipe, duration: duration)
+        let facts = try await VideoTrackFacts.read(asset)
         // Only an edit re-encodes: a log clip's conversion alone is how Otos shows it, not a
         // change of the file.
-        let composition = recipe.editsPixels ? try await VideoEditComposition.make(for: asset, recipe: recipe) : nil
-        let preset: String = if let composition {
-            try await Self.keepsHEVC(asset, composition: composition)
-                ? AVAssetExportPresetHEVCHighestQuality : AVAssetExportPresetHighestQuality
+        let edited = recipe.editsPixels ? VideoEditComposition.make(for: facts, recipe: recipe) : nil
+        if edited == nil, range == nil, !removingLocation {
+            guard addingDolbyVision,
+                  case .written = try await DolbyVisionExport.write(original, to: url, requireRoom: requireRoom, progress: progress)
+            else {
+                return .original
+            }
+            return .written
+        }
+        let job = VideoJob(
+            original: original, asset: asset, duration: duration, range: range, removingLocation: removingLocation,
+            addingDolbyVision: addingDolbyVision, url: url, requireRoom: requireRoom, progress: progress
+        )
+        let path: String = if let edited {
+            try await reencode(job, facts: facts, composition: edited)
         } else {
-            AVAssetExportPresetPassthrough
+            try await cut(job)
         }
-        guard let session = AVAssetExportSession(asset: asset, presetName: preset) else {
-            throw WriteError.exportUnavailable
-        }
-        session.timeRange = CMTimeRange(start: start, end: end)
-        session.videoComposition = composition
-        return session
+        OtosLog.mediaIO.noticeOperation("video.write", phase: "finish", fields: [
+            "name": original.lastPathComponent,
+            "path": path,
+            "reencoded": "\(edited != nil)",
+            "trimmed": "\(range != nil)",
+            "removesLocation": "\(removingLocation)",
+            "bytes": "\(fileSize(url) ?? -1)",
+            "ms": "\(DiagnosticsTiming.milliseconds(ContinuousClock.now - started))",
+        ])
+        return .written
     }
 
-    /// Whether a re-encode of `asset` stays HEVC: its video is HEVC already, or HDR — as
-    /// recorded or as its composition writes it — which H.264 does not carry.
-    private static func keepsHEVC(_ asset: AVAsset, composition: AVVideoComposition) async throws -> Bool {
-        if composition.colorTransferFunction == AVVideoTransferFunction_ITU_R_2100_HLG {
-            return true
+    /// The extension a written video is published under: the original's, for the containers
+    /// a rewrite and AVFoundation both write (MPEG-4 and QuickTime), QuickTime's otherwise.
+    static func videoFileExtension(for original: URL) -> String {
+        ["mp4", "m4v", "mov", "qt"].contains(original.pathExtension.lowercased()) ? original.pathExtension : "mov"
+    }
+
+    /// The file type AVFoundation writes for `original`'s extension.
+    private static func fileType(for original: URL) -> AVFileType {
+        ["mp4", "m4v"].contains(original.pathExtension.lowercased()) ? .mp4 : .mov
+    }
+
+    /// One video write's inputs.
+    private struct VideoJob: Sendable {
+        let original: URL
+        let asset: AVURLAsset
+        let duration: CMTime
+        /// The movie time kept; nil for all of it.
+        let range: CMTimeRange?
+        let removingLocation: Bool
+        let addingDolbyVision: Bool
+        let url: URL
+        let requireRoom: @Sendable (Int64) throws -> Void
+        let progress: @Sendable (ExportItemProgress) -> Void
+
+        var keptRange: CMTimeRange {
+            range ?? CMTimeRange(start: .zero, duration: duration)
         }
-        guard let track = try await asset.loadTracks(withMediaType: .video).first,
-              let format = try await track.load(.formatDescriptions).first
+
+        /// The job with its trim moved to `range`; an untrimmed job stays untrimmed.
+        func keeping(_ range: CMTimeRange) -> VideoJob {
+            VideoJob(
+                original: original, asset: asset, duration: duration, range: self.range == nil ? nil : range,
+                removingLocation: removingLocation, addingDolbyVision: addingDolbyVision, url: url,
+                requireRoom: requireRoom, progress: progress
+            )
+        }
+    }
+
+    /// `range` with each end moved forward to the start of a source frame: the frames' own
+    /// start times when the container gives them, else a whole number of `frameDuration`s
+    /// from the start; the end kept within the video.
+    static func framed(_ range: CMTimeRange, frameStarts: [CMTime]?, frameDuration: CMTime, duration: CMTime) -> CMTimeRange {
+        // A thousandth of a frame of slack: a time already on a frame's start stays there.
+        let slack = frameDuration.isNumeric && frameDuration > .zero
+            ? CMTimeMultiplyByFloat64(frameDuration, multiplier: 0.001) : .zero
+        func boundary(atOrAfter time: CMTime) -> CMTime {
+            if let frameStarts {
+                return frameStarts.first { $0 >= time - slack } ?? duration
+            }
+            guard frameDuration.isNumeric, frameDuration > .zero else {
+                return time
+            }
+            let frames = (time.seconds / frameDuration.seconds - 0.001).rounded(.up)
+            return CMTimeMultiply(frameDuration, multiplier: Int32(max(0, frames)))
+        }
+        let start = boundary(atOrAfter: range.start)
+        let end = min(boundary(atOrAfter: range.end), duration)
+        return end > start ? CMTimeRange(start: start, end: end) : range
+    }
+
+    /// When each of the video track's frames starts showing, in movie time and in order; nil
+    /// when the track has no one video track or its edit list is not simple.
+    private static func frameStarts(_ container: MovieContainer) -> [CMTime]? {
+        do {
+            guard let index = try container.videoTrackIndex(), container.tracks[index].hasSimpleTimeline else {
+                return nil
+            }
+            let track = container.tracks[index]
+            let edits = track.edits ?? []
+            let delay = CMTime(
+                value: CMTimeValue(edits.prefix { $0.isEmpty }.reduce(0) { $0 + $1.duration }),
+                timescale: CMTimeScale(container.movieTimescale)
+            )
+            let mediaStart = edits.first { !$0.isEmpty }?.mediaTime ?? 0
+            return track.timing().presentationTimes.sorted().map {
+                delay + CMTime(value: CMTimeValue($0 - mediaStart), timescale: CMTimeScale(track.mediaTimescale))
+            }
+        } catch {
+            // Two video tracks: the rewrite refuses the container, and the grid stands in.
+            return nil
+        }
+    }
+
+    /// The recipe's trim as movie time, or nil when it keeps the whole video.
+    private static func trimmedRange(_ recipe: EditRecipe, duration: CMTime) -> CMTimeRange? {
+        let start = CMTime(seconds: max(0, recipe.trimStart ?? 0), preferredTimescale: 600)
+        let end = min(recipe.trimEnd.map { CMTime(seconds: $0, preferredTimescale: 600) } ?? duration, duration)
+        guard start > .zero || end < duration, end > start else {
+            return nil
+        }
+        return CMTimeRange(start: start, end: end)
+    }
+
+    /// Re-encodes the job's range through `composition` and puts it in the source's container.
+    /// Returns which path wrote the file.
+    private static func reencode(
+        _ job: VideoJob, facts: VideoTrackFacts, composition: AVVideoComposition
+    ) async throws -> String {
+        guard let video = try await job.asset.loadTracks(withMediaType: .video).first else {
+            throw VideoEditComposition.CompositionError.noVideoTrack
+        }
+        let source = try await VideoEncodingFormat.Source.read(video, facts: facts)
+        let format = VideoEncodingFormat.matching(source, composition: composition, fileType: fileType(for: job.original))
+        let dolbyVision = job.addingDolbyVision && format.codec == .hevc
+            && composition.colorTransferFunction == AVVideoTransferFunction_ITU_R_2100_HLG
+        // A container the rewrite refuses is still encoded; AVFoundation writes it instead.
+        let container: MovieContainer?
+        let containerRefusal: MovieContainerRefusal?
+        do {
+            container = try MovieContainer(contentsOf: job.original)
+            containerRefusal = nil
+        } catch let refusal as MovieContainerRefusal {
+            container = nil
+            containerRefusal = refusal
+        }
+
+        // The composition draws a frame at the range's start even between two of the source's
+        // frames, which would give the encoder a frame a tick long: the range runs from the
+        // first frame that starts inside it to the start of the first after it.
+        let range = framed(
+            job.keptRange, frameStarts: container.flatMap(frameStarts), frameDuration: facts.frameDuration, duration: job.duration
+        )
+        let job = job.keeping(range)
+        let seconds = range.duration.seconds
+        let videoBytes = format.estimatedBytes(seconds: seconds)
+        let metadataBytes = dolbyVision ? Int64(seconds * Double(max(source.frameRate, 1)) * 1024) : 0
+        try job.requireRoom(2 * videoBytes + metadataBytes + otherBytes(job, container: container))
+
+        let encodedURL = job.url.deletingLastPathComponent()
+            .appending(path: ".encoded-\(UUID().uuidString).\(format.fileType == .mp4 ? "mp4" : "mov")")
+        defer { removeScratch(encodedURL) }
+        let encoded = try await VideoEncoder.encode(
+            job.original, composition: composition, timeRange: job.keptRange, format: format, to: encodedURL,
+            progress: job.progress
+        )
+        do {
+            guard let original = container else {
+                throw containerRefusal ?? MovieContainerRefusal.noMovieBox
+            }
+            let encodedMovie = try MovieContainer(contentsOf: encodedURL)
+            guard let videoIndex = try original.videoTrackIndex(),
+                  let encodedIndex = try encodedMovie.videoTrackIndex()
+            else {
+                throw MovieContainerRefusal.malformed("no video track")
+            }
+            var replacement = MovieContainerWriter.Track(source: .replacement(
+                encodedMovie, index: encodedIndex, replacing: videoIndex,
+                firstFrame: ticks(encoded.firstFrame, in: original)
+            ))
+            if dolbyVision, let addition = try await encodedDolbyVision(encodedURL, movie: encodedMovie, track: encodedIndex, job: job) {
+                replacement.sampleSuffixes = addition.suffixes
+                replacement.sampleEntryBoxes = addition.entryBoxes
+            }
+            var window: MovieWindow?
+            if let range = job.range {
+                let start = max(ticks(range.start, in: original), ticks(encoded.firstFrame, in: original))
+                window = MovieWindow(start: start, duration: ticks(range.end, in: original) - start)
+            }
+            let tracks = original.tracks.indices.compactMap { index -> MovieContainerWriter.Track? in
+                index == videoIndex ? replacement : MovieContainerWriter.Track(source: .original(index: index))
+            }
+            try rewrite(original, tracks: tracks, window: window, job: job)
+            return "rewrite"
+        } catch let refusal as MovieContainerRefusal {
+            OtosLog.mediaIO.errorOperation("video.write", phase: "containerRefused", fields: [
+                "name": job.original.lastPathComponent, "reason": refusal.diagnosticName,
+            ])
+            try await exportThroughAVFoundation(job, encodedVideo: encodedURL, firstFrame: encoded.firstFrame)
+            return "avFoundation"
+        }
+    }
+
+    /// Dolby Vision for the encoded video, from one decode of it through a composition that
+    /// generates the metadata, as for an unedited clip; nil, logged, when it cannot be matched.
+    private static func encodedDolbyVision(
+        _ url: URL, movie: MovieContainer, track index: Int, job: VideoJob
+    ) async throws -> DolbyVisionExport.Addition? {
+        let asset = AVURLAsset(url: url)
+        guard let video = try await asset.loadTracks(withMediaType: .video).first else {
+            return nil
+        }
+        do {
+            let track = movie.tracks[index]
+            let frames = try await DolbyVisionExport.metadataFrames(asset: asset, video: video, timeRange: nil, progress: job.progress)
+            return try DolbyVisionExport.addition(frames, to: track, samples: 0 ..< track.sampleCount, in: movie)
+        } catch let refusal as DolbyVisionExport.Refusal {
+            OtosLog.mediaIO.errorOperation("video.write", phase: "dolbyVisionRefused", fields: [
+                "name": job.original.lastPathComponent, "reason": refusal.diagnosticName,
+            ])
+            return nil
+        }
+    }
+
+    /// Cuts the job's range (or keeps it whole while dropping metadata) without re-encoding,
+    /// adding Dolby Vision to an HLG video's kept samples when asked.
+    private static func cut(_ job: VideoJob) async throws -> String {
+        do {
+            let container = try MovieContainer(contentsOf: job.original)
+            let window = job.range.map {
+                MovieWindow(start: ticks($0.start, in: container), duration: ticks($0.end, in: container) - ticks($0.start, in: container))
+            }
+            var tracks = container.tracks.indices.map { MovieContainerWriter.Track(source: .original(index: $0)) }
+            if job.addingDolbyVision, let videoIndex = try container.videoTrackIndex(),
+               let addition = try await dolbyVision(job, container: container, videoIndex: videoIndex, window: window)
+            {
+                tracks[videoIndex].sampleSuffixes = addition.suffixes
+                tracks[videoIndex].sampleEntryBoxes = addition.entryBoxes
+            }
+            try rewrite(container, tracks: tracks, window: window, job: job)
+            return "rewrite"
+        } catch let refusal as MovieContainerRefusal {
+            OtosLog.mediaIO.errorOperation("video.write", phase: "containerRefused", fields: [
+                "name": job.original.lastPathComponent, "reason": refusal.diagnosticName,
+            ])
+            try await exportThroughAVFoundation(job, encodedVideo: nil, firstFrame: .zero)
+            return "avFoundation"
+        }
+    }
+
+    /// Dolby Vision for the samples `window` keeps of an HLG video, or nil when it does not
+    /// apply or the metadata cannot be matched to the samples (logged).
+    private static func dolbyVision(
+        _ job: VideoJob, container: MovieContainer, videoIndex: Int, window: MovieWindow?
+    ) async throws -> DolbyVisionExport.Addition? {
+        guard let video = try await job.asset.loadTracks(withMediaType: .video).first,
+              try await DolbyVisionExport.notApplicable(video) == nil
         else {
-            return false
+            return nil
         }
-        if CMFormatDescriptionGetMediaSubType(format) == kCMVideoCodecType_HEVC {
-            return true
+        let track = container.tracks[videoIndex]
+        do {
+            guard track.hasSimpleTimeline else {
+                throw DolbyVisionExport.Refusal.unsupportedEditList
+            }
+            var samples = 0 ..< track.sampleCount
+            var timeRange: CMTimeRange?
+            if let window {
+                guard let selection = try MovieContainerWriter.selection(of: track, in: container, window: window) else {
+                    return nil
+                }
+                samples = selection.samples
+                timeRange = movieTimeRange(of: samples, of: track, in: container)
+            }
+            let frames = try await DolbyVisionExport.metadataFrames(
+                asset: job.asset, video: video, timeRange: timeRange, progress: job.progress
+            )
+            return try DolbyVisionExport.addition(frames, to: track, samples: samples, in: container)
+        } catch let refusal as DolbyVisionExport.Refusal {
+            OtosLog.mediaIO.errorOperation("video.write", phase: "dolbyVisionRefused", fields: [
+                "name": job.original.lastPathComponent, "reason": refusal.diagnosticName,
+            ])
+            return nil
         }
-        let transfer = CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_TransferFunction) as? String
-        return transfer == (kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG as String)
-            || transfer == (kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ as String)
+    }
+
+    /// The movie time `samples` of a track with a simple timeline present over: from the
+    /// earliest one's presentation to the end of the latest.
+    private static func movieTimeRange(of samples: Range<Int>, of track: MovieTrack, in container: MovieContainer) -> CMTimeRange {
+        let timing = track.timing()
+        let edits = track.edits ?? []
+        let delay = edits.prefix { $0.isEmpty }.reduce(0) { $0 + $1.duration }
+        let mediaStart = edits.first { !$0.isEmpty }?.mediaTime ?? 0
+        let first = samples.map { timing.presentationTimes[$0] }.min() ?? 0
+        let end = samples.map { timing.presentationTimes[$0] + timing.durations[$0] }.max() ?? first
+        let scale = CMTimeScale(track.mediaTimescale)
+        let offset = CMTime(value: CMTimeValue(delay), timescale: CMTimeScale(container.movieTimescale))
+        return CMTimeRange(
+            start: offset + CMTime(value: CMTimeValue(first - mediaStart), timescale: scale),
+            end: offset + CMTime(value: CMTimeValue(end - mediaStart), timescale: scale)
+        )
+    }
+
+    /// Plans `tracks` of `container` (dropping timed metadata when removing location), checks
+    /// room for the exact size, and writes the file.
+    private static func rewrite(
+        _ container: MovieContainer, tracks: [MovieContainerWriter.Track], window: MovieWindow?, job: VideoJob
+    ) throws {
+        let plan = try MovieContainerWriter.plan(container, MovieContainerWriter.Rewrite(
+            tracks: tracks, window: window, keepsMetadata: !job.removingLocation
+        ))
+        try job.requireRoom(Int64(plan.outputSize))
+        do {
+            try MovieContainerWriter.write(plan, to: job.url)
+        } catch {
+            throw FreeSpaceFloor.refusedForSpace(error) ? WriteError.outOfSpace : error
+        }
+    }
+
+    /// The bytes the job keeps of every track but the video, with the original's boxes
+    /// around its samples; for a container the rewrite refuses, the range's share of the file.
+    private static func otherBytes(_ job: VideoJob, container: MovieContainer?) -> Int64 {
+        let fileBytes = Int64(fileSize(job.original) ?? 0)
+        guard let container else {
+            return Int64(Double(fileBytes) * job.keptRange.duration.seconds / max(job.duration.seconds, 0.001))
+        }
+        var samples: Int64 = 0
+        var kept: Int64 = 0
+        let window = job.range.map {
+            MovieWindow(start: ticks($0.start, in: container), duration: ticks($0.end, in: container) - ticks($0.start, in: container))
+        }
+        for track in container.tracks {
+            let all = track.byteCount(ofSamples: 0 ..< track.sampleCount)
+            samples += Int64(all)
+            guard track.handler != .videoHandler else { continue }
+            guard let window else {
+                kept += Int64(all)
+                continue
+            }
+            do {
+                let selection = try MovieContainerWriter.selection(of: track, in: container, window: window)
+                kept += Int64(selection.map { track.byteCount(ofSamples: $0.samples) } ?? 0)
+            } catch {
+                // The rewrite will refuse this track's trim and AVFoundation will write the
+                // file; for the estimate, the track counts whole.
+                kept += Int64(all)
+            }
+        }
+        return kept + max(0, fileBytes - samples)
+    }
+
+    /// Writes the job through `AVAssetExportSession` without re-encoding: the original's range,
+    /// or the encoded video with the original's sound, and the container's metadata as
+    /// AVFoundation reads it (filtered for sharing when location is removed).
+    private static func exportThroughAVFoundation(_ job: VideoJob, encodedVideo: URL?, firstFrame: CMTime) async throws {
+        let session: AVAssetExportSession?
+        if let encodedVideo {
+            let composition = AVMutableComposition()
+            let encoded = AVURLAsset(url: encodedVideo)
+            let range = job.keptRange
+            for track in try await encoded.loadTracks(withMediaType: .video) {
+                let added = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid)
+                try await added?.insertTimeRange(track.load(.timeRange), of: track, at: max(.zero, firstFrame - range.start))
+            }
+            for track in try await job.asset.loadTracks(withMediaType: .audio) {
+                let added = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
+                try added?.insertTimeRange(range, of: track, at: .zero)
+            }
+            session = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetPassthrough)
+            session?.metadata = try await job.asset.load(.metadata)
+        } else {
+            session = AVAssetExportSession(asset: job.asset, presetName: AVAssetExportPresetPassthrough)
+            session?.timeRange = job.keptRange
+        }
+        guard let session else {
+            throw WriteError.exportUnavailable
+        }
+        if job.removingLocation {
+            session.metadataItemFilter = .forSharing()
+        }
+        do {
+            try await session.export(to: job.url, as: fileType(for: job.original))
+        } catch {
+            throw isDiskFull(error) ? WriteError.outOfSpace : error
+        }
+    }
+
+    /// `time` in the container's movie timescale.
+    private static func ticks(_ time: CMTime, in container: MovieContainer) -> Int {
+        Int(time.convertScale(CMTimeScale(container.movieTimescale), method: .roundHalfAwayFromZero).value)
+    }
+
+    private static func fileSize(_ url: URL) -> Int? {
+        do {
+            return try FileManager.default.attributesOfItem(atPath: url.path(percentEncoded: false))[.size] as? Int
+        } catch {
+            // The size is for the log and the estimate alone; a file that cannot be read says so.
+            OtosLog.mediaIO.errorOperation("video.write", phase: "sizeUnread", fields: [
+                "path": url.lastPathComponent, "error": String(describing: error),
+            ])
+            return nil
+        }
+    }
+
+    private static func removeScratch(_ url: URL) {
+        guard FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) else { return }
+        do {
+            try FileManager.default.removeItem(at: url)
+        } catch {
+            // The scratch folder around it goes with the export; this says one was left.
+            OtosLog.mediaIO.errorOperation("video.write", phase: "scratchNotRemoved", fields: [
+                "path": url.path(percentEncoded: false), "error": String(describing: error),
+            ])
+        }
     }
 
     /// Whether `error` is a write refused for space, as this writer types it or as a

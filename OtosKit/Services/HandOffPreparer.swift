@@ -21,7 +21,11 @@ import UniformTypeIdentifiers
 /// - **An edited still or any RAW:** a full-size JPEG rendered from the original with its
 ///   recipe (RAW9 defaults for an unedited RAW). It keeps the original's metadata, with
 ///   the orientation reset because the pixels are already upright.
-/// - **A trimmed video:** the trimmed range, copied without re-encoding.
+/// - **An edited or trimmed video:** its range, re-encoded through its edit in the source's
+///   own format when the edit changes pixels, cut from the original's samples when it only
+///   trims, in the source's container with its other tracks (`MediaFileWriter.writeVideo`,
+///   ADR 0069). A hand-off adds no Dolby Vision: that is the export's (issue #7). While it
+///   encodes, the preparation reports its seconds to every asker that listens.
 ///
 /// Two actions take another file (`Wanted`): a drag, which cannot wait, hands a cloud
 /// placeholder over as it is, because a file promise is never fulfilled by Chrome; Reveal in
@@ -50,7 +54,8 @@ extension EditedMediaItem {
     /// What a hand-off gives another app for this item.
     nonisolated var handOffForm: HandOffForm {
         if isVideo {
-            return recipe.isNeutral ? .original : .editedVideo
+            // A log choice alone is how Otos reads the recording, not a change of the file.
+            return recipe.editsPixels || recipe.trimStart != nil || recipe.trimEnd != nil ? .editedVideo : .original
         }
         return ImageRenderer.isRAW(id.fileURL) || !recipe.isNeutral ? .renderedStill : .original
     }
@@ -112,6 +117,8 @@ actor HandOffPreparer {
         let serial: UInt64
         var task: Task<Void, Never>?
         var waiters: [UInt64: CheckedContinuation<URL, any Error>]
+        /// The waiters who hear how far a long preparation (a video's encode) has come.
+        let listeners: PreparationProgress
     }
 
     /// The hand-off folder: this launch's folder and the earlier launches' it clears.
@@ -142,8 +149,13 @@ actor HandOffPreparer {
     }
 
     /// The file `wanted` takes for `item`: ready already, or made ready now — the original
-    /// downloaded, or a file rendered or exported.
-    func prepare(_ item: EditedMediaItem, as wanted: Wanted = .handOffFile) async throws -> URL {
+    /// downloaded, or a file rendered or exported. `progress` hears a video's seconds encoded
+    /// while this ask waits.
+    func prepare(
+        _ item: EditedMediaItem,
+        as wanted: Wanted = .handOffFile,
+        progress: @escaping @Sendable (ExportItemProgress) -> Void = { _ in }
+    ) async throws -> URL {
         if let ready = readyURL(for: item, as: wanted) {
             return ready
         }
@@ -151,7 +163,7 @@ actor HandOffPreparer {
             return try await fetchOriginal(item)
         }
         let target = try Self.preparedURL(for: item, in: launchDirectory)
-        return try await join(item, at: target)
+        return try await join(item, at: target, progress: progress)
     }
 
     /// The file `wanted` takes for `item` if it is ready now, or nil: the one answer to that
@@ -204,7 +216,9 @@ actor HandOffPreparer {
 
     /// Waits for the one preparation of `target`, starting it when none runs. A waiter
     /// cancelled stops waiting at once; the preparation stops when its last waiter left.
-    private func join(_ item: EditedMediaItem, at target: URL) async throws -> URL {
+    private func join(
+        _ item: EditedMediaItem, at target: URL, progress: @escaping @Sendable (ExportItemProgress) -> Void
+    ) async throws -> URL {
         nextSerial &+= 1
         let token = nextSerial
         return try await withTaskCancellationHandler {
@@ -216,12 +230,14 @@ actor HandOffPreparer {
                 if preparations[target] == nil {
                     nextSerial &+= 1
                     let serial = nextSerial
-                    preparations[target] = Preparation(serial: serial, task: nil, waiters: [:])
+                    let listeners = PreparationProgress()
+                    preparations[target] = Preparation(serial: serial, task: nil, waiters: [:], listeners: listeners)
                     preparations[target]?.task = Task { [weak self] in
-                        await self?.make(item, at: target, serial: serial)
+                        await self?.make(item, at: target, serial: serial, progress: listeners.send)
                     }
                 }
                 preparations[target]?.waiters[token] = continuation
+                preparations[target]?.listeners.add(token, progress)
             }
         } onCancel: {
             Task { await self.leave(token, from: target) }
@@ -238,6 +254,7 @@ actor HandOffPreparer {
     /// one waits for it, so the next ask starts a fresh one.
     private func leave(_ token: UInt64, from target: URL) {
         guard let waiter = preparations[target]?.waiters.removeValue(forKey: token) else { return }
+        preparations[target]?.listeners.remove(token)
         waiter.resume(throwing: CancellationError())
         guard let preparation = preparations[target], preparation.waiters.isEmpty else { return }
         preparations[target] = nil
@@ -249,10 +266,12 @@ actor HandOffPreparer {
 
     /// Makes `target` and answers everyone waiting for it, if the preparation is still the
     /// one they wait for.
-    private func make(_ item: EditedMediaItem, at target: URL, serial: UInt64) async {
+    private func make(
+        _ item: EditedMediaItem, at target: URL, serial: UInt64, progress: @escaping @Sendable (ExportItemProgress) -> Void
+    ) async {
         let result: Result<URL, any Error>
         do {
-            try await render(item, to: target)
+            try await render(item, to: target, progress: progress)
             result = .success(target)
         } catch {
             result = .failure(error)
@@ -266,7 +285,9 @@ actor HandOffPreparer {
 
     /// Renders or exports `item` into `target`, written beside it and moved into place, so a
     /// reader never sees half a file.
-    private func render(_ item: EditedMediaItem, to target: URL) async throws {
+    private func render(
+        _ item: EditedMediaItem, to target: URL, progress: @escaping @Sendable (ExportItemProgress) -> Void
+    ) async throws {
         try await clearOnce()
         // A preparation that finished between this ask's ready check and its join left the
         // file in place: it is ready, and making it again would collide with it.
@@ -289,7 +310,13 @@ actor HandOffPreparer {
                     rendered.image, as: .jpeg, quality: 0.92, metadataOf: item.id.fileURL, removingLocation: false, to: staging
                 )
             case .editedVideo:
-                try await MediaFileWriter.writeVideo(item.id.fileURL, recipe: item.recipe, removingLocation: false, to: staging)
+                let written = try await MediaFileWriter.writeVideo(
+                    item.id.fileURL, recipe: item.recipe, removingLocation: false, to: staging, progress: progress
+                )
+                if written == .original {
+                    // A trim that keeps the whole video changes nothing: the file is the original's.
+                    try FileManager.default.copyItem(at: item.id.fileURL, to: staging)
+                }
             case .original:
                 break
             }
@@ -393,7 +420,7 @@ actor HandOffPreparer {
         return switch item.handOffForm {
         case .original: item.id.fileURL.lastPathComponent
         case .renderedStill: "\(stem).jpg"
-        case .editedVideo: "\(stem).mov"
+        case .editedVideo: "\(stem).\(MediaFileWriter.videoFileExtension(for: item.id.fileURL))"
         }
     }
 
@@ -639,6 +666,26 @@ final nonisolated class HandOffPromise: NSFilePromiseProvider, NSFilePromiseProv
                 "id": id.relativePath.rawValue, "error": String(describing: error),
             ])
             completionHandler(error)
+        }
+    }
+}
+
+/// The waiters of one preparation who hear its progress, each under its own token, so one that
+/// leaves stops hearing it. Called from the encoder's queue; the lock is the only state.
+final nonisolated class PreparationProgress: Sendable {
+    private let listeners = Mutex<[UInt64: @Sendable (ExportItemProgress) -> Void]>([:])
+
+    func add(_ token: UInt64, _ listener: @escaping @Sendable (ExportItemProgress) -> Void) {
+        listeners.withLock { $0[token] = listener }
+    }
+
+    func remove(_ token: UInt64) {
+        listeners.withLock { _ = $0.removeValue(forKey: token) }
+    }
+
+    func send(_ progress: ExportItemProgress) {
+        for listener in listeners.withLock({ Array($0.values) }) {
+            listener(progress)
         }
     }
 }
