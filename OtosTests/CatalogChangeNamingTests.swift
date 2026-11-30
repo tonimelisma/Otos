@@ -365,6 +365,13 @@ struct CatalogChangeNamingTests {
         )], batch: batch, under: lease)
         #expect(await store.releaseNamespaceMutationLease(lease))
 
+        // Undo puts the file back and re-catalogs it under the root's lease, as
+        // `MediaTrashCoordinator.putBack` does; without it the root's watch can reconcile
+        // the returned file first, and the restore then has nothing of its own to announce.
+        guard case let .acquired(undoLease) = await store.acquireNamespaceMutationLease(for: library.path, owner: .mediaTrash) else {
+            Issue.record("the root's lease was not free for the undo")
+            return
+        }
         try FileManager.default.moveItem(at: destination, to: file)
         var back = false
         let restored = try await sent.sent {
@@ -372,6 +379,7 @@ struct CatalogChangeNamingTests {
                 item: item, members: item.members.map { TrashedMember(member: $0, trashURL: nil) }
             ))
         }
+        #expect(await store.releaseNamespaceMutationLease(undoLease))
         #expect(back)
         #expect(restored == [.changed(.fileFacts)], "\(restored)")
         await store.shutdown()
