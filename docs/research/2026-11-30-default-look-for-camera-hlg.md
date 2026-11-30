@@ -1,4 +1,4 @@
-# A default look for neutral camera HLG: three rounds against the iPhone's targets
+# A default look for neutral camera HLG: four rounds against the iPhone's targets
 
 Date: 2026-11-30. Proof of concept for tracking issue #37, open question 2 of
 `2026-11-30-hlg-video-rendering.md` ("the default look by eye"). Question: what does a look
@@ -31,6 +31,16 @@ HEIC); **[3rd]** third-party code.
 - **[measured]** Still off target after round 3: p5 in high-contrast daylight (8–27 cd/m²
   against 2–5), because the exposure that lifts the median lifts the camera's flare-filled
   shadows; and interior chroma (ICtCp C 0.12–0.14 against the iPhone's 0.08–0.09).
+- **[owner]** On round 3, strong local contrast is right, but every clip from 01 to 10 (night,
+  underexposed, overexposed, high contrast, backlit) came out far too bright.
+- **[measured]** The cause is the fixed median target. The camera or shooter metered those
+  dark-key frames for the bright part (camera medians 1.4–7.5 cd/m²), and their EV100 says
+  daylight, so the 117 cd/m² target lifted them +3.3 to +5.3 stops. Round 4 renders two exposure
+  rules that keep a dark key:
+  - a lift bounded to 1 stop over the camera's own exposure;
+  - Krawczyk's key from the absolute scene luminance the recorded exposure gives.
+  Under the bounded lift the dark-key medians are 6–54 cd/m², and faces in the backlit frames
+  land at 84–120, around the iPhone's 95.
 
 ## Reference set and method
 
@@ -166,6 +176,82 @@ face 95, p99 680, p99.9 850, clipping under 0.1 %, face C 0.089):
   0.142, room midtones 0.12–0.14. The envelope multiplies the input's chroma, and ICtCp chroma
   grows with luminance.
 
+## Round 4: exposure that keeps a dark key
+
+Local contrast strong and look 1.3 throughout. All 30 clips, as `a original`, `b bounded lift`
+and `c scene key`.
+
+**[measured]** What round 3 did to clips 01–10, from the delivered stills (four frames pooled,
+cd/m²; "above white" is the share above BT.2408 reference white, 203 cd/m²):
+
+| Clip | EV100 | Exposure | Camera median / p99 / above white | Round 3 median / p99 / above white | Cause |
+|---|---|---|---|---|---|
+| Night | −1.1 | +0.91 | 1.4 / 313 / 1.3 % | 1.4 / 510 / 2.7 % | median held at the camera's; the look's contrast about it doubled the lights |
+| "Night" (EV100 8.6) | 8.6 | +4.89 | 2.2 / 835 / 3.4 % | 117 / 712 / 29.1 % | daylight median target on a dark key |
+| Underexposed | 0.9 | +2.40 | 2.0 / 42 / 0 % | 18.5 / 132 / 0 % | the low-light rule's room blend |
+| Underexposed | 6.6 | +5.29 | 1.4 / 213 / 1.1 % | 110 / 682 / 26.1 % | median target |
+| Overexposed | — | −1.57 | 304 / 392 / 72.4 % | 117 / 164 / 0 % | camera clipped; pulled down |
+| High contrast | 13.5 | +4.57 | 2.9 / 988 / 15.1 % | 112 / 731 / 34.1 % | median target, backlit |
+| Backlit | 9.2 | +4.40 | 3.1 / 987 / 4.7 % | 115 / 709 / 23.4 % | median target, backlit |
+| Backlit | 10.2 | +3.33 | 7.5 / 994 / 22.4 % | 108 / 736 / 41.8 % | median target, backlit |
+
+The rules, one job per stage:
+
+1. **Exposure** places the midtones.
+   - **Bounded lift.** G0 is the camera's own exposure at iPhone brightness, +1.16 stops: the
+     gain that renders the camera's metered grey (0.18) at the iPhone's daylight log-average,
+     80 cd/m². Δ is the correction the round-3 median target asks for. The gain is
+     G0 · 2^(tanh Δ), so a lift is bounded to 1 stop over G0. A darkening is not bounded,
+     because an overexposed camera clip has no bright key to protect.
+   - **Scene key.** Krawczyk's key α = 1.03 − 2/(2 + log10(L̄ + 1)), with L̄ the log-average
+     absolute scene luminance. The reflected-light meter equation (K = 12.5) puts the camera's
+     metered grey at 0.125·2^EV100 cd/m². The rendered log-average is 127·α, so a daylight α of
+     0.63 lands on the iPhone's 80.
+2. **Strong local contrast, with its two halves set separately** (Highlights and Shadows in the
+   local-contrast note).
+   - The darkening half compresses bright regions until p99 meets the iPhone's p99 for the
+     scene's light: the per-lux-bin median plus one frame-to-frame SD, 0.25 stops.
+   - The lifting half brings p5 to 4.5–5.8 stops under the median, which is the iPhone's
+     distance (2–5 cd/m² at 117).
+   - Night-like clips keep their own highlights.
+3. **Exposure is lowered** only if p99 is still over the cap at the strongest setting. It is never
+   lowered below the camera's own p99, unless the camera clipped more than 1 % of pixels.
+
+**[measured]** Dropped on the way:
+- **Capping the gain by the iPhone's p75, p95 and p99 per-bin medians.** It pulled an ordinary
+  daylight clip from 117 to 42 cd/m² and crushed a high-contrast one to 1.0. Capping the gain is
+  the wrong lever where local contrast should compress, and a cap at the bin median flags half
+  of the iPhone's own frames.
+- **A symmetric bound.** It made the overexposed clip brighter than the camera.
+- **One strength for both halves of local contrast.** Lifting p5 dragged a high-contrast clip's
+  p99 from 633 to 318.
+- **Faces as an exposure input.** Only some clips have one, so faces are measured instead.
+
+**[measured]** Clips 01–10 after, from the delivered stills (median / p99 / above white;
+face = the largest Vision face, inner half):
+
+| Clip | Bounded lift | Face | Scene key | Face |
+|---|---|---|---|---|
+| Night | 0.4 / 368 / 1.5 % | — | 0.4 / 368 / 1.5 % | — |
+| "Night" (EV100 8.6) | 11.3 / 834 / 10.4 % | 45 | 55.5 / 830 / 18.1 % | 137 |
+| Underexposed (EV 0.9) | 9.3 / 234 / 1.7 % | — | 3.5 / 151 / 0.4 % | — |
+| Underexposed (EV 6.6) | 5.9 / 540 / 7.3 % | — | 25.3 / 653 / 13.0 % | — |
+| Overexposed | 116.5 / 164 / 0 % | — | 313.6 / 409 / 72.7 % | — |
+| High contrast | 16.6 / 852 / 17.3 % | 120 | 72.2 / 858 / 26.5 % | 257 |
+| Backlit (EV 9.2) | 16.8 / 852 / 8.3 % | 84 | 71.4 / 863 / 17.6 % | 192 |
+| Backlit (EV 10.2) | 47.9 / 853 / 28.8 % | 110 | 55.9 / 858 / 30.4 % | 125 |
+
+- **[measured]** Clips 11–33:
+  - The bounded lift leaves nine of them within 0.1 stop of round 3.
+  - It darkens the dark-key daylight clips by 0.2–1.7 stops, to medians of 30–100.
+  - It takes the two lamp-lit rooms from a median of 33 to 17–18, five times the camera's.
+  - Scene key darkens most of them a little, brightens three bright-key clips by 0.2–0.5 stops,
+    and takes the lamp-lit rooms to 6.7–7.4.
+- **[measured]** Both rules render the night exterior darker than the camera (median 0.4 against
+  1.4) to keep its lights inside the iPhone's night p99 (3–10 lux bin plus one SD).
+- **[measured]** p99 in clipped or bright high-contrast frames lands at 830–860, against round
+  3's 710–740: the p99 goal is the bin median plus one SD.
+
 ## Limits
 
 - One camera (Sony), 30 clips, four frames each; no other maker's HLG.
@@ -179,7 +265,8 @@ face 95, p99 680, p99.9 850, clipping under 0.1 %, face C 0.089):
 
 ## Open for the owner and the next rounds
 
-- Which mid slope and which local-contrast strength, judged on the stills.
+- Which exposure rule (round 4's bounded lift or scene key), and the look's mid slope; the
+  owner chose strong local contrast after round 3.
 - p5 in high-contrast daylight: a lower floor in the look's toe, or a black point from the
   camera's flare level, would be the next things to try.
 - Interior chroma: an envelope on absolute chroma rather than a multiplier.
