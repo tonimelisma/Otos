@@ -222,6 +222,9 @@ profile, which sits under the sliders.
    about 680 cd/m² and, above about 100 lux, the median at about 115 and faces at about 95.
 2. **The default look by eye.** Implement the starting recipe outside Otos, render the reference
    set as before-and-after stills, and tune with the owner in rounds.
+   Three rounds in `docs/research/2026-11-30-default-look-for-camera-hlg.md`: exposure by the
+   median target with the camera's white on the peak, plus local contrast, meets the iPhone's
+   median, p99 and p99.9; p5 in high-contrast daylight and interior chroma stay off target.
 3. **The exposure reader.** RDD 18 `rtmd` in MediaMetadata, then GPMF and the QuickTime keys.
    Check every reference-set clip reads, and that the night and window clips land where the
    owner wants.
