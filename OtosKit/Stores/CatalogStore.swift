@@ -4014,6 +4014,7 @@ extension CatalogStore {
         OtosLog.catalog.noticeOperation("mediaTrash.undo", phase: "restored", fields: [
             "path": primaryPath,
             "rowBack": "\(isBack)",
+            "announced": "\(changed.rawValue)",
         ])
         return isBack
     }

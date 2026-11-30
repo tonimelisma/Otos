@@ -35,6 +35,11 @@ here.
 - `perFrameHDRDisplayMetadataPolicy = .generate` attaches Dolby Vision metadata only to frames
   AVFoundation's own compositor draws; a custom compositor's frames carry none. Generate the
   metadata from a second pass over the encoded video (ADR 0069).
+- An FSEvents stream started "since now" misses a write made right after it is armed:
+  `fseventsd` resolves "now" when it registers the stream, later than the call returns. Under
+  file churn, 5 to 8 writes in 150 went unreported, and a watch waiting for one waited forever
+  (issue #6). Start every stream from an event id (`FSEventsGetCurrentEventId()` or a stored
+  one), with `FullHistory`, as `CatalogFilesystemWatcher` and `OriginalPathWatch` do.
 - An `AVAssetWriter` fed input by input by hand deadlocks once its video encoder holds frames
   back to reorder them: the video input never becomes ready again (40 to 75 frames into a
   moving picture with sound, at any lead of the sound). A test fixture marks its inputs
