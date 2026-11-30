@@ -83,6 +83,15 @@ level, Brightness and Black Point (ADR 0067, a tone curve that continues above w
 camera's daylight clip comes within ΔE_ITP 1.36 of the match, against 5.93 with Exposure alone.
 Contrast, Highlights and Shadows stay neutral: they added little, and Highlights up clips HDR.
 
+**Video the camera already graded for HDR display is left alone** (owner, 2026-11-29): a clip that
+carries Dolby Vision — a Dolby Vision sample entry or a `dvcC`/`dvvC`/`dvwC` box beside the HEVC one,
+as every iPhone HDR clip does — gets no tone change from Auto: its recipe keeps its framing, trim
+and log reading and nothing else ("iPhone videos are great as they are"). iPhone clips are only the
+reference the HLG target profile is measured from. The histogram-specification lift is for ungraded
+HLG, a camera's HLG at BT.2408 placement. The check is `DolbyVisionExport.carriesDolbyVision`, the
+same one the Dolby Vision export asks, read once into `VideoTrackFacts`. A log clip is converted
+to HLG by Otos and never carries Dolby Vision, so it always takes the match.
+
 **One intent**: the panel's `Auto`, Photo ▸ Auto and ⇧A (Lightroom desktop's Auto Tone key) call
 `EditSession.applyAuto`, which reads on the edit lane after any edit still being saved and saves
 one `Auto` step; a reading for a frame no longer shown (a turn, flip, straighten, crop or trim made
@@ -117,7 +126,8 @@ matches Apple within ΔE 1 in at most 40 renders; a RAW stand-in is fitted throu
 development within 20 developments; Auto keeps geometry and trim only; white balance moves only
 for a face balance; a video's Auto is the median of its frames'; frames are sampled over the
 trimmed range; a face's skin carries half the fit; the HDR match keeps a night a night; a camera's
-HLG clip is lifted by Exposure, Brightness and Black Point alone; an SDR clip is fitted to Apple's Auto; Auto from the panel
+HLG clip is lifted by Exposure, Brightness and Black Point alone; a Dolby Vision clip is left as
+graded; an SDR clip is fitted to Apple's Auto; Auto from the panel
 saves one `Auto` step for a photo and a video, and drops a reading for a frame turned meanwhile. The eval on the reference set is in
 `docs/research/2026-11-29-auto.md`.
 
