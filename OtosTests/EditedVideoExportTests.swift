@@ -69,13 +69,18 @@ struct EditedVideoExportTests {
     @Test func anEdited422HLGVideoStays422WithDolbyVision() async throws {
         var clip = GeneratedVideoClip()
         clip.chroma422 = true
-        let (_, exported) = try await export(clip, recipe: brighter)
+        let (original, exported) = try await export(clip, recipe: brighter)
         let format = try await VideoFormatFacts.read(exported)
         #expect(format.chroma == 2)
         #expect(format.bitsPerComponent == 10)
         #expect(format.dolbyVision != nil)
         let decoded = try await DecodedDolbyVision.read(exported)
-        #expect(decoded.rpus.count == clip.frames)
+        // Each stage's count, so a frame lost on the way says where: the generated source, the
+        // export, or the decode that reads the RPUs back.
+        let counts = try "source \(videoSampleCount(original)) samples, export \(videoSampleCount(exported)) samples, "
+            + "decoded \(decoded.frames) frames, \(decoded.rpus.count) RPUs"
+        #expect(decoded.frames == clip.frames, "\(counts)")
+        #expect(decoded.rpus.count == clip.frames, "\(counts)")
     }
 
     // Validates: MED-006
@@ -400,6 +405,11 @@ struct EditedVideoExportTests {
             relativePath: MediaRelativePath(rawValue: url.lastPathComponent)
         )
         return EditedMediaItem(id: id, isVideo: true, recipe: recipe, sourceSize: nil)
+    }
+
+    /// The number of samples in the file's video track.
+    private func videoSampleCount(_ url: URL) throws -> Int {
+        try #require(MovieContainer(contentsOf: url).tracks.first { $0.handler == .videoHandler }).sampleCount
     }
 
     private func samples(of track: MovieTrack, in container: MovieContainer) -> [Data] {
