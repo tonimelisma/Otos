@@ -1,4 +1,4 @@
-# Model notices
+# Third-party notices
 
 Otos ships four converted models (ADR 0045, ADR 0047, ADR 0048):
 
@@ -25,3 +25,10 @@ Otos ships four converted models (ADR 0045, ADR 0047, ADR 0048):
   towers are converted to Core ML with 8-bit linear per-channel weights; the text tower's token
   table is stored as int8 rows with per-row scales, and its Gemma tokenizer as a binary
   vocabulary and merge list. Apache License 2.0: `SigLIP2-LICENSE.txt`.
+
+Otos also ports third-party code:
+
+- `OtosKit/Services/LocalContrast.swift` ports the local Laplacian filter of Halide's
+  `apps/local_laplacian` (https://github.com/halide/Halide), the fast K-level form of Paris,
+  Hasinoff and Kautz, "Local Laplacian Filters: Edge-aware Image Processing with a Laplacian
+  Pyramid", SIGGRAPH 2011, to Metal (ADR 0072). MIT licence: `Halide-LICENSE.txt`.

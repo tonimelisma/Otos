@@ -46,6 +46,10 @@ here.
   `expectsMediaDataInRealTime`; production writes one input (`VideoEncoder`).
 - A test host cannot read `~/Downloads` (macOS asks for consent nobody can give from `xctest`):
   `AVAsset.load` there waits forever. Copy real media into the worktree's ignored `logs/` first.
+- A `CIImageProcessorKernel` that only encodes Metal into Core Image's command buffer sets
+  `synchronizeInputs` to false: by default Core Image waits on the CPU for every input first,
+  which doubled the cost of rendering Auto's 17 small candidates with Highlights and Shadows
+  (`docs/research/2026-11-30-local-contrast-stage.md`).
 
 ## Open problems
 

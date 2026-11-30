@@ -634,7 +634,8 @@ nonisolated struct AutoAdjustmentFit {
     }
 
     /// `image` rendered once into memory, so every candidate starts from its pixels rather than
-    /// from the work that made them.
+    /// from the work that made them. It keeps the image's content headroom, which a bitmap does
+    /// not carry and Highlights and Shadows read as the peak (`LocalContrast.peak`).
     func cached(_ image: CIImage, _ counter: inout RenderCounter) -> CIImage {
         counter.renders += 1
         let extent = image.extent.integral
@@ -643,6 +644,7 @@ nonisolated struct AutoAdjustmentFit {
         context.render(image, toBitmap: &pixels, rowBytes: width * 16, bounds: extent, format: .RGBAf, colorSpace: Self.linear)
         let data = pixels.withUnsafeBytes { Data($0) }
         return CIImage(bitmapData: data, bytesPerRow: width * 16, size: extent.size, format: .RGBAf, colorSpace: Self.linear)
+            .settingContentHeadroom(image.contentHeadroom)
             .transformed(by: CGAffineTransform(translationX: extent.minX, y: extent.minY))
     }
 
@@ -945,8 +947,8 @@ nonisolated enum LevenbergMarquardt {
             for _ in 0 ..< 4 {
                 let lambdas = trials == 1 ? [lambda] : (0 ..< trials).map { lambda * pow(10, Double($0 - trials / 2)) }
                 // Marquardt's damping, scaled by each coordinate's own curvature. A coordinate the
-                // picture does not respond to here (Shadows inside `CIHighlightShadowAdjust`'s dead
-                // zone) has none, and is held still rather than flung by noise.
+                // picture does not respond to here (Shadows on a picture with no region darker than
+                // its surroundings) has none, and is held still rather than flung by noise.
                 let largest = (0 ..< count).map { normal[$0][$0] }.max() ?? 0
                 let held = Set((0 ..< count).filter { normal[$0][$0] <= largest * 1e-9 })
                 let candidates = lambdas.compactMap { damping -> [Double]? in
@@ -1088,11 +1090,16 @@ nonisolated enum LevenbergMarquardt {
 /// stays a night. Apple's Auto is SDR-referred: on HLG camera clips it lifts 0.2–0.64 stops when
 /// 2.3–3.2 are needed to look like iPhone video (research 2026-11-29-auto).
 nonisolated enum HDRMatch {
-    /// The sliders an HDR video's Auto sets: Exposure carries the curve's level, Brightness and
+    /// The sliders an HDR video's Auto fits: Exposure carries the curve's level, Brightness and
     /// Black Point its shape (a camera's daylight clip: ΔE_ITP 5.93 with Exposure alone, 1.36 with
-    /// the three; research 2026-11-29-auto). Contrast, Shadows and Highlights are left out: they
-    /// added little, and Highlights up clips HDR at reference white (tonimelisma/Otos#17).
+    /// the three; research 2026-11-29-auto). Contrast is left out: it added little.
     static let sliders: [AutoAdjustmentFit.Slider] = [.exposure, .brightness, .blackPoint]
+    /// The local contrast a neutral camera HDR clip is rendered with (owner, 2026-11-30; ADR
+    /// 0072): its shadow regions lifted in full, its bright regions held back a little. Auto sets
+    /// them and fits the three sliders with them in place, so the clip's luminance still lands on
+    /// the match. The values the local contrast research's stills were judged at (research
+    /// 2026-12-01: Highlights −50 dimmed a night scene's torch pools; −30 holds them).
+    static let localContrast = (shadows: 100.0, highlights: -30.0)
 
     /// The percentiles matched.
     static let percentiles = [0.01, 0.05, 0.25, 0.5, 0.75, 0.95, 0.99, 0.999]

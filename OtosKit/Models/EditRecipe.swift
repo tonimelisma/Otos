@@ -17,10 +17,11 @@ nonisolated struct EditRecipe: Codable, Equatable, Hashable, Sendable {
     var exposure: Double = 0
     /// −100…100, applied through `CIColorControls` contrast.
     var contrast: Double = 0
-    /// −100…0: recovers highlights through `CIHighlightShadowAdjust`, which can only
-    /// darken them.
+    /// −100…100 through `LocalContrast` (ADR 0072): negative darkens regions brighter than
+    /// their surroundings, positive brightens them, never above the source's peak.
     var highlights: Double = 0
-    /// −100…100, through `CIHighlightShadowAdjust`'s shadow amount.
+    /// −100…100 through `LocalContrast`: positive lifts regions darker than their
+    /// surroundings, negative darkens them.
     var shadows: Double = 0
     /// −100…100: bends the midtones up (positive) or down with a power curve that keeps
     /// black and white where they are, as iPhone Photos' Brightness (ADR 0067).

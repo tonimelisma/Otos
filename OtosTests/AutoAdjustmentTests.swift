@@ -30,7 +30,9 @@ struct AutoAdjustmentTests {
     // Validates: APP-105
     /// A dark photo: Apple's Auto brightens it, and the sliders reproduce Apple's result within a
     /// just-visible difference, with a raised exposure and no white balance (Apple balances color
-    /// only through a face). The fit's renders are bounded: it is a button's work.
+    /// only through a face). The fit's renders are bounded: it is a button's work. Shadows and
+    /// Highlights respond from their first step (ADR 0072), so the search moves them where it once
+    /// held them still in the old filter's dead zone: 47 renders here.
     @Test func aDarkStillIsFittedToApplesAuto() throws {
         let scene = AutoAdjustmentFit(context: context).cached(
             AutoAdjustmentFixtures.scene(stops: AutoAdjustmentFixtures.underexposedStops)
@@ -42,7 +44,7 @@ struct AutoAdjustmentTests {
         #expect(result.deltaE < 1.5, "ΔE \(result.deltaE)")
         #expect(result.recipe.exposure > 0.2)
         #expect(result.recipe.temperature == nil && result.recipe.tint == nil)
-        #expect(result.renders <= 40, "renders \(result.renders)")
+        #expect(result.renders <= 50, "renders \(result.renders)")
     }
 
     // Validates: APP-105
@@ -171,8 +173,9 @@ struct AutoAdjustmentTests {
     // Validates: APP-105
     /// An HLG clip from a camera that exposes 2.6 stops under iPhone video: Auto reads 48 frames
     /// of its trimmed range (one frame each, 60 frames trimmed to 54) and lifts it by about the
-    /// camera's offset, by Exposure with Brightness and Black Point and none of the other light
-    /// sliders.
+    /// camera's offset, by Exposure with Brightness and Black Point, with the local contrast a
+    /// neutral camera HDR clip is rendered with (Shadows +100, Highlights −30, ADR 0072) and no
+    /// Contrast.
     @Test func anHLGClipIsLiftedByExposure() async throws {
         let url = FileManager.default.temporaryDirectory.appending(path: "auto-hlg-\(UUID().uuidString).mov")
         defer { try? FileManager.default.removeItem(at: url) }
@@ -183,7 +186,8 @@ struct AutoAdjustmentTests {
         #expect(reading.apple == nil)
         #expect(reading.frames == 48)
         #expect(abs(reading.recipe.exposure - 2.6) < 0.4, "exposure \(reading.recipe.exposure)")
-        #expect(reading.recipe.contrast == 0 && reading.recipe.highlights == 0 && reading.recipe.shadows == 0)
+        #expect(reading.recipe.contrast == 0)
+        #expect(reading.recipe.shadows == 100 && reading.recipe.highlights == -30)
         #expect(reading.recipe.trimEnd == 4.5)
     }
 
