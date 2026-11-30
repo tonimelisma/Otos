@@ -43,30 +43,33 @@ struct SearchIndexLoadMemoryTests {
         #expect(await builder.loadedFrom == .rebuilt)
         await builder.shutdown()
 
-        let visits = StatementVisits()
-        try await visits.install(on: store)
-        let before = ProcessResourceSample.current()
-        let start = ContinuousClock.now
-        let index = PhotoSearchIndex(store: store, thumbnailDirectory: nil, vectorDirectory: vectorDirectory, bundle: bundle, textReader: noSession())
-        await index.start()
-        try await waitUntil { await index.passesFinished >= 1 }
-        let passedIn = start.duration(to: .now)
-        let after = ProcessResourceSample.current()
-        let passLoops = visits.take().byLoop
-        let count = await index.embeddedCount
-        let from = await index.loadedFrom
-        await index.shutdown()
+        // Counted only inside the scope: the count is gone from every connection before the
+        // Store shuts down.
+        let (before, after, passedIn, passLoops, count, from, reads) = try await StatementVisits.counting(on: store) { visits in
+            let before = ProcessResourceSample.current()
+            let start = ContinuousClock.now
+            let index = PhotoSearchIndex(store: store, thumbnailDirectory: nil, vectorDirectory: vectorDirectory, bundle: bundle, textReader: noSession())
+            await index.start()
+            try await waitUntil { await index.passesFinished >= 1 }
+            let passedIn = start.duration(to: .now)
+            let after = ProcessResourceSample.current()
+            let passLoops = visits.take().byLoop
+            let count = await index.embeddedCount
+            let from = await index.loadedFrom
+            await index.shutdown()
 
-        var reads: [String] = []
-        for word in Self.queries {
-            let readStart = ContinuousClock.now
-            let matched = try await store.windowReads.searchTextMatches([SearchTextQuery(word)])
-            let ms = DiagnosticsTiming.milliseconds(since: readStart)
-            let loops = visits.take().byLoop
-            reads.append("""
-            op=searchTextMatch word=\(word) matched=\(matched.ids.count) candidates=\(matched.candidates) ms=\(ms) \
-            visited=\(loops.values.reduce(0, +)) \(loops.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " "))
-            """)
+            var reads: [String] = []
+            for word in Self.queries {
+                let readStart = ContinuousClock.now
+                let matched = try await store.windowReads.searchTextMatches([SearchTextQuery(word)])
+                let ms = DiagnosticsTiming.milliseconds(since: readStart)
+                let loops = visits.take().byLoop
+                reads.append("""
+                op=searchTextMatch word=\(word) matched=\(matched.ids.count) candidates=\(matched.candidates) ms=\(ms) \
+                visited=\(loops.values.reduce(0, +)) \(loops.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " "))
+                """)
+            }
+            return (before, after, passedIn, passLoops, count, from, reads)
         }
         await store.shutdown()
         try? FileManager.default.removeItem(at: directory)

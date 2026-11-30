@@ -330,27 +330,27 @@ struct PhotoSearchIndexTests {
             let asset = try #require(catalog.assets.first { $0.id == id })
             try await giveReading(store, asset, preview: "\(name)-preview.heic", text: "Policy \(name == "red" ? "ZQUORX" : "VLIMTAR")")
         }
-        let visits = StatementVisits()
-        try await visits.install(on: store)
-        let index = PhotoSearchIndex(
-            store: store, thumbnailDirectory: catalog.thumbnails, vectorDirectory: catalog.vectors,
-            bundle: Bundle(for: CatalogWindowViewModel.self), cutoff: .none, textReader: .readingNoText()
-        )
-        await index.start()
-        try await waitUntil {
-            let embedded = await index.embeddedCount
-            let answered = await index.answeredEveryRequest
-            return embedded == 2 && answered
+        try await StatementVisits.counting(on: store) { visits in
+            let index = PhotoSearchIndex(
+                store: store, thumbnailDirectory: catalog.thumbnails, vectorDirectory: catalog.vectors,
+                bundle: Bundle(for: CatalogWindowViewModel.self), cutoff: .none, textReader: .readingNoText()
+            )
+            await index.start()
+            try await waitUntil {
+                let embedded = await index.embeddedCount
+                let answered = await index.answeredEveryRequest
+                return embedded == 2 && answered
+            }
+            let loops = visits.take().byLoop
+            #expect(!loops.isEmpty, "the pass's reads were counted")
+            let textTables = ["search_text", "sqlite_autoindex_search_text_1", "search_text_folded", "search_text_word"]
+            #expect(loops.keys.filter { name in textTables.contains { name == $0 || name.hasPrefix("\($0) ") } }.isEmpty, "\(loops)")
+            let query = try await SearchQueryEncoder(bundle: Bundle(for: CatalogWindowViewModel.self)).englishEncoding(of: "zquorx")
+            let matches = try await index.matches(query, facts: nil, among: [catalog.red, catalog.blue])
+            #expect((matches.scores?[catalog.red] ?? 0) > PhotoSearchIndex.textMatchScore - 1)
+            #expect((matches.scores?[catalog.blue] ?? 0) < PhotoSearchIndex.textMatchScore - 1)
+            await index.shutdown()
         }
-        let loops = visits.take().byLoop
-        #expect(!loops.isEmpty, "the pass's reads were counted")
-        let textTables = ["search_text", "sqlite_autoindex_search_text_1", "search_text_folded", "search_text_word"]
-        #expect(loops.keys.filter { name in textTables.contains { name == $0 || name.hasPrefix("\($0) ") } }.isEmpty, "\(loops)")
-        let query = try await SearchQueryEncoder(bundle: Bundle(for: CatalogWindowViewModel.self)).englishEncoding(of: "zquorx")
-        let matches = try await index.matches(query, facts: nil, among: [catalog.red, catalog.blue])
-        #expect((matches.scores?[catalog.red] ?? 0) > PhotoSearchIndex.textMatchScore - 1)
-        #expect((matches.scores?[catalog.blue] ?? 0) < PhotoSearchIndex.textMatchScore - 1)
-        await index.shutdown()
         await store.shutdown()
     }
 

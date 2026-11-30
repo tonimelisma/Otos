@@ -40,24 +40,33 @@ nonisolated enum VideoEncoder {
 
     enum EncodeError: Error, Equatable {
         case noFrames
+        /// The encoded track holds fewer or more frames than the source's range: a pipeline
+        /// that lost frames, never written as if it were the video.
+        case framesMissing(expected: Int, written: Int)
         case readerFailed(String)
         case writerFailed(String)
     }
 
     /// Encodes `timeRange` of `source`'s video, drawn by `composition`, in `format`, into a
-    /// movie of `format.fileType` at `url`. `progress` hears the seconds encoded.
+    /// movie of `format.fileType` at `url`. `expectedFrames` is how many of the source's
+    /// frames the range holds, when the caller knows: the encoded track must hold as many.
+    /// `progress` hears the seconds encoded.
     @concurrent
     static func encode(
         _ source: URL,
         composition: AVVideoComposition,
         timeRange: CMTimeRange,
         format: VideoEncodingFormat,
+        expectedFrames: Int?,
         to url: URL,
         progress: @escaping @Sendable (ExportItemProgress) -> Void
     ) async throws -> Encoded {
         let queue = DispatchQueue(label: queueLabel, qos: .utility)
         return try await withTaskExecutorPreference(queue) {
-            try await run(source, composition: composition, timeRange: timeRange, format: format, to: url, progress: progress)
+            try await run(
+                source, composition: composition, timeRange: timeRange, format: format, expectedFrames: expectedFrames,
+                to: url, progress: progress
+            )
         }
     }
 
@@ -66,6 +75,7 @@ nonisolated enum VideoEncoder {
         composition: AVVideoComposition,
         timeRange: CMTimeRange,
         format: VideoEncodingFormat,
+        expectedFrames: Int?,
         to url: URL,
         progress: @Sendable (ExportItemProgress) -> Void
     ) async throws -> Encoded {
@@ -107,11 +117,15 @@ nonisolated enum VideoEncoder {
         }
         let duration = timeRange.duration.seconds
         var firstFrame: CMTime?
+        var lastFrame: CMTime?
+        var framesRead = 0
         var reportedSecond = -1
         do {
             while let sample = output.copyNextSampleBuffer() {
                 try Task.checkCancellation()
+                framesRead += 1
                 let time = CMSampleBufferGetPresentationTimeStamp(sample)
+                lastFrame = time
                 if firstFrame == nil {
                     firstFrame = time
                     writer.startSession(atSourceTime: time)
@@ -145,8 +159,35 @@ nonisolated enum VideoEncoder {
             throw writer.error.map { MediaFileWriter.isDiskFull($0) ? MediaFileWriter.WriteError.outOfSpace : $0 }
                 ?? EncodeError.writerFailed(String(describing: writer.status))
         }
+        let written = try writtenFrames(url)
+        // Each stage's count, so a frame lost on the way says where: the composition's reader,
+        // or the encoder.
+        OtosLog.mediaIO.noticeOperation("video.encode", phase: "finish", fields: [
+            "path": source.path(percentEncoded: false),
+            "framesRead": "\(framesRead)", "framesWritten": "\(written)",
+            "framesExpected": expectedFrames.map(String.init) ?? "unknown",
+            "firstFrame": "\(firstFrame.seconds)", "lastFrame": "\(lastFrame?.seconds ?? .nan)",
+            "rangeEnd": "\(timeRange.end.seconds)",
+        ])
+        if let expectedFrames, written != expectedFrames {
+            OtosLog.mediaIO.errorOperation("video.encode", phase: "framesMissing", fields: [
+                "path": source.path(percentEncoded: false),
+                "framesExpected": "\(expectedFrames)", "framesWritten": "\(written)",
+            ])
+            MediaFileWriter.removeScratch(url)
+            throw EncodeError.framesMissing(expected: expectedFrames, written: written)
+        }
         progress(ExportItemProgress(work: .encoding, processedSeconds: duration, durationSeconds: duration))
         return Encoded(firstFrame: firstFrame)
+    }
+
+    /// How many samples the encoded movie's video track holds.
+    private static func writtenFrames(_ url: URL) throws -> Int {
+        let movie = try MovieContainer(contentsOf: url)
+        guard let index = try movie.videoTrackIndex() else {
+            throw EncodeError.writerFailed("the encoded movie has no video track")
+        }
+        return movie.tracks[index].sampleCount
     }
 
     /// Waits until the encoder takes another frame. It reports that only through

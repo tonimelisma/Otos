@@ -58,7 +58,11 @@ the metadata in both; at the source's own bitrate a re-encode keeps PSNR-Y near 
 - Failure modes: a refused container (fragmented, two video tracks, an edit list that changes
   speed inside the trim, an unknown sample table in a cut track) is written by AVFoundation
   instead — the video and the sound, the container metadata AVFoundation reads, no other track,
-  no Dolby Vision — and the refusal is logged (`op=video.write phase=containerRefused`).
+  no Dolby Vision — and the refusal is logged (`op=video.write phase=containerRefused`). An
+  encode whose video track holds a different number of frames than the source's range (a
+  reader or encoder that lost frames, seen on a loaded CI runner) fails the item rather than
+  shipping a short video (`VideoEncoder.EncodeError.framesMissing`, logged as
+  `op=video.encode phase=framesMissing`; every encode logs its counts at `phase=finish`).
 
 ## Decision
 
