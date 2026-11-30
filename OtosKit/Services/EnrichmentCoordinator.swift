@@ -797,11 +797,12 @@ extension EnrichmentCoordinator {
                     let access = await byteAccess(for: work)
                     group.addTask {
                         // The photo's edit is rendered into its thumbnail and preview, and
-                        // the result names the revision it applied (ADR 0036). A recipe that
-                        // cannot be read is not guessed at: the work is retried.
-                        let recipe: StoredEditRecipe?
+                        // the result names the revision it applied (ADR 0036) and Settings'
+                        // default look it was drawn under (ADR 0073). An edit that cannot be
+                        // read is not guessed at: the work is retried.
+                        let edit: RenderingEdit
                         do {
-                            recipe = try await store.backgroundReads.editRecipe(for: work.id)
+                            edit = try await store.backgroundReads.renderingEdit(for: work.id)
                         } catch {
                             OtosLog.metadata.errorOperation("enrichment.editRecipe", phase: "readFailed", fields: [
                                 "relativePath": work.id.relativePath.rawValue,
@@ -811,7 +812,7 @@ extension EnrichmentCoordinator {
                             return
                         }
                         let outcome = await enricher.enrich(
-                            work.id, access, work.sourceSize, work.sourceMTimeSeconds, work.scope, recipe
+                            work.id, access, work.sourceSize, work.sourceMTimeSeconds, work.scope, edit
                         )
                         await self.finishEnrich(work, outcome)
                     }

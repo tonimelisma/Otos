@@ -114,6 +114,7 @@ Reversal plan).
 | [0070](adr/0070-ci-tests-each-tree-once-and-prs-need-not-be-up-to-date.md) | CI tests each tree once, and a pull request need not be up to date with main |
 | [0071](adr/0071-the-source-stage-and-the-source-line.md) | The source stage decides what a video's recording is, and the Source line overrides it |
 | [0072](adr/0072-highlights-and-shadows-are-a-local-laplacian-tone-mapper.md) | Highlights and Shadows are a local Laplacian tone mapper, ported from Halide |
+| [0073](adr/0073-a-raws-default-look-is-apples-auto-under-the-sliders.md) | A RAW's default look is Apple's Auto under the sliders, a catalog setting with a per-photo choice |
 
 ## Research
 

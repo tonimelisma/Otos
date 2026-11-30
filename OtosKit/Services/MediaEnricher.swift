@@ -46,7 +46,7 @@ nonisolated struct MediaEnricher {
         _ sourceSize: Int64?,
         _ sourceMTimeSeconds: Int?,
         _ scope: EnrichmentScope,
-        _ recipe: StoredEditRecipe?
+        _ edit: RenderingEdit
     ) async -> EnrichmentOutcome
 
     /// The production enricher. `thumbnailDirectory` is captured so the per-asset
@@ -63,7 +63,7 @@ nonisolated struct MediaEnricher {
         },
         analyzeFaces: @escaping FaceAnalysisReader = FaceAnalyzer.bundledAnalysis()
     ) -> MediaEnricher {
-        MediaEnricher { id, access, sourceSize, sourceMTimeSeconds, scope, recipe in
+        MediaEnricher { id, access, sourceSize, sourceMTimeSeconds, scope, edit in
             // A camera row has no local file, so the readiness checker — which asks the
             // filesystem — cannot speak for it. It is routed here precisely because its
             // bytes are reachable another way, and answering `.notMaterialized` would send
@@ -153,7 +153,7 @@ nonisolated struct MediaEnricher {
             return await Self.produce(
                 LocalRead(
                     id: id, url: url, sourceSize: sourceSize, sourceMTimeSeconds: sourceMTimeSeconds,
-                    scope: scope, recipe: recipe
+                    scope: scope, edit: edit
                 ),
                 contentHash: contentHash,
                 thumbnailDirectory: thumbnailDirectory,
@@ -428,14 +428,14 @@ nonisolated struct MediaEnricher {
     }
 
     /// One local file's enrichment: which row, which file at which facts, the products the
-    /// claim covers, and the edit its rendering shows.
+    /// claim covers, and the edit its rendering shows with Settings' default look.
     private struct LocalRead {
         let id: MediaAssetID
         let url: URL
         let sourceSize: Int64?
         let sourceMTimeSeconds: Int?
         let scope: EnrichmentScope
-        let recipe: StoredEditRecipe?
+        let edit: RenderingEdit
     }
 
     /// Makes the scope's products other than the digest from a local file whose bytes are
@@ -448,7 +448,7 @@ nonisolated struct MediaEnricher {
         readinessChecker: any EnrichmentReadinessChecking,
         analyzeFaces: @escaping FaceAnalysisReader
     ) async -> EnrichmentOutcome {
-        let (id, url, scope, recipe) = (read.id, read.url, read.scope, read.recipe)
+        let (id, url, scope, edit) = (read.id, read.url, read.scope, read.edit)
         var metadata: EnrichedMetadata?
         var metadataMs = 0
         if scope.contains(.metadata) {
@@ -497,9 +497,7 @@ nonisolated struct MediaEnricher {
         if scope.contains(.rendering) {
             let still: StillRendering
             do {
-                still = try await Self.renderStill(
-                    id: id, url: url, recipe: recipe?.recipe ?? .neutral, directory: thumbnailDirectory
-                )
+                still = try await Self.renderStill(id: id, url: url, edit: edit, directory: thumbnailDirectory)
             } catch {
                 switch error {
                 case .unreadable: return .transient
@@ -519,7 +517,7 @@ nonisolated struct MediaEnricher {
                 )
                 products.append("quickLook")
             }
-        } else if scope.contains(.provisionalThumbnail), recipe?.recipe.isNeutral ?? true {
+        } else if scope.contains(.provisionalThumbnail), edit.recipe.isNeutral {
             // An edited photo's thumbnail must show the edit, which only a rendering does;
             // its current thumbnail stays until that rendering lands.
             provisionalThumbnail = await Self.generateThumbnail(id: id, url: url, directory: thumbnailDirectory)
@@ -543,7 +541,8 @@ nonisolated struct MediaEnricher {
             sourceSize: read.sourceSize ?? -1,
             sourceMTimeSeconds: read.sourceMTimeSeconds ?? -1,
             contentHash: contentHash,
-            editRevision: recipe?.revision ?? 0,
+            editRevision: edit.revision,
+            defaultLook: edit.defaultLook,
             // A still's verdict is its renderer's and a video's its frame reader's; no file
             // has both.
             decodeVerdict: verdict ?? facesVerdict,
@@ -662,9 +661,10 @@ nonisolated struct MediaEnricher {
     private static func renderStill(
         id: MediaAssetID,
         url: URL,
-        recipe: EditRecipe,
+        edit: RenderingEdit,
         directory: URL
     ) async throws(StillNotRendered) -> StillRendering {
+        let recipe = edit.recipe
         let type = UTType(filenameExtension: url.pathExtension)
         if type?.conforms(to: .movie) == true {
             // A composed video's products are its poster frame (`VideoEditComposition`): an
@@ -699,7 +699,7 @@ nonisolated struct MediaEnricher {
         let staged: (thumbnail: StagedDerivedImage, preview: StagedDerivedImage)?
         do {
             staged = try await ImageRenderer.background.render(
-                url, longEdge: ThumbnailStore.previewMaxPixelSize, recipe: recipe
+                url, longEdge: ThumbnailStore.previewMaxPixelSize, recipe: recipe, defaultLook: edit.defaultLook
             ) { rendered in
                 StagedRendering(Self.stage(rendered.image, decoder: rendered.decoder.rawValue, id: id, directory: directory))
             }.value

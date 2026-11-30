@@ -595,6 +595,8 @@ public struct OtosApp: App {
                 setFindsDuplicatesAcrossLibraries: catalogViewModel.setFindsDuplicatesAcrossLibraries,
                 showsRawPairsAsOne: catalogViewModel.showsRawPairsAsOne,
                 setShowsRawPairsAsOne: catalogViewModel.setShowsRawPairsAsOne,
+                defaultLook: catalogViewModel.defaultLook,
+                setDefaultLook: catalogViewModel.setDefaultLook,
                 searchLanguages: catalogViewModel.searchLanguages,
                 searchLanguageChoices: catalogViewModel.searchLanguageChoices,
                 setSearchLanguages: catalogViewModel.setSearchLanguages,

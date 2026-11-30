@@ -89,20 +89,22 @@ struct EditGeometryTests {
         let url = try makeTestDirectory().appending(path: "split.jpg")
         try writeSplitJPEG(to: url)
 
-        let turned = try await ImageRenderer.interactive.render(url, longEdge: nil, recipe: EditRecipe(quarterTurns: 1))
+        let turned = try await ImageRenderer.interactive.render(url, longEdge: nil, recipe: EditRecipe(quarterTurns: 1), defaultLook: false)
         #expect(turned.image.width == 64 && turned.image.height == 96)
         // The left half (red) is the top half after a clockwise turn.
         let top = try meanColor(turned.image, in: CGRect(x: 8, y: 8, width: 48, height: 32))
         #expect(top.red > 0.6 && top.blue < 0.3)
 
         let flipped = try await ImageRenderer.interactive.render(
-            url, longEdge: nil, recipe: EditRecipe(flipHorizontal: true)
+            url, longEdge: nil, recipe: EditRecipe(flipHorizontal: true),
+            defaultLook: false
         )
         let left = try meanColor(flipped.image, in: CGRect(x: 4, y: 8, width: 32, height: 48))
         #expect(left.blue > 0.6 && left.red < 0.3)
 
         let cropped = try await ImageRenderer.interactive.render(
-            url, longEdge: nil, recipe: EditRecipe(crop: EditCrop(left: 0, top: 0, width: 0.5, height: 1))
+            url, longEdge: nil, recipe: EditRecipe(crop: EditCrop(left: 0, top: 0, width: 0.5, height: 1)),
+            defaultLook: false
         )
         #expect(cropped.image.width == 48 && cropped.image.height == 64)
         let kept = meanColor(cropped.image)
@@ -116,7 +118,8 @@ struct EditGeometryTests {
         try writeSolidJPEG(to: url, red: 0.6, green: 0.6, blue: 0.6)
 
         let straightened = try await ImageRenderer.interactive.render(
-            url, longEdge: nil, recipe: EditRecipe(straighten: 12)
+            url, longEdge: nil, recipe: EditRecipe(straighten: 12),
+            defaultLook: false
         )
 
         #expect(straightened.image.width == 64 && straightened.image.height == 48)
@@ -132,7 +135,8 @@ struct EditGeometryTests {
         try writeSplitJPEG(to: url)
 
         let rendered = try await ImageRenderer.interactive.render(
-            url, longEdge: 64, recipe: EditRecipe(crop: EditCrop(left: 0, top: 0, width: 0.5, height: 1))
+            url, longEdge: 64, recipe: EditRecipe(crop: EditCrop(left: 0, top: 0, width: 0.5, height: 1)),
+            defaultLook: false
         )
 
         #expect(max(rendered.image.width, rendered.image.height) == 64)

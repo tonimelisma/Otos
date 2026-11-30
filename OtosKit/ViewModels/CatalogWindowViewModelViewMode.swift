@@ -402,6 +402,7 @@ extension CatalogWindowViewModel {
         let loader = previewLoader
         let detailReader = tileDetailReader
         let target = targetLongEdge ?? Self.previewTargetLongEdge()
+        let defaultLook = defaultLook
         paneRequestTasks[slot]?.cancel()
         // The spinner tracks an outstanding request, not a failed one. Interactive
         // materialization persists until the bytes arrive or this request is
@@ -443,7 +444,8 @@ extension CatalogWindowViewModel {
                 for: PreviewImageLoader.Request(
                     id: id,
                     detail: detail,
-                    targetLongEdge: target
+                    targetLongEdge: target,
+                    defaultLook: defaultLook
                 )
             )
             guard !Task.isCancelled else {

@@ -2767,6 +2767,8 @@ nonisolated enum CatalogStoreError: LocalizedError, Equatable {
     /// A stored person whose birthday is neither `YYYY` nor `YYYY-MM-DD`, which no write
     /// produces.
     case malformedPersonRow(PersonID)
+    /// The catalog holds no default look row, which v87 writes and nothing deletes.
+    case defaultLookMissing
 
     var errorDescription: String? {
         switch self {
@@ -2795,6 +2797,8 @@ nonisolated enum CatalogStoreError: LocalizedError, Equatable {
             "A face stored in the catalog could not be read."
         case .malformedPersonRow:
             "A person stored in the catalog could not be read."
+        case .defaultLookMissing:
+            "The catalog’s default look setting could not be read."
         }
     }
 }

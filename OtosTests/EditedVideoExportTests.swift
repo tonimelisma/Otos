@@ -451,7 +451,7 @@ struct EditedVideoExportTests {
             libraryRootPath: CatalogPath.normalizedExistingDirectoryPath(for: directory),
             relativePath: MediaRelativePath(rawValue: url.lastPathComponent)
         )
-        return EditedMediaItem(id: id, isVideo: true, recipe: recipe, sourceSize: nil)
+        return EditedMediaItem(id: id, isVideo: true, recipe: recipe, sourceSize: nil, defaultLook: false)
     }
 
     /// The number of samples in the file's video track.

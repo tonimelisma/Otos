@@ -22,7 +22,7 @@ struct DecodeVerdictTests {
         try Data("not an image".utf8).write(to: broken)
 
         let outcome = try await Self.enricher().enrich(
-            Self.id("broken.jpg"), .localFile(broken), 12, 1000, [.rendering], nil
+            Self.id("broken.jpg"), .localFile(broken), 12, 1000, [.rendering], .noEdit
         )
 
         guard case let .complete(result) = outcome else {
@@ -46,7 +46,7 @@ struct DecodeVerdictTests {
         let missing = try makeTestDirectory().appending(path: "gone.jpg")
         let enricher = try MediaEnricher.live(thumbnailDirectory: makeTestDirectory(), readinessChecker: AlwaysLocal())
 
-        let outcome = await enricher.enrich(Self.id("gone.jpg"), .localFile(missing), 12, 1000, [.rendering], nil)
+        let outcome = await enricher.enrich(Self.id("gone.jpg"), .localFile(missing), 12, 1000, [.rendering], .noEdit)
 
         guard case .transient = outcome else {
             Issue.record("expected .transient, got \(outcome)")
@@ -58,7 +58,7 @@ struct DecodeVerdictTests {
     @Test func aStillTheDecoderReadsIsDecoded() async throws {
         let url = SourceTree.mediaFixtures.appending(path: "jpeg-exif-offset-date.jpg")
 
-        let outcome = try await Self.enricher().enrich(Self.id("a.jpg"), .localFile(url), 100, 1000, [.rendering], nil)
+        let outcome = try await Self.enricher().enrich(Self.id("a.jpg"), .localFile(url), 100, 1000, [.rendering], .noEdit)
 
         guard case let .complete(result) = outcome else {
             Issue.record("expected .complete, got \(outcome)")

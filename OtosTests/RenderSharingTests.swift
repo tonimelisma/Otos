@@ -25,7 +25,7 @@ struct RenderSharingTests {
             self.running = running
             let release = release
             task = Task {
-                _ = try await ImageRenderer.interactive.render(url, longEdge: 256) { _ in
+                _ = try await ImageRenderer.interactive.render(url, longEdge: 256, defaultLook: false) { _ in
                     began.yield()
                     release.wait()
                 }
@@ -62,9 +62,9 @@ struct RenderSharingTests {
         let shown = try Self.photo("shown.jpg", in: directory)
         await held.waitUntilRunning()
 
-        let enrichment = Task { try await ImageRenderer.background.render(shown, longEdge: 512) }
+        let enrichment = Task { try await ImageRenderer.background.render(shown, longEdge: 512, defaultLook: false) }
         try await waitUntil { ImageRenderer.rendersInFlight(of: shown) == (1, 1) }
-        let pane = Task { try await ImageRenderer.interactive.render(shown, longEdge: 512) }
+        let pane = Task { try await ImageRenderer.interactive.render(shown, longEdge: 512, defaultLook: false) }
 
         // Both are answered while the held user render still runs: the joined render became
         // the user's and ran at once.
@@ -87,7 +87,7 @@ struct RenderSharingTests {
         let left = try Self.photo("left.jpg", in: directory)
         await held.waitUntilRunning()
 
-        let enrichment = Task { try await ImageRenderer.background.render(left, longEdge: 512) }
+        let enrichment = Task { try await ImageRenderer.background.render(left, longEdge: 512, defaultLook: false) }
         try await waitUntil { ImageRenderer.rendersInFlight(of: left) == (1, 1) }
         enrichment.cancel()
         await #expect(throws: CancellationError.self) { try await enrichment.value }

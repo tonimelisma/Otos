@@ -4160,20 +4160,56 @@ extension CatalogStore {
         return result
     }
 
-    /// The photo's current recipe, or nil when it was never edited (ADR 0036).
-    func editRecipe(for id: MediaAssetID, lane: CatalogReadLane) async throws -> StoredEditRecipe? {
-        guard let rootID = roots.rowIDSnapshot()[id.libraryRootPath] else {
-            return nil
-        }
+    /// The photo's current recipe (nil when it was never edited, ADR 0036) and Settings'
+    /// default look (ADR 0073), read together: what a rendering of it is drawn with.
+    func renderingEdit(for id: MediaAssetID, lane: CatalogReadLane) async throws -> RenderingEdit {
+        // A root no longer known names no row: the read still says what Settings holds.
+        let rootID = roots.rowIDSnapshot()[id.libraryRootPath] ?? -1
         return try await reader(for: lane).readFreeingConnection { db in
             guard let row = try Row.fetchOne(
                 db,
-                sql: AssetRowSQL.editRecipeSQL,
+                sql: AssetRowSQL.renderingEditSQL,
                 arguments: AssetKey(rootID: rootID, path: id.relativePath).arguments
             ) else {
+                throw CatalogStoreError.defaultLookMissing
+            }
+            return try RenderingEdit(
+                stored: Self.storedEditRecipe(json: row["edit_recipe_json"], revision: row["edit_revision"] ?? 0),
+                defaultLook: row["default_look"]
+            )
+        }
+    }
+
+    /// Settings ▸ General's default look (ADR 0073): whether RAW photos are drawn with it.
+    func defaultLook(lane: CatalogReadLane) async throws -> Bool {
+        try await reader(for: lane).readFreeingConnection { db in
+            guard let applies = try Bool.fetchOne(db, sql: AssetRowSQL.defaultLookSQL) else {
+                throw CatalogStoreError.defaultLookMissing
+            }
+            return applies
+        }
+    }
+
+    /// Turns Settings' default look on or off (ADR 0073) and, in the same write, releases every
+    /// rendering drawn under it — a RAW whose recipe names no look of its own — so enrichment
+    /// draws each again; its current images stay until then. A rendering already in flight
+    /// under the old setting is refused when it lands (`EnrichmentResultEdit.rendering`,
+    /// `applyRenderedEditProducts`). Setting the value it already holds changes nothing.
+    func setDefaultLook(_ applies: Bool) async throws {
+        let released: Int? = try await database().write { db in
+            try db.execute(sql: AssetRowSQL.writeDefaultLookSQL, arguments: [applies, applies])
+            guard db.changesCount > 0 else {
                 return nil
             }
-            return try Self.storedEditRecipe(json: row["edit_recipe_json"], revision: row["edit_revision"])
+            try db.execute(sql: AssetRowSQL.releaseDefaultLookRenderingsSQL)
+            return db.changesCount
+        }
+        OtosLog.catalog.noticeOperation("catalog.defaultLook", phase: "finish", fields: [
+            "applies": "\(applies)",
+            "released": released.map { "\($0)" } ?? "unchanged",
+        ])
+        if released != nil {
+            notifyCatalogChanged(.changed([.images, .detail, .duplicateFacts], rows: .unnamed))
         }
     }
 
@@ -4238,8 +4274,8 @@ extension CatalogStore {
     }
 
     /// Promotes a thumbnail and preview rendered from recipe `revision` (ADR 0036) — only
-    /// while that revision is still the photo's current edit and the file is the one it
-    /// was rendered from; otherwise the staged files are discarded and a newer save's
+    /// while that revision is still the photo's current edit, Settings' default look is still
+    /// the one they were drawn under (ADR 0073), and the file is the one it was rendered from; otherwise the staged files are discarded and a newer save's
     /// render, or enrichment, supplies them. Returns whether they were applied.
     func applyRenderedEditProducts(_ products: RenderedEditProducts) async -> Bool {
         let staged = [products.thumbnail, products.preview]
@@ -4261,6 +4297,7 @@ extension CatalogStore {
                 let byteSize: Int64? = row["byte_size"]
                 let modified: Double? = row["content_modified_at_unix"]
                 guard revision == products.revision,
+                      (row["default_look"] as Bool) == products.defaultLook,
                       byteSize == products.sourceSize,
                       modified.map({ Int($0.rounded(.down)) }) == products.sourceMTimeSeconds
                 else {

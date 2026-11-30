@@ -177,6 +177,7 @@ extension CatalogWindowViewModel {
         let reader = tileDetailReader
         let materialization = materializationCoordinator
         let volumeCapacity = volumeCapacity
+        let defaultLook = defaultLook
         let task = Task { [weak self, reader, materialization, volumeCapacity] () -> ExportResult in
             self?.beginExportProgress(request)
             guard await MediaExporter.isAvailableFolder(request.folder) else {
@@ -197,7 +198,7 @@ extension CatalogWindowViewModel {
                 }
                 let (updates, continuation) = AsyncStream<ExportItemProgress>.makeStream(bufferingPolicy: .bufferingNewest(1))
                 async let outcome = Self.exportItem(
-                    EditedMediaItem(id: id, detail: details[id]),
+                    EditedMediaItem(id: id, detail: details[id], defaultLook: defaultLook),
                     request: request,
                     materialization: materialization,
                     volumeCapacity: volumeCapacity,

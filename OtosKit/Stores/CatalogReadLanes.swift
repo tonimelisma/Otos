@@ -237,8 +237,17 @@ extension CatalogReads {
         try await store.faces(of: id, lane: lane)
     }
 
+    /// The photo's current recipe, or nil when it was never edited (ADR 0036).
     func editRecipe(for id: MediaAssetID) async throws -> StoredEditRecipe? {
-        try await store.editRecipe(for: id, lane: lane)
+        try await store.renderingEdit(for: id, lane: lane).stored
+    }
+
+    func renderingEdit(for id: MediaAssetID) async throws -> RenderingEdit {
+        try await store.renderingEdit(for: id, lane: lane)
+    }
+
+    func defaultLook() async throws -> Bool {
+        try await store.defaultLook(lane: lane)
     }
 
     func importBatchAssetCount(_ batch: ImportBatchID) async throws -> Int {

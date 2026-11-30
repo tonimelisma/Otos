@@ -669,6 +669,11 @@ extension CatalogStore {
         register(CatalogSchema.videoSourceMigrationIdentifier) { db in
             try CatalogSchema.migrateToVideoSourceChoices(db)
         }
+        register(CatalogSchema.defaultLookMigrationIdentifier) { db in
+            for statement in CatalogSchema.defaultLookStatements {
+                try db.execute(sql: statement)
+            }
+        }
         return migrator
     }
 
@@ -1174,7 +1179,8 @@ extension CatalogStore {
     nonisolated enum EnrichmentResultEdit: CaseIterable {
         /// The source's own products: the row still shows them.
         case sourceProducts
-        /// A rendering by Otos: of the edit revision it was drawn for.
+        /// A rendering by Otos: of the edit revision it was drawn for, and under the default
+        /// look Settings held when it was drawn (ADR 0073), when it was drawn under one.
         case rendering
         /// No image: any edit.
         case any
@@ -1182,7 +1188,7 @@ extension CatalogStore {
         var conditionSQL: String {
             switch self {
             case .sourceProducts: AssetEnrichmentSQL.showsSourceProductsSQL
-            case .rendering: "edit_revision = ?"
+            case .rendering: "edit_revision = ? AND (? IS NULL OR (SELECT applies FROM default_look) = ?)"
             case .any: "1"
             }
         }
@@ -1200,7 +1206,7 @@ extension CatalogStore {
             edit = .sourceProducts
         } else if result.rendering != nil || result.provisionalThumbnail != nil {
             edit = .rendering
-            editArguments = [result.editRevision]
+            editArguments = [result.editRevision, result.defaultLook, result.defaultLook]
         } else {
             edit = .any
         }

@@ -119,7 +119,8 @@ extension CatalogWindowViewModel {
             requestPanePreview: { [unowned self] id, slot in requestPanePreview(id, slot: slot) },
             forgetFullResolutionRequest: { [unowned self] id in forgetFullResolutionRequest(for: id) },
             publishUndoState: { [unowned self] in publishUndoState() },
-            revealUndoneChange: { [unowned self] ids in revealUndoneChange(ids) }
+            revealUndoneChange: { [unowned self] ids in revealUndoneChange(ids) },
+            defaultLook: { [unowned self] in defaultLook }
         )
     }
 

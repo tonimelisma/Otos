@@ -3828,6 +3828,22 @@ nonisolated enum CatalogSchema {
         }
     }
 
+    /// v87 (ADR 0073): Settings ▸ General's default look, which the catalog holds because every
+    /// stored rendering is drawn under it. One row, `applies` 1 (the default: on) or 0. A RAW
+    /// rendered before has no look in its thumbnail or preview, so its rendering is released:
+    /// enrichment draws it again with the look, and its current images stay until that
+    /// rendering lands. No recipe names a look of its own yet, so every RAW follows the setting.
+    static let defaultLookMigrationIdentifier = "v87_default_look"
+
+    static let defaultLookStatements: [String] = [
+        "CREATE TABLE default_look (applies INTEGER NOT NULL CHECK (applies IN (0, 1)))",
+        "INSERT INTO default_look (applies) VALUES (1)",
+        """
+        UPDATE media_asset SET rendered_source_size = NULL, rendered_source_mtime = NULL
+        WHERE best_kind = 'raw' AND rendered_source_size IS NOT NULL
+        """,
+    ]
+
     /// The face's person has no photo row for the face's photo yet.
     private static let v81NoPersonPhoto = """
     NOT EXISTS (

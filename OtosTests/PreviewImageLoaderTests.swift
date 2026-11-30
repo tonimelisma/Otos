@@ -29,7 +29,7 @@ struct PreviewImageLoaderTests {
             materializationRequester: recorder
         )
 
-        let outcome = await loader.preview(for: .init(id: id, detail: nil, targetLongEdge: 512))
+        let outcome = await loader.preview(for: .init(id: id, detail: nil, targetLongEdge: 512, defaultLook: false))
         guard case .image = outcome else {
             Issue.record("Expected image after coordinated materialization")
             return
@@ -60,7 +60,7 @@ struct PreviewImageLoaderTests {
             == .notMaterialized(.refusedReadOnly))
 
         let loader = PreviewImageLoader(status: status, materializationRequester: readOnly)
-        let outcome = await loader.preview(for: .init(id: id, detail: nil, targetLongEdge: PreviewImageLoader.fullResolution))
+        let outcome = await loader.preview(for: .init(id: id, detail: nil, targetLongEdge: PreviewImageLoader.fullResolution, defaultLook: false))
         guard case .unavailable = outcome else {
             Issue.record("Expected no image without a download, got \(outcome)")
             return
@@ -99,7 +99,7 @@ struct PreviewImageLoaderTests {
             materializationRequester: recorder
         )
 
-        let first = Task { await loader.preview(for: .init(id: running, detail: nil, targetLongEdge: 64)) }
+        let first = Task { await loader.preview(for: .init(id: running, detail: nil, targetLongEdge: 64, defaultLook: false)) }
         for await _ in started {
             break
         }
@@ -113,12 +113,12 @@ struct PreviewImageLoaderTests {
         }
 
         materialized.withLock { _ = $0.insert("later.jpg") }
-        guard case .unavailable = await loader.preview(for: .init(id: later, detail: nil, targetLongEdge: 64)) else {
+        guard case .unavailable = await loader.preview(for: .init(id: later, detail: nil, targetLongEdge: 64, defaultLook: false)) else {
             Issue.record("A decode on a quiesced root is refused")
             return
         }
         await loader.resume(under: root)
-        guard case .image = await loader.preview(for: .init(id: later, detail: nil, targetLongEdge: 64)) else {
+        guard case .image = await loader.preview(for: .init(id: later, detail: nil, targetLongEdge: 64, defaultLook: false)) else {
             Issue.record("Resume lets decodes start again")
             return
         }
@@ -141,7 +141,7 @@ struct PreviewImageLoaderTests {
         )
 
         // The fit tier downsamples but still reports the source's native 32 × 24.
-        let fit = await loader.preview(for: .init(id: id, detail: nil, targetLongEdge: 16))
+        let fit = await loader.preview(for: .init(id: id, detail: nil, targetLongEdge: 16, defaultLook: false))
         guard case let .image(small, nativePixelSize) = fit else {
             Issue.record("Expected image, got \(String(describing: fit))")
             return
@@ -153,7 +153,7 @@ struct PreviewImageLoaderTests {
         let full = await loader.preview(for: .init(
             id: id,
             detail: nil,
-            targetLongEdge: PreviewImageLoader.fullResolution
+            targetLongEdge: PreviewImageLoader.fullResolution, defaultLook: false
         ))
         guard case let .image(native, fullNativeSize) = full else {
             Issue.record("Expected full image, got \(String(describing: full))")
@@ -194,7 +194,7 @@ struct PreviewImageLoaderTests {
             }
         )
 
-        let fit = await loader.preview(for: PreviewImageLoader.Request(id: id, detail: detail, targetLongEdge: 3024))
+        let fit = await loader.preview(for: PreviewImageLoader.Request(id: id, detail: detail, targetLongEdge: 3024, defaultLook: false))
         guard case let .image(_, nativePixelSize) = fit else {
             Issue.record("Expected the stored preview, got \(String(describing: fit))")
             return
@@ -204,7 +204,7 @@ struct PreviewImageLoaderTests {
         #expect(callsAfterFit == 0)
 
         _ = await loader.preview(
-            for: PreviewImageLoader.Request(id: id, detail: detail, targetLongEdge: PreviewImageLoader.fullResolution)
+            for: PreviewImageLoader.Request(id: id, detail: detail, targetLongEdge: PreviewImageLoader.fullResolution, defaultLook: false)
         )
         let callsAfterFullResolution = materializeCalls.withLock { $0 }
         #expect(callsAfterFullResolution == 1)
@@ -228,7 +228,8 @@ struct PreviewImageLoaderTests {
             for: PreviewImageLoader.Request(
                 id: id,
                 detail: nil,
-                targetLongEdge: 512
+                targetLongEdge: 512,
+                defaultLook: false
             )
         )
         guard case .unavailable = outcome else {
@@ -256,10 +257,10 @@ struct PreviewImageLoaderTests {
         )
 
         async let firstLoad = loader.preview(
-            for: .init(id: id, detail: nil, targetLongEdge: 256)
+            for: .init(id: id, detail: nil, targetLongEdge: 256, defaultLook: false)
         )
         async let secondLoad = loader.preview(
-            for: .init(id: id, detail: nil, targetLongEdge: 256)
+            for: .init(id: id, detail: nil, targetLongEdge: 256, defaultLook: false)
         )
         let (firstResult, secondResult) = await (firstLoad, secondLoad)
         guard case .image = firstResult, case .image = secondResult else {
@@ -299,7 +300,7 @@ struct PreviewImageLoaderTests {
 
         #expect(await coordinator.locality(of: id) == .fetchable)
         let outcome = await loader.preview(
-            for: .init(id: id, detail: nil, targetLongEdge: PreviewImageLoader.fullResolution)
+            for: .init(id: id, detail: nil, targetLongEdge: PreviewImageLoader.fullResolution, defaultLook: false)
         )
         let afterwards = await coordinator.locality(of: id)
         await coordinator.shutdown()
@@ -385,7 +386,7 @@ struct PreviewImageLoaderRetentionTests {
     }
 
     private static func image(_ loader: PreviewImageLoader, _ id: MediaAssetID, edge: Int = 64) async throws -> DisplayImage {
-        guard case let .image(image, _) = await loader.preview(for: .init(id: id, detail: nil, targetLongEdge: edge)) else {
+        guard case let .image(image, _) = await loader.preview(for: .init(id: id, detail: nil, targetLongEdge: edge, defaultLook: false)) else {
             throw LoaderTestError.noImage
         }
         return image
@@ -475,7 +476,7 @@ struct PreviewImageLoaderRetentionTests {
             try writeTinyJPEG(to: directory.appending(path: name), width: 1280, height: 960)
             let id = MediaAssetID(libraryRootPath: root, relativePath: MediaRelativePath(rawValue: "photo-\(index).heic"))
             let detail = MediaTileDetail(libraryRootPath: root, relativePath: id.relativePath, previewPath: name, bestKind: .image)
-            guard case let .image(image, _) = await loader.preview(for: .init(id: id, detail: detail, targetLongEdge: edge)) else {
+            guard case let .image(image, _) = await loader.preview(for: .init(id: id, detail: detail, targetLongEdge: edge, defaultLook: false)) else {
                 throw LoaderTestError.noImage
             }
             #expect(max(image.width, image.height) == edge)
@@ -496,7 +497,7 @@ struct PreviewImageLoaderRetentionTests {
         let gate = ArrivalGate()
         let loader = Self.gatedLoader(gate)
         let abandoned = Task {
-            await loader.preview(for: .init(id: ids[0], detail: nil, targetLongEdge: 64))
+            await loader.preview(for: .init(id: ids[0], detail: nil, targetLongEdge: 64, defaultLook: false))
         }
         await gate.waitForArrivals(1)
         abandoned.cancel()
@@ -519,7 +520,7 @@ struct PreviewImageLoaderRetentionTests {
         let gate = ArrivalGate()
         let loader = Self.gatedLoader(gate)
         let request = Task {
-            await loader.preview(for: .init(id: ids[0], detail: nil, targetLongEdge: 64))
+            await loader.preview(for: .init(id: ids[0], detail: nil, targetLongEdge: 64, defaultLook: false))
         }
         await gate.waitForArrivals(1)
         loader.releaseHeldPhotos()
@@ -539,11 +540,11 @@ struct PreviewImageLoaderRetentionTests {
         let gate = ArrivalGate()
         let loader = Self.gatedLoader(gate)
         let leaving = Task {
-            await loader.preview(for: .init(id: ids[0], detail: nil, targetLongEdge: 64))
+            await loader.preview(for: .init(id: ids[0], detail: nil, targetLongEdge: 64, defaultLook: false))
         }
         await gate.waitForArrivals(1)
         let staying = Task {
-            await loader.preview(for: .init(id: ids[0], detail: nil, targetLongEdge: 64))
+            await loader.preview(for: .init(id: ids[0], detail: nil, targetLongEdge: 64, defaultLook: false))
         }
         try await waitUntil { await loader.waiterCount(for: ids[0]) == 2 }
         leaving.cancel()
