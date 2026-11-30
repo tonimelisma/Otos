@@ -224,10 +224,17 @@ struct EditRenderingTests {
             libraryRootPath: LibraryRootPath(rawValue: directory.path),
             relativePath: MediaRelativePath(rawValue: "gradient.jpg")
         )
+        let staged = Date()
         let products = try await RenderedEditImages.staging(
             renderer.render(url, recipe: recipe), id: id, directory: directory
         )
         await renderer.close()
+        // The encode blocks its thread, so it runs on a queue of its own, never on the
+        // cooperative pool (issue #47).
+        let line = try #require(try LoggedLines.read(
+            .rendering, since: staged, prefix: "op=render.editProducts phase=staging", naming: directory.path(percentEncoded: false)
+        ).first)
+        #expect(LoggedLines.fields(of: line)["queue"] == RenderedEditImages.stagingQueueLabel, "\(line)")
 
         #expect(live.width == 96 && live.height == 64)
         #expect(again.width == live.width && again.height == live.height)

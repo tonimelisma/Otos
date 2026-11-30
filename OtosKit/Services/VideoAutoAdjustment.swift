@@ -21,8 +21,11 @@ import OSLog
 /// `HDRMatch`'s curve from the median of its frames' luminance profiles, with ΔE_ITP. The fit
 /// runs on a mosaic of nine of the frames, so one search covers the clip.
 ///
-/// The caller has made the original local. Reading frames is asynchronous; profiling and fitting
-/// block, so the whole read leaves its caller's actor (`@concurrent`) and keeps its own context.
+/// The caller has made the original local. Reading frames is asynchronous; profiling, Apple's
+/// Auto (Vision) and fitting block their thread for seconds, so the whole read runs on a queue
+/// of its own (`analysisQueueLabel`) and keeps its own context, never on the cooperative pool:
+/// on a three-core machine such blocking calls held every pool thread and every other task in
+/// the process waited (issue #47).
 nonisolated enum VideoAutoAdjustment {
     static let sampledFrames = 48
     /// Frames laid in the fit's mosaic, and each one's long edge there.
@@ -43,9 +46,19 @@ nonisolated enum VideoAutoAdjustment {
             || transferFunction == (kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ as String)
     }
 
+    /// The label of the queue a video's analysis runs on.
+    static let analysisQueueLabel = "net.melisma.Otos.auto.analysis"
+
     /// Auto for the video at `url` as `recipe` trims and frames it.
     @concurrent
     static func read(_ url: URL, recipe: EditRecipe) async throws -> AutoAdjustmentReading {
+        let queue = DispatchQueue(label: analysisQueueLabel, qos: .userInitiated)
+        return try await withTaskExecutorPreference(queue) {
+            try await analyse(url, recipe: recipe)
+        }
+    }
+
+    private static func analyse(_ url: URL, recipe: EditRecipe) async throws -> AutoAdjustmentReading {
         let start = ContinuousClock.now
         let asset = AVURLAsset(url: url)
         let track = try await VideoTrackFacts.read(asset)
@@ -137,6 +150,8 @@ nonisolated enum VideoAutoAdjustment {
         }
         OtosLog.rendering.noticeOperation("edit.auto", phase: "read", fields: reading.logFields.merging([
             "kind": isHDR ? "hdrVideo" : "sdrVideo",
+            // Where the blocking analysis ran: never the cooperative pool (issue #47).
+            "queue": String(cString: __dispatch_queue_get_label(nil)),
             "transfer": transfer ?? "unknown",
             "frame": "\(Int(mosaic.extent.width))x\(Int(mosaic.extent.height))",
             "path": url.path(percentEncoded: false),

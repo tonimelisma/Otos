@@ -237,6 +237,21 @@ struct AutoAdjustmentTests {
     }
 
     // Validates: APP-105
+    /// A video's analysis blocks its thread for seconds (Vision over 48 frames, then the fit), so
+    /// it runs on a queue of its own, never on the cooperative pool: on a three-core machine
+    /// three such reads held every pool thread and stalled every other task (issue #47).
+    @Test func aVideosAnalysisRunsOffTheCooperativePool() async throws {
+        let url = try makeTestDirectory().appending(path: "auto-pool.mov")
+        try await AutoAdjustmentFixtures.writeClip(to: url, stops: AutoAdjustmentFixtures.underexposedStops, hlg: false, frames: 48)
+        let started = Date()
+        _ = try await VideoAutoAdjustment.read(url, recipe: .neutral)
+        let line = try #require(try LoggedLines.read(
+            .rendering, since: started, prefix: "op=edit.auto phase=read", naming: url.path(percentEncoded: false)
+        ).first)
+        #expect(LoggedLines.fields(of: line)["queue"] == VideoAutoAdjustment.analysisQueueLabel, "\(line)")
+    }
+
+    // Validates: APP-105
     /// The search itself: on a smooth problem with a known minimum it lands there, in few batches.
     @Test func levenbergMarquardtFindsAKnownMinimum() {
         var batches = 0

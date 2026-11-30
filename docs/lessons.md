@@ -25,6 +25,13 @@ here.
   run on the cooperative pool holds one of its threads throughout; on CI's three-core runner,
   parallel passes held them all and the suite hung (PR 14). Run such a loop under
   `withTaskExecutorPreference` on a queue of its own, as `DolbyVisionExport` does.
+- The same holds for every platform call that blocks its thread for long: an Image I/O HEIF
+  encode (it waits inside VideoToolbox), a Vision request, a Core Image fit. A `@concurrent`
+  function leaves its caller's actor but still runs on the cooperative pool, which has one
+  thread per core. On CI's three-core runner, two edit saves' encodes and an Auto read held all
+  three while 19 ready tasks waited, and the shard hung (issue #47). Such work runs under
+  `withTaskExecutorPreference` on a queue of its own (`RenderedEditImages.staging`,
+  `VideoAutoAdjustment.read`), and logs the queue it ran on.
 - `perFrameHDRDisplayMetadataPolicy = .generate` attaches Dolby Vision metadata only to frames
   AVFoundation's own compositor draws; a custom compositor's frames carry none. Generate the
   metadata from a second pass over the encoded video (ADR 0069).
