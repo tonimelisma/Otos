@@ -33,6 +33,8 @@ struct ImmichCatalogSyncTests {
         private let acked = Mutex<[[String]]>([])
         private let onAck: @Sendable ([String]) async -> Void
         private let previews: @Sendable (String) throws -> Data
+        /// Awaited before each preview is answered, so a test holds the walk at one asset.
+        private let previewHold: @Sendable (String) async throws -> Void
         private let previewRequests = Mutex<[String]>([])
         private let details: [String: ImmichAssetDetail]
         private let detailRequests = Mutex<[String]>([])
@@ -43,12 +45,14 @@ struct ImmichCatalogSyncTests {
             failAfter: [Int?] = [],
             onAck: @escaping @Sendable ([String]) async -> Void = { _ in },
             previews: @escaping @Sendable (String) throws -> Data = { _ in throw URLError(.badServerResponse) },
+            previewHold: @escaping @Sendable (String) async throws -> Void = { _ in },
             details: [String: ImmichAssetDetail] = [:]
         ) {
             self.passes = Mutex(passes)
             failures = Mutex(failAfter)
             self.onAck = onAck
             self.previews = previews
+            self.previewHold = previewHold
             self.details = details
         }
 
@@ -70,6 +74,7 @@ struct ImmichCatalogSyncTests {
 
         func preview(assetID: String) async throws -> Data {
             previewRequests.withLock { $0.append(assetID) }
+            try await previewHold(assetID)
             return try previews(assetID)
         }
 
@@ -1418,8 +1423,9 @@ extension ImmichCatalogSyncTests {
 
         sync.requestSync()
         #expect(await outcomes.next() == .synced(listed: 1, deleted: 0, full: false))
+        // The pass that synced rang the walk before it ended; once that walk ends, nothing is owed.
+        _ = try await sync.untilQuiescent()
         #expect(await sync.holdsWork == false)
-        #expect(await sync.quiescence != nil)
 
         sync.finish()
         await loop.value
@@ -1429,8 +1435,8 @@ extension ImmichCatalogSyncTests {
 
     // Validates: APP-063
     /// A fetch of the rows on screen that the server failed answers nothing either: the sync
-    /// keeps owing it, and the next pass whose walk fetches those rows' images answers it.
-    @Test func aFailedFetchOfTheRowsOnScreenStaysOwedUntilAPassFetchesThem() async throws {
+    /// keeps owing it, and the walk the next pass rings, which fetches those rows' images, answers it.
+    @Test func aFailedFetchOfTheRowsOnScreenStaysOwedUntilAWalkFetchesThem() async throws {
         let fixture = try await FileFixture.make()
         let preview = try Self.jpeg(width: 300, height: 200)
         let serves = Flag()
@@ -1666,5 +1672,59 @@ extension ImmichCatalogSyncTests {
         }
         await materializer.shutdown()
         await fixture.store.shutdown()
+    }
+}
+
+// MARK: - A listing never waits for the walk (#20)
+
+extension ImmichCatalogSyncTests {
+    // Validates: APP-063, APP-065
+    /// A ring while the walk over the rows owed the server's images is under way lists the
+    /// stream's new lines then, not when the walk ends: the walk's first preview is held until
+    /// the ring's line is in the catalog. The walk carries on from where it was, never
+    /// restarted, and the row listed during it gets its images too.
+    @Test func aRingDuringTheImageWalkListsAtOnceAndTheWalkCarriesOn() async throws {
+        let fixture = try await FileFixture.make()
+        let preview = try Self.jpeg(width: 300, height: 200)
+        let store = fixture.store
+        let listedDuringWalk = fixture.id("b/IMG.JPG")
+        let server = ScriptedServer(
+            [
+                [Self.asset("a1"), Self.asset("a2"), Self.exif("a1", size: 1), Self.exif("a2", size: 1), Self.complete],
+                [Self.asset("b"), Self.exif("b", size: 1), Self.complete],
+            ],
+            previews: { _ in preview },
+            previewHold: { assetID in
+                guard assetID == "a1" else {
+                    return
+                }
+                // The walk cannot pass its first row until a listing has run beside it.
+                try await waitUntil {
+                    try await store.windowReads.mediaAssets(for: [listedDuringWalk])[listedDuringWalk] != nil
+                }
+            }
+        )
+        let sync = ImmichCatalogSync(
+            rootPath: fixture.rootPath, source: server, store: store, volumeCapacity: ampleVolumeCapacity
+        )
+        let loop = Task { await sync.run() }
+
+        sync.requestSync()
+        // The walk is under way, held at its first row.
+        try await waitUntil { server.requestedPreviews == ["a1"] }
+        // The account's poll rings during the walk.
+        sync.requestSync()
+
+        let rows = [fixture.id("a1/IMG.JPG"), fixture.id("a2/IMG.JPG"), listedDuringWalk]
+        try await waitUntil {
+            let assets = try await store.windowReads.mediaAssets(for: rows)
+            return rows.allSatisfy { assets[$0]?.thumbnailPath != nil }
+        }
+        #expect(server.requestedPreviews == ["a1", "a2", "b"], "the walk carried on from its held row")
+        #expect(server.streamsFromZero.count == 2)
+
+        sync.finish()
+        await loop.value
+        await store.shutdown()
     }
 }

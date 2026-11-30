@@ -335,11 +335,34 @@ back. Each pass reads the stream from its cursor, never a full listing. A refuse
 session stops the passes until the user signs in again. `ImmichAccounts` owns every
 account's session, loop and status.
 
-A request for a sync is answered only by a pass that succeeded: its stream synced, its
-mirror walk and its walk over the rows owed the server's images did not fail (a walk held at
-the free-space floor answers it, since free space, not the server, ends that wait). A pass
-that failed answers nothing (ADR 0032 rule 4), and neither does a fetch of the rows on screen
-that failed; the next pass that succeeds, which the poll or the backoff rings, answers both.
+A listing never waits for the walk over the rows owed the server's images (§7). That walk
+takes hours on a large account: after a launch on the reference library of about 25,000 owed
+rows it fetched about 130 a minute, and while it was one step of the pass no poll was even
+armed, because the poll is armed when a pass ends. A new upload, a deletion, or a thumbhash
+the server writes once it has made an asset's previews waited the whole walk. So the walk is
+its own loop beside the passes (`ImmichCatalogSync.run` hosts both, newest-wins doorbells,
+ADR 0032 rule 3): a pass is the stream applied and the mirrors paired, and each pass that
+synced rings the walk before it ends. A poll's ring during a walk lists the stream's new lines
+at once, and the walk carries on from where it was; the rings it took meanwhile are one more
+walk after it, which reads only the rows still owed (a row a pass listed behind its cursor; one
+ahead of it the walk under way reaches itself, since each page is read as the catalog is then).
+The two share nothing but the Store, and each image is stamped with the size and date of the
+row it was fetched for, so a row a pass changes mid-walk stays owed rather than taking a stale
+image. The account is syncing while either runs; its Activity row shows the walk's count while
+it runs and the pass's otherwise (`ImmichSyncWork`). Considered and refused: the walk as a
+step of the pass that yields to a ring at a page boundary and resumes from a remembered cursor
+(it keeps one loop, but it is a second scheduler for what two loops already order, and a
+listing still waits for the page in flight); a time slice for the walk (ADR 0033: time is no
+stand-in for the fact that a ring is waiting); ringing the walk only when a listing changed
+something (a walk that failed must be tried again, and the walk over an account whose images
+are current reads nothing, v65).
+
+A request for a sync is answered only by a pass that succeeded: its stream synced and its
+mirror walk did not fail. The walk it rings is answered only by a walk that did not fail (one
+held at the free-space floor answers it, since free space, not the server, ends that wait).
+A pass or walk that failed answers nothing (ADR 0032 rule 4), and neither does a fetch of the
+rows on screen that failed; the next pass that succeeds, which the poll or the backoff rings,
+and the walk it rings answer them.
 So an account whose server does not answer is never quiescent or caught up
 (`QuiescentOwner`): a launch's settlement stage `launchWork` waits for it, a settled tour
 meets its deadline instead (`by=deadline`), and the session's end names it
@@ -382,7 +405,8 @@ sync that did not happen.
 
 ### 7. Immich's images until the original is local
 
-After each sync pass, Otos downloads Immich's `preview` of every asset still owed one and
+After each sync pass, Otos's walk (§5) downloads Immich's `preview` of every asset still owed
+one and
 writes Otos's own two products from it into the derived-image store (ADR 0035): the
 preview at Immich's size, for a still, and the 256 px grid thumbnail drawn from it — one
 request per asset, so Immich's separate thumbnail is never needed. They are
@@ -394,9 +418,9 @@ pixel size and colour profile from the file it receives and never assumes Immich
 defaults, because they are admin configuration. The fetch keeps the free-space floor
 (ADR 0027) and stops when the server stops answering; what it did not fetch stays owed.
 
-The rows on screen do not wait for that walk. A pass reaches its images only after listing
-everything and pairing mirrors, and then goes in path order, so a row listed while on screen
-would stay blank until the next poll's pass reached it. The window hands each account the
+The rows on screen do not wait for that walk either. The walk goes in path order over every
+row owed images, so a row listed while on screen would stay blank until the walk reached it.
+The window hands each account the
 rows on screen, and the account fetches their owed images at once, by key and in the
 screen's order (`ImmichCatalogSync.runVisible`): when the rows on screen change, and after
 each listing batch lands, which can make a row on screen owed. The fetch is the walk's own,
@@ -450,7 +474,7 @@ walk keeps:
   syncs asks again.
 
 It runs in its own loop beside `runVisible` (`runOriginalsOnScreen`), rung after each fetch
-for the rows on screen and after each pass that synced, so a download, which takes minutes
+for the rows on screen, each walk and each pass that synced, so a download, which takes minutes
 for a large video on a slow link, never holds back the server's images of the next screen.
 Each download logs why (`op=immich.screenOriginal phase=requested
 reason=onScreenServerHasNoImages`).
