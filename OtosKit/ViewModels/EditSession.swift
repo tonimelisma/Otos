@@ -1315,7 +1315,7 @@ nonisolated struct EditPipeline: Sendable {
             } else {
                 image = try await renderer.render(id.fileURL, recipe: saved.recipe)
             }
-            let rendered = try RenderedEditImages.staging(image, id: id, directory: directory)
+            let rendered = try await RenderedEditImages.staging(image, id: id, directory: directory)
             return (rendered.image, RenderedEditProducts(
                 id: id,
                 revision: saved.revision,

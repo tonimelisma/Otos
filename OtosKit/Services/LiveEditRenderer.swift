@@ -29,10 +29,28 @@ nonisolated struct RenderedEditImages: Sendable {
     let preview: StagedDerivedImage
     let thumbnail: StagedDerivedImage
 
+    /// The label of the queue a save's encode runs on.
+    static let stagingQueueLabel = "net.melisma.Otos.edit.staging"
+
     /// Encodes and writes the preview and thumbnail of `image`. Encoding is not rendering:
-    /// it runs on the caller's executor, never on the renderer's queue, so a save's
-    /// encode does not hold up the next live render.
-    static func staging(_ image: DisplayImage, id: MediaAssetID, directory: URL) throws -> RenderedEditImages {
+    /// it never runs on the renderer's queue, so a save's encode does not hold up the next
+    /// live render. It blocks its thread inside Image I/O and VideoToolbox for the whole
+    /// encode, so it runs on a queue of its own, never on the cooperative pool: on a
+    /// three-core machine two saves' encodes and an Auto read held every pool thread, and
+    /// every other task in the process waited (issue #47).
+    @concurrent
+    static func staging(_ image: DisplayImage, id: MediaAssetID, directory: URL) async throws -> RenderedEditImages {
+        let queue = DispatchQueue(label: stagingQueueLabel, qos: .userInitiated)
+        return try await withTaskExecutorPreference(queue) {
+            try stage(image, id: id, directory: directory)
+        }
+    }
+
+    private static func stage(_ image: DisplayImage, id: MediaAssetID, directory: URL) throws -> RenderedEditImages {
+        OtosLog.rendering.noticeOperation("render.editProducts", phase: "staging", fields: [
+            "id": id.relativePath.rawValue, "directory": directory.path(percentEncoded: false),
+            "queue": String(cString: __dispatch_queue_get_label(nil)),
+        ])
         let preview = try ThumbnailStore.stagePreview(
             image.cgImage, finalRelativeName: ThumbnailStore.previewRelativeName(for: id), in: directory
         )
