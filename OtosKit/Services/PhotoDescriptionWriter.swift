@@ -16,11 +16,14 @@ import ImageIO
 /// renamed while the model wrote is described again. A declined photo is stored as declined.
 /// A preview that cannot be read or decoded, or a request that failed over its photo, writes
 /// nothing: the still is passed over for `retryPacing`, so it never holds back the stills after
-/// it. A request that failed for any other reason is about the model, not the photo
-/// (`PhotoDescriber.Failure`): a model that is not available or failing in its service, or busy
-/// (rate-limited while Otos is in the background), stops the drain until `retryPacing` or
-/// `busyPacing` passes, since nothing reports when it would answer. So a failure of the model
-/// costs one request per pacing, never one per owed still.
+/// it. A request that failed in the model's service with no public case is passed over the same
+/// way the first time; the service failing the next request too is about the model, since an
+/// aborted request is one in hundreds and the next is answered (`PhotoDescriber.Failure`). A
+/// model that is not available, failing in its service twice in a row, or busy (rate-limited
+/// while Otos is in the background) stops the drain until `retryPacing` or `busyPacing`
+/// passes, since nothing reports when it would answer. So a failure of the model costs one
+/// request per pacing, and one more the first time its service fails, never one per owed
+/// still.
 ///
 /// Each request is a load that takes its turn in `LoadAdmission` (`BackgroundLoad.description`,
 /// ADR 0055): a cold request makes the system load its 3B model and image encoder, which took
@@ -69,6 +72,10 @@ actor PhotoDescriptionWriter: QuiescentOwner {
     /// Why the model can take no request, and when it may be asked again: it was unavailable
     /// or busy.
     private var modelStop: (notBefore: ContinuousClock.Instant, cause: OwnerTrouble.Cause)?
+    /// The last request the model's service took failed in it: one more such failure is the
+    /// model's. An answer, or a failure the framework attributes to the photo, clears it; a
+    /// stop keeps it, so after the pacing one failing request is enough to stop again.
+    private var serviceFailedLast = false
     /// Walks owed, and the one the last walk that reached the end answered (ADR 0032 rule 2):
     /// owed by the first subscription, by a Store change of a kind a walk reads and by a
     /// pacing that ended, the facts that can make a still describable. Every still a finished
@@ -388,6 +395,7 @@ actor PhotoDescriptionWriter: QuiescentOwner {
             }
             switch reading {
             case let .written(text):
+                serviceFailedLast = false
                 results.append(PhotoDescriptionResult(id: candidate.id, source: candidate.source, text: text))
                 tally.written += 1
                 OtosLog.metadata.debugOperation("description", phase: "written", fields: [
@@ -396,9 +404,21 @@ actor PhotoDescriptionWriter: QuiescentOwner {
                     "ms": "\((ContinuousClock.now - start).milliseconds)",
                 ])
             case .declined:
+                serviceFailedLast = false
                 results.append(PhotoDescriptionResult(id: candidate.id, source: candidate.source, text: nil))
                 tally.declined += 1
-            case .failed:
+            case .previewFailed:
+                failedUntil[candidate.id] = ContinuousClock.now.advanced(by: retryPacing)
+                tally.failed += 1
+            case .photoFailed:
+                serviceFailedLast = false
+                failedUntil[candidate.id] = ContinuousClock.now.advanced(by: retryPacing)
+                tally.failed += 1
+            case .serviceFailed where serviceFailedLast:
+                modelStop = (ContinuousClock.now.advanced(by: retryPacing), .appleIntelligenceNotResponding)
+                tally.stopped = true
+            case .serviceFailed:
+                serviceFailedLast = true
                 failedUntil[candidate.id] = ContinuousClock.now.advanced(by: retryPacing)
                 tally.failed += 1
             case let .modelUnavailable(cause):
@@ -482,23 +502,27 @@ actor PhotoDescriptionWriter: QuiescentOwner {
     enum Reading: Equatable {
         case written(String)
         case declined
-        /// The preview could not be read or decoded, or the request failed over this photo.
-        case failed
+        /// The preview could not be read or decoded: no request was made.
+        case previewFailed
+        /// The request failed over this photo.
+        case photoFailed
+        /// The model's service failed the request with an error no public case names.
+        case serviceFailed
         /// No request can be made, for `cause`: Apple Intelligence is off, the Mac is not
-        /// eligible, the model is not ready, or its service failed the request.
+        /// eligible, or the model is not ready.
         case modelUnavailable(OwnerTrouble.Cause)
         /// The model is rate-limited or answering another request.
         case busy
     }
 
     private func read(_ candidate: PhotoDescriptionCandidate) async -> Reading {
-        guard let thumbnailDirectory else { return .failed }
+        guard let thumbnailDirectory else { return .previewFailed }
         let url = thumbnailDirectory.appending(path: candidate.previewPath)
         guard let image = await Self.decode(url) else {
             OtosLog.metadata.errorOperation("description", phase: "previewUndecodable", fields: [
                 "relativePath": candidate.id.relativePath.rawValue, "preview": candidate.previewPath,
             ])
-            return .failed
+            return .previewFailed
         }
         let prompt = PhotoDescriptionPrompt(
             faces: Self.faces(candidate, on: CGSize(width: image.width, height: image.height)),
@@ -511,8 +535,9 @@ actor PhotoDescriptionWriter: QuiescentOwner {
             }
         } catch {
             let (reading, phase): (Reading, String) = switch PhotoDescriber.Failure(error) {
-            case .photo: (.failed, "requestFailed")
+            case .photo: (.photoFailed, "requestFailed")
             case .model: (.modelUnavailable(PhotoDescriber.unavailability(of: error)), "modelUnavailable")
+            case .service: (.serviceFailed, "serviceFailed")
             case .busy: (.busy, "busy")
             }
             OtosLog.metadata.errorOperation("description", phase: phase, fields: [
