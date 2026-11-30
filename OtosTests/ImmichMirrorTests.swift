@@ -311,17 +311,23 @@ struct ImmichMirrorTests {
     /// mirror: two copies of one cloud file carry the times their own clients wrote, which
     /// disagree for a file both copied unchanged (seen 3 times among a reference library's
     /// 11,643 pairs, each the same SHA-1 once read). So the pair is one photo, shown from the
-    /// library, whose image is Otos's own, never a second, blank tile from the account.
-    @Test func aPairListedWithAnotherModificationTimeIsOnePhoto() async throws {
+    /// library, whose image is Otos's own, never a second, blank tile from the account. A
+    /// library whose every mirror carries another time than its file still learns its prefix:
+    /// the probe asks about an asset of a file's name and size, as the pair needs no more, and
+    /// the asset's path checksum confirms the prefix, with one request.
+    @Test func aLibraryWhoseEveryMirrorHasAnotherModificationTimeIsOnePhotoEach() async throws {
         let fixture = try await fixture(digested: true, secondCopy: true)
-        let modified = try #require(fixture.file.contentModifiedAt).addingTimeInterval(-14100)
-        let listing = try Self.listing("a", of: fixture.file, at: Self.serverPrefix + "2024/IMG_1.JPG", modified: modified)
-        // The library's other file, listed at its own time, teaches the mirror's prefix, as the
-        // rest of a library does: the probe asks about an asset of a file's size and time.
         let other = try #require(await fixture.store.windowReads.planningMedia(for: fixture.library)?.first {
             $0.id.relativePath.rawValue == "2024/IMG_1 copy.JPG"
         })
-        let read = try Self.listing("b", of: other, at: Self.serverPrefix + "2024/IMG_1 copy.JPG")
+        let listing = try Self.listing(
+            "a", of: fixture.file, at: Self.serverPrefix + "2024/IMG_1.JPG",
+            modified: #require(fixture.file.contentModifiedAt).addingTimeInterval(-14100)
+        )
+        let read = try Self.listing(
+            "b", of: other, at: Self.serverPrefix + "2024/IMG_1 copy.JPG",
+            modified: #require(other.contentModifiedAt).addingTimeInterval(60)
+        )
         let server = MirrorServer(
             [read.events + listing.events + [Self.complete]], details: ["a": listing.detail, "b": read.detail]
         )
@@ -330,6 +336,8 @@ struct ImmichMirrorTests {
         )
 
         #expect(await sync.pass() == .synced(listed: 2, deleted: 0, full: false))
+        #expect(server.requestedDetails.count == 1, "one request teaches the prefix: \(server.requestedDetails)")
+        #expect(try await fixture.store.backgroundReads.mirrorProbes(account: fixture.account).map(\.serverPrefixes) == [[Self.serverPrefix]])
         #expect(try await asset(fixture.asset, fixture.store)?.contentHash == nil)
         #expect(try await ids(.allMedia, fixture.store) == [fixture.file.id, other.id], "each asset is its file's photo")
         await fixture.store.shutdown()
