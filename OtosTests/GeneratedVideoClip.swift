@@ -11,9 +11,10 @@ import VideoToolbox
 /// Dolby Vision metadata Apple's encoder adds by default, 4:2:0 or 4:2:2 as a camera records
 /// it) or SDR, in MP4 or QuickTime, optionally with an AAC sound track, a timed-metadata track
 /// describing the video (one sample per frame, as a camera's `rtmd` track), a title in the
-/// container's metadata, a second video track, the movie box first, or as a fragmented MP4
-/// (Apple's HLS fMP4 profile: the initialization segment, then `moof`/`mdat` segments, in one
-/// file). `CameraBoxes` appends the top-level boxes a camera writes.
+/// container's metadata, a second video track, a preferred transform, the movie box first, or
+/// as a fragmented MP4 (Apple's HLS fMP4 profile: the initialization segment, then
+/// `moof`/`mdat` segments, in one file). `CameraBoxes` appends the top-level boxes a camera
+/// writes.
 nonisolated struct GeneratedVideoClip {
     enum Picture {
         /// HEVC Main 10, BT.2020 HLG, as a camera records it.
@@ -37,6 +38,9 @@ nonisolated struct GeneratedVideoClip {
     var videoTracks = 1
     var movieBoxFirst = false
     var fragmented = false
+    /// The video tracks' `preferredTransform`: a quarter turn is how a phone held upright
+    /// records, its frames stored on their side.
+    var transform: CGAffineTransform = .identity
 
     func write(to url: URL) async throws {
         // A movie writer defragments its file when it finishes, so a fragmented clip comes
@@ -68,6 +72,7 @@ nonisolated struct GeneratedVideoClip {
         }
         for input in inputs {
             input.expectsMediaDataInRealTime = true
+            input.transform = transform
             writer.add(input)
         }
         let sound = withSound ? AVAssetWriterInput(mediaType: .audio, outputSettings: [
