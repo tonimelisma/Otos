@@ -167,6 +167,10 @@ actor ImmichCatalogSync: QuiescentOwner {
     private var walksAnswered: UInt64 = 0
     private var visibleAnswered: UInt64 = 0
     private var originalsAnswered: UInt64 = 0
+    /// The rows whose original the server answered it does not have (a 404), with the size it
+    /// was asked at: the screen's loop does not ask for them again in this process unless the
+    /// listing changes the file, an answer asking again would only repeat.
+    private var originalsAbsent: [MediaAssetID: Int64] = [:]
     /// Listing batches this sync applied that changed the catalog: each can list an asset a
     /// library file pairs with, or a file a mirror is learned from (ADR 0054).
     private var listingsApplied: UInt64 = 0
@@ -1074,8 +1078,8 @@ actor ImmichCatalogSync: QuiescentOwner {
         case finished(downloaded: Int)
         /// The staging volume is at its free-space floor (ADR 0027); the rest are not asked for.
         case floorHeld(downloaded: Int)
-        /// A download failed: the server did not answer it or refused it. The rest are not asked
-        /// for, and the next pass that syncs asks again.
+        /// A download failed: the server did not answer it or refused it other than with a 404.
+        /// The rest are not asked for, and the next pass that answers asks again.
         case failed(downloaded: Int)
         /// The Store could not read which rows on screen have no images.
         case catalogFailed
@@ -1097,9 +1101,10 @@ actor ImmichCatalogSync: QuiescentOwner {
     /// opening the row asks (`ensureLocal`); the account stages it and offers it to enrichment,
     /// which renders Otos's products from it (`CatalogStore.originalBecameLocal`), and they
     /// replace nothing shown (APP-015). One download at a time, in the screen's order, under the
-    /// free-space floor of the staging volume, and ended by the first that fails, as the walk is
-    /// by a server that stops answering. A row off screen is never asked for, and neither is one
-    /// whose original is local already: enrichment renders it.
+    /// free-space floor of the staging volume. As in the walk, a 404 is the server's answer
+    /// about one asset, which is skipped and not asked again in this process while its file is
+    /// the same, and any other failure ends the run. A row off screen is never asked for, and
+    /// neither is one whose original is local already: enrichment renders it.
     func downloadOriginalsOnScreen(_ ids: [MediaAssetID]) async -> ScreenOriginalsOutcome {
         guard let originals, !ids.isEmpty else {
             return .finished(downloaded: 0)
@@ -1128,7 +1133,9 @@ actor ImmichCatalogSync: QuiescentOwner {
             guard originalsRequests.value == taking else {
                 break
             }
-            guard await originals.locality(of: row.id) != .local else {
+            guard originalsAbsent[row.id] != row.byteSize,
+                  await originals.locality(of: row.id) != .local
+            else {
                 continue
             }
             let reported = await Self.reportedCapacity(of: rootPath.url, volumeCapacity)
@@ -1145,6 +1152,18 @@ actor ImmichCatalogSync: QuiescentOwner {
             let outcome = await originals.ensureLocal(MaterializationCoordinator.Request(
                 id: row.id, sourceSize: row.byteSize, isVideo: row.kind == .video, priority: .interactive
             ))
+            // What landed stays counted against the floor; a download that brought nothing gives
+            // its bytes back.
+            ledger.settle(committed: row.byteSize, landed: outcome.isLocal ? row.byteSize : 0)
+            if outcome == .notMaterialized(.absentAtSource) {
+                // The server's answer about this asset, as a 404 for a preview is: it is skipped
+                // and remembered, and the rest are still downloaded.
+                originalsAbsent[row.id] = row.byteSize
+                OtosLog.mediaIO.noticeOperation("immich.screenOriginal", phase: "absentAtSource", fields: [
+                    "relativePath": row.id.relativePath.rawValue,
+                ])
+                continue
+            }
             guard outcome.isLocal else {
                 OtosLog.mediaIO.noticeOperation("immich.screenOriginal", phase: "failed", fields: [
                     "relativePath": row.id.relativePath.rawValue, "outcome": String(describing: outcome),

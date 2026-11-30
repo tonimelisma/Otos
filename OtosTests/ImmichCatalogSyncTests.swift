@@ -1492,11 +1492,15 @@ extension ImmichCatalogSyncTests {
         let data: Data
         let store: CatalogStore
         private let failing = Mutex(false)
+        private let absent: Set<String>
         private let asked = Mutex<[MaterializationCoordinator.Request]>([])
 
-        init(data: Data, store: CatalogStore) {
+        /// `absent` names the assets, by folder, whose original the server answers it does not
+        /// have.
+        init(data: Data, store: CatalogStore, absent: Set<String> = []) {
             self.data = data
             self.store = store
+            self.absent = absent
         }
 
         var requests: [MaterializationCoordinator.Request] {
@@ -1511,6 +1515,9 @@ extension ImmichCatalogSyncTests {
             asked.withLock { $0.append(request) }
             guard !failing.withLock({ $0 }) else {
                 return MaterializationResult(outcome: .serverUnreachable, rerequestCount: 0, elapsedMs: 0)
+            }
+            guard !absent.contains(request.id.fileURL.deletingLastPathComponent().lastPathComponent) else {
+                return MaterializationResult(outcome: .absentAtSource, rerequestCount: 0, elapsedMs: 0)
             }
             do {
                 try FileManager.default.createDirectory(
@@ -1726,5 +1733,40 @@ extension ImmichCatalogSyncTests {
         sync.finish()
         await loop.value
         await store.shutdown()
+    }
+
+    // Validates: APP-065
+    /// A server's answer that it has no original for one asset (a 404) is an answer about that
+    /// asset, as it is for a preview: the row is skipped and not asked for again while its file
+    /// is the same, and the rows after it on screen are still downloaded.
+    @Test func anOriginalTheServerDoesNotHaveHoldsBackNoOtherRowOnScreen() async throws {
+        let fixture = try await FileFixture.make()
+        let original = try Self.jpeg(width: 80, height: 60)
+        let size = Int64(original.count)
+        let server = ScriptedServer([[
+            Self.asset("gone", hasPreview: false), Self.asset("b", hasPreview: false),
+            Self.exif("gone", size: size), Self.exif("b", size: size), Self.complete,
+        ]])
+        let staging = StagingOriginals(data: original, store: fixture.store, absent: ["gone"])
+        let materializer = MaterializationCoordinator(
+            store: fixture.store,
+            executor: { request, _ in await staging.download(request) },
+            volumeCapacity: ampleVolumeCapacity
+        )
+        await materializer.start()
+        let sync = ImmichCatalogSync(
+            rootPath: fixture.rootPath, source: server, store: fixture.store, volumeCapacity: ampleVolumeCapacity,
+            originals: materializer
+        )
+        _ = await sync.pass()
+        let rows = [fixture.id("gone/IMG.JPG"), fixture.id("b/IMG.JPG")]
+
+        #expect(await sync.downloadOriginalsOnScreen(rows) == .finished(downloaded: 1))
+        #expect(staging.requests.map(\.id) == rows)
+        #expect(await sync.downloadOriginalsOnScreen(rows) == .finished(downloaded: 0))
+        #expect(staging.requests.map(\.id) == rows, "neither is asked for again")
+
+        await materializer.shutdown()
+        await fixture.store.shutdown()
     }
 }

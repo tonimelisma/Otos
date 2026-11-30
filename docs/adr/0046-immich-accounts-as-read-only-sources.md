@@ -470,8 +470,11 @@ walk keeps:
   download in flight;
 - the staging volume's free-space floor (ADR 0027), which ends the run and answers it, as a
   wait free space ends;
-- the first download that fails ends the run with its request owed, and the next pass that
-  syncs asks again.
+- a 404 for an original is the server's answer about that asset, as it is for a preview
+  (`MaterializationOutcome.absentAtSource`): the row is skipped, not asked for again in the
+  process while its file is the same, and the rest are still downloaded;
+- any other failure ends the run with its request owed, and the next pass that answers asks
+  again.
 
 It runs in its own loop beside `runVisible` (`runOriginalsOnScreen`), rung after each fetch
 for the rows on screen, each walk and each pass that synced, so a download, which takes minutes

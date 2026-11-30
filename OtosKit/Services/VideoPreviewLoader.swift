@@ -145,7 +145,7 @@ nonisolated enum LoupeVideoUnavailable: Equatable, Sendable {
             case .insufficientLocalSpace: self = .insufficientSpace
             case .refusedReadOnly: self = .downloadsOff
             case .alreadyMaterialized, .materialized, .requestFailed, .timedOut, .providerUnavailable,
-                 .cancelled, .statusUnavailable:
+                 .cancelled, .statusUnavailable, .absentAtSource:
                 self = .downloadFailed
             }
         }

@@ -418,7 +418,8 @@ actor ImmichAccounts {
     }
 
     /// What a failed download tells the materializer: a server that did not answer is
-    /// unavailable, a refused session signs the account out, anything else failed.
+    /// unavailable, a 404 is the server's answer that it has no original for the asset, a
+    /// refused session signs the account out, anything else failed.
     private func downloadFailed(_ error: any Error, for id: MediaAssetID) -> MaterializationOutcome {
         OtosLog.mediaIO.noticeOperation("immich.original", phase: "failed", fields: [
             "relativePath": id.relativePath.rawValue, "error": String(describing: error),
@@ -429,6 +430,9 @@ actor ImmichAccounts {
         switch error as? ImmichClientError {
         case .unreachable:
             return .serverUnreachable
+        case .refused(status: 404):
+            // The server's answer that it has no original for this asset, not a failure now.
+            return .absentAtSource
         case .unauthorized:
             refreshStatus(reach: .signedOut, for: id.libraryRootPath)
             return .requestFailed

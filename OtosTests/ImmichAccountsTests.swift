@@ -516,6 +516,25 @@ struct ImmichAccountsTests {
             MaterializationCoordinator.Request(id: silent, sourceSize: 1, isVideo: false, priority: .interactive)
         )
         #expect(unanswered.outcome == .serverUnreachable)
+
+        // A listed asset whose original the server answers 404 for: its answer about the
+        // asset, not the server failing now.
+        let gone = MediaAssetID(libraryRootPath: rootPath, relativePath: MediaRelativePath(rawValue: "gone/IMG_3.JPG"))
+        let goneScan = try await store.beginSourceListing(rootPath: rootPath)
+        try await store.applySourceListingChanges(SourceListingChanges(listed: [SourceListedItem(
+            file: ScannedMediaFile(
+                relativePath: gone.relativePath, name: "IMG_3.JPG", contentTypeIdentifier: "public.jpeg",
+                byteSize: 1, createdAt: nil, contentModifiedAt: nil
+            ),
+            sourceItemID: "gone",
+            isInSourceTrash: false,
+            sourceHasProducts: true
+        )]), scan: goneScan)
+        await store.endSourceListing(scan: goneScan)
+        let absent = await accounts.downloadOriginal(
+            MaterializationCoordinator.Request(id: gone, sourceSize: 1, isVideo: false, priority: .interactive)
+        )
+        #expect(absent.outcome == .absentAtSource)
         await accounts.shutdown()
         await store.shutdown()
     }
