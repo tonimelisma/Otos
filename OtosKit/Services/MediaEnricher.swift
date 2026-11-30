@@ -847,15 +847,24 @@ nonisolated struct MediaEnricher {
     /// (issue #37), and the timed-metadata samples it cost; `phase=none` for a video that
     /// records none the library reads, so a maker whose clips never report one is visible.
     static func logVideoExposure(_ result: MediaMetadataResult, id: MediaAssetID, path: ReadPath) {
-        guard result.video != nil else { return }
+        guard let line = videoExposureLogLine(result, id: id, path: path) else { return }
+        OtosLog.metadata.noticeOperation("metadata.videoExposure", phase: line.phase, fields: line.fields)
+    }
+
+    /// `logVideoExposure`'s phase and fields, or nil for anything but a video. A still can carry
+    /// the library's video facts — an image sequence's movie header has a duration — so the
+    /// kind decides, not their presence.
+    static func videoExposureLogLine(
+        _ result: MediaMetadataResult, id: MediaAssetID, path: ReadPath
+    ) -> (phase: String, fields: [String: String])? {
+        guard normalizedKind(result.format) == .video else { return nil }
         var fields = [
             "rootPath": id.libraryRootPath.rawValue,
             "relativePath": id.relativePath.rawValue,
             "path": path.rawValue,
         ]
         guard let exposure = result.video?.exposure else {
-            OtosLog.metadata.noticeOperation("metadata.videoExposure", phase: "none", fields: fields)
-            return
+            return ("none", fields)
         }
         func value(_ number: Double?) -> String {
             number.map { String(format: "%.4g", $0) } ?? "-"
@@ -869,7 +878,7 @@ nonisolated struct MediaEnricher {
         fields["ev100"] = value(exposure.exposureValue100)
         fields["lux"] = value(exposure.sceneIlluminanceLux)
         fields["transportReads"] = "\(result.readCost.transportReadCount)"
-        OtosLog.metadata.noticeOperation("metadata.videoExposure", phase: "read", fields: fields)
+        return ("read", fields)
     }
 
     /// Maps the full library result into Otos's owned metadata record — every field, as the

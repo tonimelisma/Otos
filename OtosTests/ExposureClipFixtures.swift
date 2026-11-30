@@ -1,6 +1,8 @@
 import AVFoundation
+import CoreGraphics
 import CoreMedia
 import Foundation
+import ImageIO
 import Testing
 
 /// Generated clips that record their exposure the way an iPhone HDR clip does, written by
@@ -55,6 +57,26 @@ nonisolated enum ExposureClipFixtures {
         metadata.markAsFinished()
         await writer.finishWriting()
         #expect(writer.status == .completed, "\(String(describing: writer.error))")
+    }
+
+    /// A three-frame animated HEIF (`public.heics`), written by ImageIO: a still whose movie
+    /// header gives it a duration.
+    static func writeImageSequence(to url: URL) throws {
+        let destination = try #require(
+            CGImageDestinationCreateWithURL(url as CFURL, "public.heics" as CFString, 3, nil)
+        )
+        let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        let context = try #require(CGContext(
+            data: nil, width: 64, height: 64, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        for frame in 0 ..< 3 {
+            context.setFillColor(red: CGFloat(frame) / 3, green: 0.5, blue: 0.5, alpha: 1)
+            context.fill(CGRect(x: 0, y: 0, width: 64, height: 64))
+            let properties = [kCGImagePropertyHEICSDictionary: [kCGImagePropertyHEICSDelayTime: 0.1]]
+            try CGImageDestinationAddImage(destination, #require(context.makeImage()), properties as CFDictionary)
+        }
+        #expect(CGImageDestinationFinalize(destination))
     }
 
     private static func formatDescription() throws -> CMFormatDescription {
