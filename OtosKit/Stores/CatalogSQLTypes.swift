@@ -418,7 +418,7 @@ nonisolated enum SourceProductsSQL {
     """
 
     /// How many rows of one root `candidatesSQL` walks, through the same owed index: what a
-    /// pass's image fetch counts its thumbnails against (`ImmichCatalogSync.fetchProducts`).
+    /// walk over the server's images counts its thumbnails against (`ImmichCatalogSync.fetchProducts`).
     /// Binds the root.
     static let owedCountSQL = """
     SELECT COUNT(*) FROM media_asset INDEXED BY \(owedIndexName)
