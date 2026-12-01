@@ -54,6 +54,10 @@ nonisolated enum CameraRendering {
     static let sigma: Float = 1 / 1.56
     /// The guided regression's ε, 1.3·10⁻³ · 14² / 1.56² scene stops², in the 0…1 domain.
     static let epsilon = Float(1.3e-3 * 14 * 14 / (1.56 * 1.56) / (18 * 18))
+    /// BT.2408 reference white and the level the round's "near the peak" share counts from,
+    /// cd/m² on a 1000 cd/m² display.
+    static let referenceWhiteNits = 203.0
+    static let nearPeakNits = 800.0
     /// The black guard, in stops of display luminance under the 1000 cd/m² peak.
     static let blackGuard: ClosedRange<Float> = -13 ... -10
 

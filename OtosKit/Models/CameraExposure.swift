@@ -140,6 +140,37 @@ nonisolated enum CameraExposure {
         return bins[bins.count - 1].nits
     }
 
+    /// The iPhone's p95 per illuminance bin, at each bin's geometric centre
+    /// (`docs/research/2026-12-01-iphone-hdr-video-rendering.md`, the bins' medians).
+    static let iPhoneP95Bins: [(lux: Double, nits: Double)] = [
+        (5.5, 85), (17.9, 366), (56.6, 386), (178, 472), (562, 523), (1778, 500), (5623, 491), (17783, 458), (63096, 497),
+    ]
+
+    /// The iPhone's p95 at `lux`: linear in log10 lux between the bins, flat outside.
+    static func iPhoneP95(lux: Double) -> Double {
+        interpolated(iPhoneP95Bins, lux: lux)
+    }
+
+    /// The p95 a clip may reach, cd/m² — the iPhone's for its light plus one frame-to-frame SD
+    /// (0.32 stops), and never below the camera's own p95 unless the camera clipped (round 5):
+    /// what keeps a bright region the exposure lifts, such as a sky, off the shoulder.
+    static func p95Cap(effectiveLux: Double, cameraP95: Double, cameraClipped: Bool) -> Double {
+        let cap = iPhoneP95(lux: effectiveLux) * pow(2, 0.32)
+        return cameraClipped ? cap : max(cap, cameraP95)
+    }
+
+    static func interpolated(_ bins: [(lux: Double, nits: Double)], lux: Double) -> Double {
+        let x = log10(max(lux, 1e-6))
+        if x <= log10(bins[0].lux) {
+            return bins[0].nits
+        }
+        for (low, high) in zip(bins, bins.dropFirst()) where x <= log10(high.lux) {
+            let t = (x - log10(low.lux)) / (log10(high.lux) - log10(low.lux))
+            return low.nits + (high.nits - low.nits) * t
+        }
+        return bins[bins.count - 1].nits
+    }
+
     /// S7: the p99 a clip may reach, cd/m² — the iPhone's for its light plus one frame-to-frame SD
     /// (0.25 stops), and never below the camera's own p99 unless the camera clipped.
     static func p99Cap(effectiveLux: Double, cameraP99: Double, cameraClipped: Bool) -> Double {

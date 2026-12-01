@@ -38,16 +38,14 @@ nonisolated enum CameraRenderingPlanner {
             let read = ContinuousClock.now
             let planning = try Planning(samples: frames, ev100: track.exposureValue100)
             let plan = try planning.plan(rule: rule)
-            let drawn = try planning.stats(
-                gain: plan.gain, betaDarken: plan.betaDarken, betaLift: plan.betaLift, shadows: plan.shadows, highlights: plan.highlights
-            )
+            let drawn = try planning.diagnostics(of: plan)
             OtosLog.rendering.noticeOperation("cameraRendering.plan", phase: "made", fields: [
                 "plan": plan.logValue,
                 "analyses": "\(planning.analysed.analyses)",
                 "analysisMs": "\(planning.analysed.analysisMilliseconds)",
                 "statistics": "\(planning.analysed.statistics)",
                 "statisticsMs": "\(planning.analysed.statisticsMilliseconds)",
-                "rendered": String(format: "p5=%.2f median=%.1f p99=%.0f", drawn.p5, drawn.median, drawn.p99),
+                "rendered": drawn.logValue,
                 "ev100": track.exposureValue100.map { String(format: "%.2f", $0) } ?? "unknown",
                 "source": source.logValue,
                 "frames": "\(frames.count)",
@@ -90,15 +88,47 @@ nonisolated enum CameraRenderingPlanner {
     /// The pooled rendered luminance's p5, median and p99, cd/m², of `samples` drawn with `plan`:
     /// what the plan's log line reports and a test checks against the caps.
     static func statistics(samples: [CameraFrameSamples], plan: CameraRenderingPlan) throws -> (p5: Double, median: Double, p99: Double) {
-        try Planning(samples: samples, ev100: nil).stats(
+        let drawn = try Planning(samples: samples, ev100: nil).stats(
             gain: plan.gain, betaDarken: plan.betaDarken, betaLift: plan.betaLift, shadows: plan.shadows, highlights: plan.highlights
         )
+        return (drawn.p5, drawn.median, drawn.p99)
+    }
+
+    /// S5–S8 on `samples` and what the plan draws.
+    static func diagnosed(
+        samples: [CameraFrameSamples], ev100: Double?, rule: CameraExposure.Rule
+    ) throws -> (plan: CameraRenderingPlan, diagnostics: CameraRenderingDiagnostics) {
+        let planning = try Planning(samples: samples, ev100: ev100)
+        let plan = try planning.plan(rule: rule)
+        return try (plan, planning.diagnostics(of: plan))
     }
 
     /// S5–S8 on `samples`, with the clip's recorded EV100 (nil when it records none).
     static func plan(samples: [CameraFrameSamples], ev100: Double?, rule: CameraExposure.Rule) throws -> CameraRenderingPlan {
         let planner = try Planning(samples: samples, ev100: ev100)
         return try planner.plan(rule: rule)
+    }
+}
+
+/// What a plan draws (`Planning.diagnostics`), cd/m² on a 1000 cd/m² HLG display.
+nonisolated struct CameraRenderingDiagnostics: Equatable, Sendable {
+    var nightWeight: Double
+    var effectiveLux: Double
+    var cameraMedian: Double
+    var cameraP99: Double
+    var p5: Double
+    var median: Double
+    var p99: Double
+    /// The shares of the pooled samples drawn above BT.2408 reference white (203 cd/m²) and
+    /// near the peak (800 cd/m²).
+    var aboveWhite: Double
+    var nearPeak: Double
+
+    var logValue: String {
+        String(
+            format: "night=%.2f lux=%.1f camera=%.2f/%.0f p5=%.2f median=%.1f p99=%.0f aboveWhite=%.1f%% nearPeak=%.1f%%",
+            nightWeight, effectiveLux, cameraMedian, cameraP99, p5, median, p99, aboveWhite * 100, nearPeak * 100
+        )
     }
 }
 
@@ -356,33 +386,49 @@ private nonisolated struct Planning {
         return vDSP.divide(vDSP.multiply(shaped, shaped), vDSP.add(Float(CameraLook.toe), shaped))
     }
 
-    func plan(rule: CameraExposure.Rule) throws -> CameraRenderingPlan {
+    func plan(rule asked: CameraExposure.Rule) throws -> CameraRenderingPlan {
+        // A clip that records no exposure has no absolute scene luminance for the scene key:
+        // the bounded lift, which reads only the clip's own rendering, places it (ADR 0074).
+        let rule: CameraExposure.Rule = ev100 == nil ? .boundedLift : asked
+
         // S5: the camera's own rendering.
         let cameraMedian = Self.percentile(sorted, 0.5, CameraLook.nits)
+        let cameraP95 = Self.percentile(sorted, 0.95, CameraLook.nits)
         let cameraP99 = Self.percentile(sorted, 0.99, CameraLook.nits)
         let span = cameraMedian > 0 ? log2(cameraP99 / cameraMedian) : 0
         let scene = CameraExposure.scene(ev100: ev100, cameraMedian: cameraMedian, span: span)
         let clipLevel = Float(CameraLook.white * HLG.inverseOETF(0.99))
         let clipped = Double(pooled.count(where: { $0 >= clipLevel })) / Double(pooled.count) >= 0.01
 
-        // S6: the exposure.
+        // S6: the exposure. A night-like clip is never drawn darker than the camera drew it:
+        // neither its exposure nor its median goes under the camera's (round 5).
         var gain = exposure(rule: rule, scene: scene)
+        if scene.isNightLike {
+            gain = max(gain, 1)
+        }
 
-        // S7: the cap.
+        // S7: the caps, p99 and p95.
         let cap = CameraExposure.p99Cap(effectiveLux: scene.effectiveLux, cameraP99: cameraP99, cameraClipped: clipped)
+        let cap95 = CameraExposure.p95Cap(effectiveLux: scene.effectiveLux, cameraP95: cameraP95, cameraClipped: clipped)
 
-        // S8: the local contrast fit at that gain.
+        // S8: the local contrast fit at that gain. The darkening half brings p99 and p95 under
+        // their caps: a bright region the exposure lifts toward the peak, such as a sky, is
+        // compressed against its surroundings instead of flattened on the shoulder (round 5).
         let baseline = try stats(gain: gain, betaDarken: 1, betaLift: 1, shadows: 1, highlights: 0)
         let p99Goal = scene.isNightLike ? max(cap, baseline.p99) : cap
+        let p95Goal = scene.isNightLike ? max(cap95, baseline.p95) : cap95
+        func withinCaps(_ drawn: Drawn) -> Bool {
+            drawn.p99 <= p99Goal && drawn.p95 <= p95Goal
+        }
         let p5Low = baseline.median / pow(2, 5.8), p5High = baseline.median / pow(2, 4.5)
 
         var highlights = 0.0, betaDarken = 1.0
-        if baseline.p99 > p99Goal {
+        if !withinCaps(baseline) {
             highlights = 1
-            if try stats(gain: gain, betaDarken: 0.15, betaLift: 1, shadows: 0, highlights: 1).p99 > p99Goal {
+            if try !withinCaps(stats(gain: gain, betaDarken: 0.15, betaLift: 1, shadows: 0, highlights: 1)) {
                 betaDarken = 0.15
             } else {
-                betaDarken = try bisect { try stats(gain: gain, betaDarken: $0, betaLift: 1, shadows: 0, highlights: 1).p99 <= p99Goal }
+                betaDarken = try bisect { try withinCaps(stats(gain: gain, betaDarken: $0, betaLift: 1, shadows: 0, highlights: 1)) }
             }
         }
         keepDeltas([betaDarken])
@@ -411,25 +457,64 @@ private nonisolated struct Planning {
         }
         keepDeltas([betaDarken, betaLift])
 
-        // Lowering the exposure, against the cap.
+        // Lowering the exposure, against the cap; never, for a night-like clip, under the
+        // gain that draws its median as the camera did.
+        var floor = 0.0
+        if scene.isNightLike {
+            floor = try max(1, solveOrThrow(cameraMedian) { candidate in
+                try stats(gain: candidate, betaDarken: betaDarken, betaLift: betaLift, shadows: shadows, highlights: highlights).median
+            })
+            gain = max(gain, floor)
+        }
         if try stats(gain: gain, betaDarken: betaDarken, betaLift: betaLift, shadows: shadows, highlights: highlights).p99 > cap {
-            var failure: (any Error)?
-            gain = Self.solve(cap) { candidate in
-                do {
-                    return try stats(
-                        gain: candidate, betaDarken: betaDarken, betaLift: betaLift, shadows: shadows, highlights: highlights
-                    ).p99
-                } catch {
-                    failure = error
-                    return .infinity
-                }
+            let lowered = try solveOrThrow(cap) { candidate in
+                try stats(gain: candidate, betaDarken: betaDarken, betaLift: betaLift, shadows: shadows, highlights: highlights).p99
             }
-            if let failure {
-                throw failure
-            }
+            gain = max(lowered, floor)
         }
         return CameraRenderingPlan(
             rule: rule, gain: gain, betaDarken: betaDarken, betaLift: betaLift, shadows: shadows, highlights: highlights
+        )
+    }
+
+    /// `solve` for a statistic that may throw.
+    func solveOrThrow(_ goal: Double, _ f: (Double) throws -> Double) throws -> Double {
+        var failure: (any Error)?
+        let value = Self.solve(goal) { candidate in
+            do {
+                return try f(candidate)
+            } catch {
+                failure = error
+                return .infinity
+            }
+        }
+        if let failure {
+            throw failure
+        }
+        return value
+    }
+
+    /// What a plan draws, for its log line and the rounds that judge it: the scene class it read,
+    /// the camera's own rendering, and the plan's rendered statistics.
+    func diagnostics(of plan: CameraRenderingPlan) throws -> CameraRenderingDiagnostics {
+        let cameraMedian = Self.percentile(sorted, 0.5, CameraLook.nits)
+        let cameraP99 = Self.percentile(sorted, 0.99, CameraLook.nits)
+        let span = cameraMedian > 0 ? log2(cameraP99 / cameraMedian) : 0
+        let scene = CameraExposure.scene(ev100: ev100, cameraMedian: cameraMedian, span: span)
+        let drawn = try stats(
+            gain: plan.gain, betaDarken: plan.betaDarken, betaLift: plan.betaLift, shadows: plan.shadows, highlights: plan.highlights
+        )
+        func share(_ nits: Double) throws -> Double {
+            try self.share(
+                above: nits, gain: plan.gain, betaDarken: plan.betaDarken, betaLift: plan.betaLift,
+                shadows: plan.shadows, highlights: plan.highlights
+            )
+        }
+        return try CameraRenderingDiagnostics(
+            nightWeight: scene.nightWeight, effectiveLux: scene.effectiveLux,
+            cameraMedian: cameraMedian, cameraP99: cameraP99,
+            p5: drawn.p5, median: drawn.median, p99: drawn.p99,
+            aboveWhite: share(CameraRendering.referenceWhiteNits), nearPeak: share(CameraRendering.nearPeakNits)
         )
     }
 
@@ -442,7 +527,10 @@ private nonisolated struct Planning {
         case .sceneKey:
             let luminance: Double
             if let ev100 {
-                let metered = CameraExposure.meteredLuminance(ev100: ev100) / CameraLook.grey
+                // At the scene's effective light (S5): a room is read as if lit at no less than
+                // 30 lux, as round 3's median target reads it; a night exterior at its own light.
+                let lit = scene.effectiveLux / CameraExposure.illuminance(ev100: ev100)
+                let metered = CameraExposure.meteredLuminance(ev100: ev100) * lit / CameraLook.grey
                 // exp(mean ln(max(metered · y, 10⁻⁶)))
                 let scaled = vDSP.threshold(vDSP.multiply(Float(metered), pooled), to: 1e-6, with: .clampToThreshold)
                 luminance = exp(Double(vDSP.mean(vForce.log(scaled))))
@@ -464,7 +552,44 @@ private nonisolated struct Planning {
     /// (S8's `stats`): L = nits(Curve_G(Y · 2^g)).
     func stats(
         gain: Double, betaDarken: Double, betaLift: Double, shadows: Double, highlights: Double
-    ) throws -> (p5: Double, median: Double, p99: Double) {
+    ) throws -> Drawn {
+        let log2Lifted = try lifted(gain: gain, betaDarken: betaDarken, betaLift: betaLift, shadows: shadows, highlights: highlights)
+        let values = Self.percentiles(log2Values: log2Lifted, [0.05, 0.5, 0.95, 0.99])
+        let displayed = Self.displayed(CameraCurve(gain: gain))
+        return Drawn(p5: displayed(values[0]), median: displayed(values[1]), p95: displayed(values[2]), p99: displayed(values[3]))
+    }
+
+    /// The pooled rendered luminance's order statistics a plan reads, cd/m².
+    struct Drawn {
+        let p5: Double
+        let median: Double
+        let p95: Double
+        let p99: Double
+    }
+
+    /// The share of the pooled samples drawn brighter than `nits` cd/m² with these settings.
+    func share(above nits: Double, gain: Double, betaDarken: Double, betaLift: Double, shadows: Double, highlights: Double) throws -> Double {
+        let log2Lifted = try lifted(gain: gain, betaDarken: betaDarken, betaLift: betaLift, shadows: shadows, highlights: highlights)
+        let curve = CameraCurve(gain: gain)
+        // The lifted scene value the curve draws at `nits`: the curve rises, so bisect its log2.
+        var low = -40.0, high = 8.0
+        for _ in 0 ..< 48 {
+            let middle = (low + high) / 2
+            if CameraLook.nits(curve(pow(2, middle))) < nits {
+                low = middle
+            } else {
+                high = middle
+            }
+        }
+        // +1 at or above the threshold, −1 below: the count above is (sum + n) / 2.
+        let signs = vDSP.threshold(vDSP.add(Float(-high), log2Lifted), to: 0, with: .signedConstant(1))
+        return (Double(vDSP.sum(signs)) + Double(signs.count)) / 2 / Double(signs.count)
+    }
+
+    /// log2 of each pooled sample after local contrast at these settings (S8's `stats`).
+    func lifted(
+        gain: Double, betaDarken: Double, betaLift: Double, shadows: Double, highlights: Double
+    ) throws -> [Float] {
         let lift = try deltas(at: betaLift)
         let darken = try deltas(at: betaDarken)
         let start = ContinuousClock.now
@@ -491,10 +616,7 @@ private nonisolated struct Planning {
         let up = vDSP.threshold(g, to: 0, with: .clampToThreshold)
         let down = vDSP.subtract(g, up)
         let compressed = vDSP.divide(vDSP.multiply(up, headroom), vDSP.add(1e-6, vDSP.add(up, headroom)))
-        let log2Lifted = vDSP.add(log2Pooled, vDSP.add(compressed, down))
-        let values = Self.percentiles(log2Values: log2Lifted, [0.05, 0.5, 0.99])
-        let displayed = Self.displayed(curve)
-        return (displayed(values[0]), displayed(values[1]), displayed(values[2]))
+        return vDSP.add(log2Pooled, vDSP.add(compressed, down))
     }
 
     /// The raw gain at strength `beta`, pooled, analysed once; nil at 1, which is no gain.
