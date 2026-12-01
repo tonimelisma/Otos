@@ -152,6 +152,22 @@ final class MediaAssetTileView: NSView, NSCollectionViewElement {
         return unsafeDowncast(contents as AnyObject, to: CGImage.self)
     }
 
+    /// The lower-right badge drawn on the tile: its content while it shows, nil while it is
+    /// hidden — read from the badge view itself, so what a user sees is observable.
+    var shownKindBadge: TileBadgeContent? {
+        kindBadge.isHidden || badgeContent == .none ? nil : badgeContent
+    }
+
+    /// Where the kind badge is drawn, in tile coordinates; nil while it is hidden.
+    var shownKindBadgeFrame: CGRect? {
+        shownKindBadge == nil ? nil : convert(kindBadge.bounds, from: kindBadge)
+    }
+
+    /// Whether the edited mark is drawn at the face's lower-left (DES-099).
+    var showsEditMark: Bool {
+        !editBadge.isHidden
+    }
+
     private var renderedBestKind: MediaKind?
     private var renderedDetail: MediaTileDetail?
     private var renderedFormattedDuration: String?
@@ -468,8 +484,7 @@ extension MediaAssetTileView {
         )
         thumbnailView.frame = contentView.bounds
         updatePlaceholderPresentation()
-        layoutKindBadge()
-        layoutEditBadge()
+        layoutCornerBadges()
         let choiceButtonSize = Layout.choiceButtonSize
         let choiceSpacing = Layout.choiceButtonSpacing
         choiceControl.frame = MediaAssetTilePresentation.choiceGroupRect(
@@ -525,65 +540,68 @@ extension MediaAssetTileView {
         }
     }
 
-    /// The edited mark sits in the lower-left corner, the kind badge's mirror, on a painted
-    /// face large enough to carry badges at all; a placeholder carries none.
-    private func layoutEditBadge() {
-        let contentBounds = contentView.bounds
-        guard let detail = renderedDetail,
-              paintedImagePixelSize != nil,
-              MediaAssetTilePresentation.isEdited(detail),
-              MediaAssetTilePresentation.showsKindBadge(contentRect: contentBounds)
-        else {
-            editBadge.isHidden = true
-            return
-        }
-        let side = Layout.badgeHeight
-        editBadge.isHidden = false
-        editBadge.frame = NSRect(x: 0, y: contentBounds.height - side, width: Layout.badgeMinWidth, height: side)
-        editIconView.frame = NSRect(
-            x: (Layout.badgeMinWidth - Layout.filmIconSize) / 2,
-            y: (side - Layout.filmIconSize) / 2,
-            width: Layout.filmIconSize,
-            height: Layout.filmIconSize
-        )
-    }
-
-    private func layoutKindBadge() {
-        let contentBounds = contentView.bounds
-        guard badgeContent != .none,
-              MediaAssetTilePresentation.showsKindBadge(contentRect: contentBounds)
-        else {
-            kindBadge.isHidden = true
-            return
-        }
-
+    /// The corner badges (DES-062, DES-099), placed by `MediaAssetTileLayout.cornerBadges`.
+    /// The kind badge always shows on a painted tile that has one: on the face, clipped to
+    /// its rounded corner, when it fits there; otherwise on the tile itself, overhanging the
+    /// face and rounded at every corner, since the face clips what it holds. The edited
+    /// mark shows only where it fits on the face; a placeholder carries neither.
+    private func layoutCornerBadges() {
+        let face = contentView.frame
         let textWidth: CGFloat? = switch badgeContent {
         case .durationText, .rawLabel, .stackLabel:
             badgeLabel.intrinsicContentSize.width
         case .filmIcon, .none:
             nil
         }
-        let badgeWidth = Layout.kindBadgeWidth(textWidth: textWidth)
-        let badgeHeight = Layout.badgeHeight
-        guard let badgeFrame = Layout.kindBadgeFrame(
-            contentBounds: contentBounds,
-            badgeWidth: badgeWidth,
-            badgeHeight: badgeHeight
-        ) else {
+        let kindBadgeWidth = badgeContent == .none ? nil : Layout.kindBadgeWidth(textWidth: textWidth)
+        let showsEditMark = paintedImagePixelSize != nil
+            && renderedDetail.map(MediaAssetTilePresentation.isEdited) == true
+        let badges = Layout.cornerBadges(
+            face: face,
+            tileBounds: bounds,
+            kindBadgeWidth: kindBadgeWidth,
+            showsEditMark: showsEditMark
+        )
+
+        if let frame = badges.edit {
+            editBadge.isHidden = false
+            editBadge.frame = frame.offsetBy(dx: -face.minX, dy: -face.minY)
+            editIconView.frame = NSRect(
+                x: (frame.width - Layout.filmIconSize) / 2,
+                y: (frame.height - Layout.filmIconSize) / 2,
+                width: Layout.filmIconSize,
+                height: Layout.filmIconSize
+            )
+        } else {
+            editBadge.isHidden = true
+        }
+
+        guard let frame = badges.kind else {
             kindBadge.isHidden = true
             return
         }
+        if badges.kindOnFace {
+            if kindBadge.superview !== contentView {
+                contentView.addSubview(kindBadge)
+            }
+            kindBadge.frame = frame.offsetBy(dx: -face.minX, dy: -face.minY)
+            kindBadge.layer?.maskedCorners = [.layerMinXMaxYCorner]
+        } else {
+            if kindBadge.superview !== self {
+                addSubview(kindBadge, positioned: .below, relativeTo: choiceControl)
+            }
+            kindBadge.frame = frame
+            kindBadge.layer?.maskedCorners = [
+                .layerMinXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMinYCorner, .layerMaxXMaxYCorner,
+            ]
+        }
         kindBadge.isHidden = false
-        kindBadge.frame = badgeFrame
         if let textWidth {
-            badgeLabel.frame = Layout.kindBadgeLabelFrame(
-                badgeWidth: badgeWidth,
-                textWidth: textWidth
-            )
+            badgeLabel.frame = Layout.kindBadgeLabelFrame(badgeWidth: frame.width, textWidth: textWidth)
         }
         filmIconView.frame = NSRect(
-            x: (badgeWidth - Layout.filmIconSize) / 2,
-            y: (badgeHeight - Layout.filmIconSize) / 2,
+            x: (frame.width - Layout.filmIconSize) / 2,
+            y: (frame.height - Layout.filmIconSize) / 2,
             width: Layout.filmIconSize,
             height: Layout.filmIconSize
         )

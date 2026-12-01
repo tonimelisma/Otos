@@ -329,7 +329,11 @@ extraction failed); raw image tiles show the word `RAW` in the same shaded
 style; plain images and all placeholder/broken tiles show no lower-right badge.
 The badge darkened area is right-aligned to the thumbnail face with no outer
 inset; text is centered on its measured width within the badge (including when
-the min-width clamp wins). Faces under 56 pt hide the badge. Images have no
+the min-width clamp wins). The badge shows at every face size: where the face is
+narrower or shorter than the badge, the badge overhangs onto the tile's
+background, rounded at every corner, centred on the face across when wider than
+it and on the face's bottom edge, so a narrow portrait video still shows its
+length (DES-062). Images have no
 blue tint or video-only backing color.
 
 Apply a new structure when ordered IDs or day buckets change. Small and user-visible

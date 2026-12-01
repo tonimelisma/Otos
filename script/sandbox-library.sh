@@ -36,8 +36,9 @@ usage:
   script/sandbox-library.sh create --home <dir> --count <photos> [--videos <n>] [--media camera|small]
       Makes <dir> (it must not exist), a sparse APFS image inside it mounted at
       <dir>/TourLibrary without Finder seeing it, and <photos> generated photos (some with
-      words, some skies, a few near-duplicates, some with GPS) and <n> short videos (default
-      2) in <dir>/TourLibrary/Photos. Prints the environment the dev build needs.
+      words, some skies, a few near-duplicates, some with GPS) and <n> short videos,
+      landscape and portrait 9:16 in turn (default 2), in <dir>/TourLibrary/Photos. Prints
+      the environment the dev build needs.
       --media camera (the default): camera-size photos (48/12 MP HEIC, 24/12 MP JPEG) in one
       folder, about 2 MB each. --media small: a library of the reference size, 64 x 64 JPEGs of
       a few KB in a year/month/ten-day folder tree, written in parallel (160,000 in a few
