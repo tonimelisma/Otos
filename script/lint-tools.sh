@@ -7,6 +7,7 @@ set -euo pipefail
 #   script/lint-tools.sh swiftformat
 #   script/lint-tools.sh swiftlint
 #   script/lint-tools.sh cache-dir     the folder holding the tools and their lint caches
+#   script/lint-tools.sh self-test     checks the fetch against a local stand-in server
 #
 # This file is the one home for the lint tools' versions. Neither Homebrew nor a
 # runner image can pin them: `brew bundle` accepts whatever version is installed,
@@ -29,6 +30,66 @@ SWIFTFORMAT_VERSION="0.62.1"
 SWIFTLINT_VERSION="0.65.0"
 platform="$(uname -s)-$(uname -m)"
 CACHE_ROOT="${OTOS_LINT_TOOLS_CACHE:-$HOME/Library/Caches/net.melisma.Otos.lint-tools}"
+
+# Fetches <url> into <file> for <tool> at <version>; on failure says which and why on one
+# line and returns 1. Every error is retried, not only the statuses curl counts as
+# transient: GitHub's release download once answered a CI runner 618, which `--retry`
+# alone gave up on at once and turned `main` red (run 46597410384).
+# time: backoff — curl's own pause between attempts (1 s, then doubling).
+fetch() {
+  local tool="$1" version="$2" url="$3" file="$4" retries="${OTOS_LINT_TOOLS_FETCH_RETRIES:-3}" status=0
+  curl -fsSL --retry "$retries" --retry-all-errors -o "$file" "$url" || status=$?
+  if [[ "$status" != 0 ]]; then
+    echo "op=lint.tools phase=fetchFailed tool=$tool version=$version curlStatus=$status retries=$retries url=$url" >&2
+    return 1
+  fi
+}
+
+# `script/lint-tools.sh self-test`: the fetch against a local stand-in for the release
+# server. A first answer of 618 followed by the archive is fetched; a server that keeps
+# failing is reported by tool and URL.
+if [[ "${1:-}" == self-test ]]; then
+  work="$(mktemp -d)"
+  server_pid=""
+  trap '[[ -n "$server_pid" ]] && kill "$server_pid" 2>/dev/null; rm -rf "$work"' EXIT
+  /usr/bin/env python3 -I -c '
+import http.server, sys
+hits = {}
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        hits[self.path] = hits.get(self.path, 0) + 1
+        if self.path == "/down" or (self.path == "/flaky" and hits[self.path] == 1):
+            self.send_response(618)
+            self.end_headers()
+            return
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"archive")
+    def log_message(self, *args):
+        pass
+server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+with open(sys.argv[1], "w") as port:
+    port.write(str(server.server_port))
+server.serve_forever()
+' "$work/port.tmp" &
+  server_pid=$!
+  disown "$server_pid"
+  # time: poll — the stand-in reports its port only by writing the file.
+  until [[ -s "$work/port.tmp" ]]; do sleep 0.05; done
+  port="$(cat "$work/port.tmp")"
+  if ! fetch selftest 0 "http://127.0.0.1:$port/flaky" "$work/flaky.zip" 2> "$work/flaky.err" \
+    || [[ "$(cat "$work/flaky.zip")" != archive ]]; then
+    echo "op=lint.tools.selfTest phase=fail reason=transientNotRetried stderr=\"$(tr '\n' ' ' < "$work/flaky.err")\"" >&2
+    exit 1
+  fi
+  if OTOS_LINT_TOOLS_FETCH_RETRIES=0 fetch selftest 0 "http://127.0.0.1:$port/down" "$work/down.zip" 2> "$work/down.err" \
+    || ! grep -q "^op=lint.tools phase=fetchFailed tool=selftest version=0 curlStatus=22 retries=0 url=http://127.0.0.1:$port/down$" "$work/down.err"; then
+    echo "op=lint.tools.selfTest phase=fail reason=failureNotReported stderr=\"$(tr '\n' ' ' < "$work/down.err")\"" >&2
+    exit 1
+  fi
+  echo "op=lint.tools.selfTest phase=pass cases=2"
+  exit 0
+fi
 
 # `script/lint-tools.sh swiftformat-lint <path>...`: the pinned SwiftFormat's lint of the paths,
 # one file at a time, the one way `script/lint.sh` and `script/check.sh` run it.
@@ -98,7 +159,7 @@ fi
 mkdir -p "$CACHE_ROOT"
 staging="$(mktemp -d "$CACHE_ROOT/.$tool-$version.XXXXXX")"
 trap 'rm -rf "$staging"' EXIT
-curl -fsSL --retry 3 -o "$staging/archive.zip" "$url"
+fetch "$tool" "$version" "$url" "$staging/archive.zip"
 actual="$(shasum -a 256 "$staging/archive.zip" | cut -d' ' -f1)"
 if [[ "$actual" != "$sha256" ]]; then
   echo "op=lint.tools phase=checksumMismatch tool=$tool version=$version expected=$sha256 actual=$actual url=$url" >&2
