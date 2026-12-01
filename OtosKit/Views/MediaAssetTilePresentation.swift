@@ -92,6 +92,17 @@ extension PhotoStack {
     }
 }
 
+/// A painted tile's corner badges, in tile coordinates (`MediaAssetTileLayout.cornerBadges`).
+nonisolated struct TileCornerBadges: Equatable {
+    /// The kind badge; nil only when the tile has none.
+    var kind: CGRect?
+    /// Whether the kind badge lies wholly on the face, in its lower-right corner. Otherwise
+    /// it overhangs onto the tile's background and is rounded at every corner.
+    var kindOnFace = false
+    /// The edited mark; nil when the tile has none or it does not fit beside the kind badge.
+    var edit: CGRect?
+}
+
 nonisolated enum MediaAssetTileLayout {
     static let contentCornerRadius: CGFloat = 4
     static let badgeCornerRadius: CGFloat = 3
@@ -109,8 +120,7 @@ nonisolated enum MediaAssetTileLayout {
     /// smallest configured filmstrip size.
     static let choiceButtonSize: CGFloat = 28
     static let choiceButtonSpacing: CGFloat = 1
-    /// Margin from the thumbnail's own corner. Matches `kindBadge`'s inset on the
-    /// opposite corner so the two overlays read as one system.
+    /// Margin from the thumbnail's own corner.
     static let choiceGroupInset: CGFloat = 4
 
     /// A quarter of the shorter content dimension, clamped to a legible range — big
@@ -131,22 +141,38 @@ nonisolated enum MediaAssetTileLayout {
         )
     }
 
-    static func kindBadgeFrame(
-        contentBounds: CGRect,
-        badgeWidth: CGFloat,
-        badgeHeight: CGFloat = badgeHeight
-    ) -> CGRect? {
-        guard contentBounds.width >= badgeWidth,
-              contentBounds.height >= badgeHeight
-        else {
-            return nil
+    /// Where a painted tile's corner badges sit, in tile coordinates (DES-062, DES-099).
+    ///
+    /// The kind badge (`kindBadgeWidth`, nil when the tile has none) is always placed,
+    /// whatever the face's size: flush in the face's lower-right corner when it fits the
+    /// face, and otherwise overhanging onto the tile's background, so a narrow portrait
+    /// video still shows its length. An overhanging badge is centred on the face across
+    /// when it is wider than the face, keeps the face's bottom edge, and stays inside the
+    /// tile. The edited mark sits flush in the face's lower-left corner only where it fits
+    /// on the face beside the kind badge; on a face too small for both, the kind badge
+    /// wins, as the edit is also named by VoiceOver and by the edit panel.
+    static func cornerBadges(
+        face: CGRect,
+        tileBounds: CGRect,
+        kindBadgeWidth: CGFloat?,
+        showsEditMark: Bool
+    ) -> TileCornerBadges {
+        var badges = TileCornerBadges()
+        if let width = kindBadgeWidth {
+            let onFace = width <= face.width && badgeHeight <= face.height
+            var originX = width <= face.width ? face.maxX - width : (face.midX - width / 2).rounded()
+            originX = min(max(originX, tileBounds.minX), max(tileBounds.maxX - width, tileBounds.minX))
+            let originY = max(face.maxY - badgeHeight, tileBounds.minY)
+            badges.kind = CGRect(x: originX, y: originY, width: width, height: badgeHeight)
+            badges.kindOnFace = onFace
         }
-        return CGRect(
-            x: contentBounds.width - badgeWidth,
-            y: contentBounds.height - badgeHeight,
-            width: badgeWidth,
-            height: badgeHeight
-        )
+        if showsEditMark,
+           badgeHeight <= face.height,
+           badgeMinWidth + (kindBadgeWidth ?? 0) <= face.width
+        {
+            badges.edit = CGRect(x: face.minX, y: face.maxY - badgeHeight, width: badgeMinWidth, height: badgeHeight)
+        }
+        return badges
     }
 
     static func kindBadgeWidth(textWidth: CGFloat?) -> CGFloat {
@@ -355,14 +381,9 @@ nonisolated enum MediaAssetTilePresentation {
         contentRect(imagePixelSize: imagePixelSize, bounds: bounds)
     }
 
-    /// Size gate for any lower-right badge content (duration, film icon, RAW).
     /// A photo or video with a saved edit carries the edited mark (DES-099).
     static func isEdited(_ detail: MediaTileDetail) -> Bool {
         detail.editRecipe.map { !$0.isNeutral } ?? false
-    }
-
-    static func showsKindBadge(contentRect: CGRect) -> Bool {
-        contentRect.width >= 56 && contentRect.height >= 56
     }
 
     /// Thumbnail path plus rendering stamp; badge updates do not change image identity.

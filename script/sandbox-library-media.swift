@@ -235,17 +235,19 @@ struct Generator {
         return fileName
     }
 
-    /// A two-second H.264 clip whose colour moves from frame to frame.
+    /// A two-second H.264 clip whose colour moves from frame to frame: landscape 16:9 for an
+    /// even index, portrait 9:16 for an odd one, the narrowest face a grid tile shows.
     func writeVideo(_ index: Int) async throws -> String {
         let fileName = name(index, "-clip", ext: "mov")
+        let (width, height) = index.isMultiple(of: 2) ? (640, 360) : (360, 640)
         let url = folder.appending(path: fileName)
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
-            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 640, AVVideoHeightKey: 360,
+            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: width, AVVideoHeightKey: height,
         ])
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-            kCVPixelBufferWidthKey as String: 640, kCVPixelBufferHeightKey as String: 360,
+            kCVPixelBufferWidthKey as String: width, kCVPixelBufferHeightKey as String: height,
         ])
         input.expectsMediaDataInRealTime = false
         writer.add(input)
@@ -262,15 +264,16 @@ struct Generator {
                     guard let buffer else { break }
                     CVPixelBufferLockBaseAddress(buffer, [])
                     let context = CGContext(
-                        data: CVPixelBufferGetBaseAddress(buffer), width: 640, height: 360, bitsPerComponent: 8,
+                        data: CVPixelBufferGetBaseAddress(buffer), width: width, height: height, bitsPerComponent: 8,
                         bytesPerRow: CVPixelBufferGetBytesPerRow(buffer), space: space,
                         bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
                     )!
                     let phase = CGFloat(frame) / 60
                     context.setFillColor(CGColor(srgbRed: phase, green: 0.4, blue: 1 - phase, alpha: 1))
-                    context.fill(CGRect(x: 0, y: 0, width: 640, height: 360))
+                    context.fill(CGRect(x: 0, y: 0, width: width, height: height))
                     context.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1))
-                    context.fillEllipse(in: CGRect(x: 40 + phase * 480, y: 130, width: 100, height: 100))
+                    let travel = CGFloat(width - 160)
+                    context.fillEllipse(in: CGRect(x: 40 + phase * travel, y: CGFloat(height) / 2 - 50, width: 100, height: 100))
                     CVPixelBufferUnlockBaseAddress(buffer, [])
                     adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(frame), timescale: 30))
                     frame += 1
