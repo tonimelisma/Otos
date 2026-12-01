@@ -35,7 +35,7 @@ and compare panes follow a drag live; a grid tile updates when the drag ends.
 | Histogram | a picture, no text (DES-100) |
 | `Auto`, `Revert to Original`, the Show Original toggle's tooltip | L2 (`body`, small control) |
 | A video's `Source` and its pop-up's title (`Sony S-Log3 / S-Gamut3.Cine`, `Neutral HLG`) | L2 (`body`; the pop-up a small control, DES-051) |
-| A RAW's `Default Look` checkbox | L2 (`body`) |
+| The `Default Look` checkbox (a RAW's, a camera video's) | L2 (`body`) |
 | A RAW temperature's scale labels (`2500`, `4000`, `10000`) | L3 (`footnote`, secondary) |
 | Section heading (`Crop`, `Light`, `Color`) | `.title3`, regular, beside the section's symbol |
 | Control name, control value field, `Reset`, `Crop` / `Done`, `White Balance`, `Level` and its `Auto`, `Suggested` and its `Crop`, `Rotate & Flip`, `Aspect` and its titles | L2 (`body`); values `.monospacedDigit()` (DES-005) |
@@ -52,8 +52,9 @@ A header zone, then one zone per section in Lightroom desktop's order, laid out 
 lays out its Adjust list. The header is the file name, the histogram (64 pt, DES-100) and a
 row with the Show Original toggle (`square.split.2x1`, drawn pressed while on, DES-097's
 idiom) and `Auto` (a small push button) on the left and `Revert to Original` on the right, 8 pt
-apart. A video's header ends with its Source line, a RAW's with its Default Look checkbox (both
-below).
+apart. A video's header ends with its Source line, then, for a camera's HLG or log video while
+the look covers video, its Default Look checkbox; a RAW's ends with its Default Look checkbox
+(both below).
 
 A hairline sits above each section, so where one ends and the next begins reads without
 counting whitespace. Each section is a heading row over its controls: the disclosure
@@ -229,19 +230,24 @@ as Trim is; a still has no Source line. It is disabled with the other controls, 
 tooltip, while there is nothing to edit; at rest its tooltip is `What the recording is: log is
 converted to HDR, and Auto keeps a finished video's tones`.
 
-## A RAW's Default Look
+## The Default Look
 
 A RAW is shown with a default look under its sliders (ADR 0073): Apple's Auto, read from the
 photo as shot, in the grid, the loupe, the edit pane and exports, before anyone presses Auto,
-with every slider at zero, as Lightroom's profile sits under its sliders. Settings ▸ General ▸
-`Show RAW photos with a default look` turns it on or off for every RAW; a RAW's header ends with
-one `Default Look` checkbox that turns it on or off for that photo. It is checked while the photo
-is drawn with its look: its own choice, else Settings'. Choosing what Settings says removes the
-photo's choice, so it follows Settings again; choosing otherwise saves the choice as one step
-(`Undo Default Look`). Like the Source line it says how the recording is drawn, below every
-adjustment: Auto and Show Original keep it, Revert to Original removes it. It is a RAW's only,
-as Optics is; it is disabled with the other controls, with their tooltip; at rest its tooltip is
-`Show this RAW photo with Apple’s Auto under the sliders`.
+with every slider at zero, as Lightroom's profile sits under its sliders. Once the owner's
+exposure rule is chosen, a camera's neutral HLG and log video are shown with their camera
+rendering the same way (ADR 0074): exposure, local contrast and a tone curve, planned once per
+clip. Settings ▸ General ▸ `Show RAW photos with a default look` (`Show RAW photos and camera
+videos with a default look` once video is covered) turns it on or off for every such item; the
+item's header ends with one `Default Look` checkbox that turns it on or off for that item. It is
+checked while the item is drawn with its look: its own choice, else Settings'. Choosing what
+Settings says removes the item's choice, so it follows Settings again; choosing otherwise saves
+the choice as one step (`Undo Default Look`). Like the Source line it says how the recording is
+drawn, below every adjustment: Auto and Show Original keep it, Revert to Original removes it. A
+video shows it only while its source, detected or chosen in the Source line, is Neutral HLG or a
+log encoding. It is disabled with the other controls, with their tooltip; at rest its tooltip is
+`Show this RAW photo with Apple’s Auto under the sliders`, or for a video `Show this video with
+its camera rendering under the sliders`.
 
 ## Auto
 

@@ -73,11 +73,11 @@ actor LiveEditRenderer {
         case raw(CIRAWFilter)
         /// A decoded still and the long edge it was decoded at.
         case image(CIImage, decodedLongEdge: Int)
-        /// A video's frame at `seconds`, upright and as recorded — a log clip's converted, as
-        /// the player draws it, by the source override it was decoded with (ADR 0071) — decoded once
-        /// at the preview's size: the histogram, the white balance picker and the crop tool
-        /// read it as they read a still.
-        case frame(CIImage, seconds: Double, sourceChoice: VideoSourceChoice?)
+        /// A video's frame at `seconds`, upright and as the player draws it below the sliders — a
+        /// log clip's converted, by the source override it was decoded with (ADR 0071), and with
+        /// the default look when it has one (ADR 0074) — decoded once at the preview's size: the
+        /// histogram, the white balance picker and the crop tool read it as they read a still.
+        case frame(CIImage, seconds: Double, sourceChoice: VideoSourceChoice?, look: CameraRenderingPlan?)
     }
 
     private struct OpenPhoto {
@@ -115,20 +115,24 @@ actor LiveEditRenderer {
     /// Opens the video at `url` at its frame `seconds` in, if that is not the frame open, and
     /// reports its facts and upright size. The frame is decoded at the preview's size, in
     /// SDR as Otos shows stills; the video itself plays through its composition.
-    func openVideoFrame(_ url: URL, at seconds: Double, sourceChoice: VideoSourceChoice? = nil) async throws -> OpenedEditPhoto {
-        if let open, open.url == url, case let .frame(_, openSeconds, openChoice) = open.source,
-           openSeconds == seconds, openChoice == sourceChoice
+    /// `recipe` is the edit drawn: its source override and its own default look choice decide
+    /// the frame; `defaultLook` is Settings'.
+    func openVideoFrame(_ url: URL, at seconds: Double, recipe: EditRecipe = .neutral, defaultLook: Bool) async throws -> OpenedEditPhoto {
+        let below = EditRecipe(source: recipe.source, defaultLook: recipe.defaultLook)
+        let asset = AVURLAsset(url: url)
+        let track = try await VideoTrackFacts.read(asset)
+        let look = try await VideoEditComposition.plan(url: url, track: track, recipe: below, defaultLook: defaultLook)
+        if let open, open.url == url, case let .frame(_, openSeconds, openChoice, openLook) = open.source,
+           openSeconds == seconds, openChoice == recipe.source, openLook == look
         {
             return OpenedEditPhoto(facts: open.facts, pixelSize: open.nativeSize)
         }
         context.clearCaches()
-        let asset = AVURLAsset(url: url)
-        let track = try await VideoTrackFacts.read(asset)
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
-        // The edit acts on a log clip's converted picture: its neutral composition is the
-        // conversion alone, and nil for any other clip.
-        generator.videoComposition = VideoEditComposition.make(for: track, recipe: EditRecipe(source: sourceChoice))
+        // The edit acts on the picture below the sliders: a log clip's converted, with the
+        // default look when it has one; nil for any other clip.
+        generator.videoComposition = VideoEditComposition.make(for: track, recipe: below, plan: look)
         let longEdge = ThumbnailStore.previewMaxPixelSize
         generator.maximumSize = CGSize(width: longEdge, height: longEdge)
         generator.requestedTimeToleranceBefore = .zero
@@ -137,7 +141,7 @@ actor LiveEditRenderer {
         let photo = OpenPhoto(
             url: url,
             still: nil,
-            source: .frame(CIImage(cgImage: frame), seconds: seconds, sourceChoice: sourceChoice),
+            source: .frame(CIImage(cgImage: frame), seconds: seconds, sourceChoice: recipe.source, look: look),
             nativeSize: track.uprightSize,
             facts: .video(source: track.detectedSource)
         )
@@ -191,7 +195,7 @@ actor LiveEditRenderer {
                 y: developed.extent.minY + location.y
             )
             return (Double(filter.neutralTemperature), Double(filter.neutralTint))
-        case let .image(image, _), let .frame(image, _, _):
+        case let .image(image, _), let .frame(image, _, _, _):
             let sample = try sampledColor(image, at: location)
             return try relativeWhiteBalanceNeutralizing(sample)
         }
@@ -334,7 +338,7 @@ actor LiveEditRenderer {
         var photo = try openPhoto(url)
         let previewLongEdge = ThumbnailStore.previewMaxPixelSize
         switch photo.source {
-        case let .frame(image, _, _):
+        case let .frame(image, _, _, _):
             return ImageRenderer.applying(recipe, toDevelopedRAW: false, image)
         case let .image(image, decodedLongEdge):
             guard let still = photo.still else {

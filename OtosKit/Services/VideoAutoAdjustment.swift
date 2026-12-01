@@ -52,14 +52,14 @@ nonisolated enum VideoAutoAdjustment {
 
     /// Auto for the video at `url` as `recipe` trims and frames it.
     @concurrent
-    static func read(_ url: URL, recipe: EditRecipe) async throws -> AutoAdjustmentReading {
+    static func read(_ url: URL, recipe: EditRecipe, defaultLook: Bool) async throws -> AutoAdjustmentReading {
         let queue = DispatchQueue(label: analysisQueueLabel, qos: .userInitiated)
         return try await withTaskExecutorPreference(queue) {
-            try await analyse(url, recipe: recipe)
+            try await analyse(url, recipe: recipe, defaultLook: defaultLook)
         }
     }
 
-    private static func analyse(_ url: URL, recipe: EditRecipe) async throws -> AutoAdjustmentReading {
+    private static func analyse(_ url: URL, recipe: EditRecipe, defaultLook: Bool) async throws -> AutoAdjustmentReading {
         let start = ContinuousClock.now
         let asset = AVURLAsset(url: url)
         let track = try await VideoTrackFacts.read(asset)
@@ -100,7 +100,9 @@ nonisolated enum VideoAutoAdjustment {
         // The frames are drawn as the edit pane shows them, through the video's composition with
         // no adjustment: its turn, flip and crop, and a log clip's conversion
         // (`VideoEditComposition`); nil draws the recorded frames.
-        generator.videoComposition = VideoEditComposition.make(for: track, recipe: base)
+        // A clip drawn with the default look (ADR 0074) is read with it: Auto fits on top of it.
+        let look = try await VideoEditComposition.plan(url: url, track: track, recipe: base, defaultLook: defaultLook)
+        generator.videoComposition = VideoEditComposition.make(for: track, recipe: base, plan: look)
         var read: [(time: Double, image: CIImage)] = []
         for await result in generator.images(for: times.map { CMTime(seconds: $0, preferredTimescale: 600) }) {
             do {
@@ -127,9 +129,13 @@ nonisolated enum VideoAutoAdjustment {
             guard !profile.isEmpty else { throw VideoAutoAdjustmentError.noFrames }
             let curve = HDRMatch.curve(profile)
             let analysed = ContinuousClock.now
+            // The default look already holds the strong local contrast a camera's HLG is rendered
+            // with; only a clip drawn without it gets Auto's own.
             var contrasted = base
-            contrasted.shadows = HDRMatch.localContrast.shadows
-            contrasted.highlights = HDRMatch.localContrast.highlights
+            if look == nil {
+                contrasted.shadows = HDRMatch.localContrast.shadows
+                contrasted.highlights = HDRMatch.localContrast.highlights
+            }
             let result = fit.fit(
                 mosaic,
                 toward: curve.applied(to:),

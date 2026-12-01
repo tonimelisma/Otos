@@ -4201,7 +4201,7 @@ extension CatalogStore {
             guard db.changesCount > 0 else {
                 return nil
             }
-            try db.execute(sql: AssetRowSQL.releaseDefaultLookRenderingsSQL)
+            try db.execute(sql: AssetRowSQL.releaseDefaultLookRenderingsSQL(coversVideo: DefaultLook.coversVideo))
             return db.changesCount
         }
         OtosLog.catalog.noticeOperation("catalog.defaultLook", phase: "finish", fields: [

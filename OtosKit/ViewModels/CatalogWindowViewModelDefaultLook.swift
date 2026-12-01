@@ -32,5 +32,10 @@ extension CatalogWindowViewModel {
         OtosLog.ui.noticeOperation("defaultLook", phase: "chosen", fields: ["applies": "\(applies)"])
         submitCatalogMutation(.setDefaultLook(applies))
         editSession.requestLiveEditRender()
+        // A video's player was made under the old choice (ADR 0074): made again under the new.
+        if let video = loupeVideo {
+            clearLoupeVideo()
+            prepareLoupeVideo(id: video.id)
+        }
     }
 }

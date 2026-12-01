@@ -674,6 +674,11 @@ extension CatalogStore {
                 try db.execute(sql: statement)
             }
         }
+        register(CatalogSchema.cameraDefaultLookMigrationIdentifier) { db in
+            for statement in CatalogSchema.cameraDefaultLookStatements {
+                try db.execute(sql: statement)
+            }
+        }
         return migrator
     }
 

@@ -107,6 +107,8 @@ nonisolated enum MediaFileWriter {
     static func writeVideo(
         _ original: URL,
         recipe: EditRecipe,
+        defaultLook: Bool,
+        rule: CameraExposure.Rule? = CameraExposure.chosenRule,
         removingLocation: Bool,
         addingDolbyVision: Bool = false,
         to url: URL,
@@ -118,9 +120,11 @@ nonisolated enum MediaFileWriter {
         let duration = try await asset.load(.duration)
         let range = trimmedRange(recipe, duration: duration)
         let facts = try await VideoTrackFacts.read(asset)
-        // Only an edit re-encodes: a log clip's conversion alone is how Otos shows it, not a
-        // change of the file.
-        let edited = recipe.editsPixels ? VideoEditComposition.make(for: facts, recipe: recipe) : nil
+        // An edit re-encodes, and so does the default look, which is how Otos shows the clip
+        // (ADR 0074): an unedited export writes what is shown. A log clip's conversion alone is
+        // how Otos reads it, not a change of the file.
+        let plan = try await VideoEditComposition.plan(url: original, track: facts, recipe: recipe, defaultLook: defaultLook, rule: rule)
+        let edited = recipe.editsPixels || plan != nil ? VideoEditComposition.make(for: facts, recipe: recipe, plan: plan) : nil
         if edited == nil, range == nil, !removingLocation {
             guard addingDolbyVision,
                   case .written = try await DolbyVisionExport.write(original, to: url, requireRoom: requireRoom, progress: progress)

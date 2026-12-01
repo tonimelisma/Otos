@@ -115,6 +115,7 @@ Reversal plan).
 | [0071](adr/0071-the-source-stage-and-the-source-line.md) | The source stage decides what a video's recording is, and the Source line overrides it |
 | [0072](adr/0072-highlights-and-shadows-are-a-local-laplacian-tone-mapper.md) | Highlights and Shadows are a local Laplacian tone mapper, ported from Halide |
 | [0073](adr/0073-a-raws-default-look-is-apples-auto-under-the-sliders.md) | A RAW's default look is Apple's Auto under the sliders, a catalog setting with a per-photo choice |
+| [0074](adr/0074-a-camera-videos-default-look-is-a-planned-rendering-stage.md) | A camera video's default look is a rendering stage planned once per clip, both exposure rules behind one choice |
 
 ## Research
 

@@ -54,8 +54,11 @@ extension EditedMediaItem {
     /// What a hand-off gives another app for this item.
     nonisolated var handOffForm: HandOffForm {
         if isVideo {
-            // A log choice alone is how Otos reads the recording, not a change of the file.
-            return recipe.editsPixels || recipe.trimStart != nil || recipe.trimEnd != nil ? .editedVideo : .original
+            // A log choice alone is how Otos reads the recording, not a change of the file. A
+            // video that may be drawn with the default look is written as shown (ADR 0074); the
+            // write copies the original when its source takes no look.
+            let mayHaveLook = DefaultLook.coversVideo && DefaultLook.isOn(recipe, setting: defaultLook)
+            return recipe.editsPixels || recipe.trimStart != nil || recipe.trimEnd != nil || mayHaveLook ? .editedVideo : .original
         }
         return ImageRenderer.isRAW(id.fileURL) || !recipe.isNeutral ? .renderedStill : .original
     }
@@ -311,7 +314,8 @@ actor HandOffPreparer {
                 )
             case .editedVideo:
                 let written = try await MediaFileWriter.writeVideo(
-                    item.id.fileURL, recipe: item.recipe, removingLocation: false, to: staging, progress: progress
+                    item.id.fileURL, recipe: item.recipe, defaultLook: item.defaultLook, removingLocation: false,
+                    to: staging, progress: progress
                 )
                 if written == .original {
                     // A trim that keeps the whole video changes nothing: the file is the original's.

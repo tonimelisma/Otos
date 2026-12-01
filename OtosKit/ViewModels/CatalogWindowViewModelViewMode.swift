@@ -542,6 +542,7 @@ extension CatalogWindowViewModel {
         let detailReader = tileDetailReader
         let loader = videoLoader
         let visit = focusVisit
+        let defaultLook = defaultLook
         loupeVideoPrepareTask?.cancel()
         loupeVideo = .preparing(id)
         // `self` is weak across the awaits — a download can take as long as it takes — and
@@ -556,7 +557,7 @@ extension CatalogWindowViewModel {
                 storyStalled(visit: visit, reason: "videoDetailFailed", error: error)
                 return
             }
-            let preparation = await loader.preparePlayer(id: id, detail: detail)
+            let preparation = await loader.preparePlayer(id: id, detail: detail, defaultLook: defaultLook)
             // Revalidate after every await: focus may have moved while bytes arrived. A
             // preparation cancelled by a focus move found nothing out about this video.
             guard let self, !Task.isCancelled, focusedAssetID == id, viewMode == .loupe,
@@ -616,6 +617,7 @@ extension CatalogWindowViewModel {
         else { return }
         let detailReader = tileDetailReader
         let loader = videoLoader
+        let defaultLook = defaultLook
         loupeVideoPrepareTask?.cancel()
         loupeVideo = .preparing(still)
         loupeVideoPrepareTask = Task { @MainActor [weak self] in
@@ -630,7 +632,7 @@ extension CatalogWindowViewModel {
                 loupeVideo = .unavailable(still, .detailUnreadable)
                 return
             }
-            let preparation = await loader.preparePlayer(id: motion, detail: detail)
+            let preparation = await loader.preparePlayer(id: motion, detail: detail, defaultLook: defaultLook)
             // `self` is held only for this applying step, not across the wait for the
             // movie's end below.
             guard let player = self?.applyLivePhotoMotion(preparation, still: still, cleanup: loader) else {

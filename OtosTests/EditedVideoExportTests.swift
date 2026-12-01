@@ -343,7 +343,7 @@ struct EditedVideoExportTests {
         let output = directory.appending(path: "out.mp4")
         let asked = Mutex<[Int64]>([])
         try await MediaFileWriter.writeVideo(
-            original, recipe: brighter, removingLocation: false, addingDolbyVision: true, to: output,
+            original, recipe: brighter, defaultLook: false, removingLocation: false, addingDolbyVision: true, to: output,
             requireRoom: { bytes in asked.withLock { $0.append(bytes) } }
         )
         let size = try #require(try FileManager.default.attributesOfItem(atPath: output.path(percentEncoded: false))[.size] as? Int64)

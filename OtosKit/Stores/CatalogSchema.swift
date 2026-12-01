@@ -3844,6 +3844,25 @@ nonisolated enum CatalogSchema {
         """,
     ]
 
+    /// v88 (ADR 0074): the default look covers a camera's neutral HLG and log video. A video
+    /// rendered before has no look in its poster, so its rendering is released: enrichment draws
+    /// it again, with the look where its source takes one, and its current images stay until
+    /// then. A video a phone maker recorded is left alone: its HDR is finished, and it takes no
+    /// look (ADR 0071's makers, frozen here).
+    static let cameraDefaultLookMigrationIdentifier = "v88_camera_default_look"
+
+    static let cameraDefaultLookStatements: [String] = [
+        """
+        UPDATE media_asset SET rendered_source_size = NULL, rendered_source_mtime = NULL
+        WHERE best_kind = 'video' AND rendered_source_size IS NOT NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM asset_metadata AS m
+            WHERE m.library_root_id = media_asset.library_root_id AND m.relative_path = media_asset.relative_path
+              AND lower(trim(m.camera_make)) IN ('apple', 'google', 'honor', 'huawei', 'motorola', 'oneplus', 'oppo',
+                                                 'samsung', 'vivo', 'xiaomi'))
+        """,
+    ]
+
     /// The face's person has no photo row for the face's photo yet.
     private static let v81NoPersonPhoto = """
     NOT EXISTS (

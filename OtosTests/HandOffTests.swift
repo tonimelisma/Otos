@@ -518,7 +518,7 @@ struct HandOffTests {
         let output = directory.appending(path: "trimmed.mov")
 
         try await MediaFileWriter.writeVideo(
-            fixture, recipe: EditRecipe(trimStart: 0.2, trimEnd: 0.6), removingLocation: false, to: output
+            fixture, recipe: EditRecipe(trimStart: 0.2, trimEnd: 0.6), defaultLook: false, removingLocation: false, to: output
         )
 
         let duration = try await AVURLAsset(url: output).load(.duration)

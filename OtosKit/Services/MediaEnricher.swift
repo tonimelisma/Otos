@@ -669,7 +669,7 @@ nonisolated struct MediaEnricher {
             // edited one's, or a log clip's, converted. Any other's come from QuickLook.
             do {
                 guard let poster = try await VideoEditComposition.poster(
-                    of: url, recipe: recipe, longEdge: ThumbnailStore.previewMaxPixelSize
+                    of: url, recipe: recipe, defaultLook: edit.defaultLook, longEdge: ThumbnailStore.previewMaxPixelSize
                 ) else {
                     return StillRendering(rendering: nil, verdict: nil)
                 }

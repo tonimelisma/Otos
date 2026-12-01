@@ -179,10 +179,10 @@ struct VideoSourceTests {
     @Test func anUntaggedClipOverriddenAsALogEncodingIsComposedAsIt() async throws {
         let asset = try await AVURLAsset(url: LogFootageCompositionTests.untaggedClip())
         let chosen = EditRecipe(source: .log(LogEncoding(curve: .vLog, gamut: .vGamut)))
-        let composition = try #require(try await VideoEditComposition.make(for: asset, recipe: chosen))
+        let composition = try #require(try await VideoEditComposition.make(for: asset, recipe: chosen, defaultLook: false))
         #expect(composition.colorTransferFunction == AVVideoTransferFunction_ITU_R_2100_HLG)
         let sony = try await AVURLAsset(url: LogFootageCompositionTests.sonyClip())
-        #expect(try await VideoEditComposition.make(for: sony, recipe: EditRecipe(source: .neutral)) == nil)
-        #expect(try await VideoEditComposition.make(for: sony, recipe: EditRecipe(source: .finished)) == nil)
+        #expect(try await VideoEditComposition.make(for: sony, recipe: EditRecipe(source: .neutral), defaultLook: false) == nil)
+        #expect(try await VideoEditComposition.make(for: sony, recipe: EditRecipe(source: .finished), defaultLook: false) == nil)
     }
 }

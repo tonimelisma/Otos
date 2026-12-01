@@ -59,6 +59,11 @@ here.
   work for them waited for one. Tests that block share one serial queue
   (`defaultLookBlockingQueue`) or run `.serialized`: a queue made per call is a thread per
   concurrent test (`docs/research/2026-11-25-ci-runner-cooperative-pool-deadlock.md`).
+- Compile each Core Image kernel from a Metal source of its own. Two `[[stitchable]]` kernels
+  compiled from one source by one `CIKernel.kernels(withMetalString:)` call are taken for one
+  another when Core Image caches a render: a render of one returned the other's pixels, or
+  zeros, depending on which tests ran beside it (PR 60; `CameraLookTests`). Shared helpers go
+  in a string each kernel's source starts with (`CameraLook.helperSource`).
 
 ## Open problems
 

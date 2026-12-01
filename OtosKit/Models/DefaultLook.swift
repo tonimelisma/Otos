@@ -6,7 +6,9 @@ import Foundation
 /// grid, the loupe and an export all draw it, before anyone presses Auto, and every slider
 /// sits at zero on top of it. A RAW's look is Apple's Auto (`AppleAuto`), read once from the
 /// photo as shot (`ImageRenderer.defaultLookReading`) and applied right after development.
-/// A photo that is not a RAW, and every video, has no default look.
+/// A camera's neutral HLG and log video take the camera rendering instead (ADR 0074,
+/// `CameraRendering`), once its exposure rule is chosen; a photo that is not a RAW, finished HDR
+/// and SDR video have none.
 ///
 /// Whether an item draws it is two choices: Settings ▸ General's, which the catalog holds
 /// (`CatalogStore.setDefaultLook`), and the item's own in the Edit pane
@@ -17,6 +19,35 @@ nonisolated enum DefaultLook {
     /// Whether `recipe` is drawn with the default look while Settings says `setting`.
     static func isOn(_ recipe: EditRecipe, setting: Bool) -> Bool {
         recipe.defaultLook ?? setting
+    }
+
+    /// Whether a video read as `source` takes the camera rendering as its default look
+    /// (ADR 0074): a camera's neutral HLG, and log footage converted to HLG. Finished HDR and SDR
+    /// have no default look.
+    static func rendersCamera(_ source: VideoSource) -> Bool {
+        switch source {
+        case .neutral, .log: true
+        case .finished, .sdr: false
+        }
+    }
+
+    /// Whether the item the Edit pane edits, with `facts` and drawn with `recipe`, has a default
+    /// look to turn on or off: a RAW, or a video whose source takes the camera rendering while
+    /// the look covers video.
+    static func applies(facts: EditPhotoFacts, recipe: EditRecipe) -> Bool {
+        if facts.isRAW {
+            return true
+        }
+        guard facts.isVideo, coversVideo, let detected = facts.videoSource else {
+            return false
+        }
+        return rendersCamera(detected.overridden(by: recipe.source))
+    }
+
+    /// Whether the default look covers camera video yet: only once the owner chose the exposure
+    /// rule (`CameraExposure.chosenRule`).
+    static var coversVideo: Bool {
+        CameraExposure.chosenRule != nil
     }
 
     /// `recipe` with its look decided, as a renderer draws it: true or false for an item that

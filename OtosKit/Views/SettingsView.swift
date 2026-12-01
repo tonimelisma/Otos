@@ -57,13 +57,13 @@ struct SettingsView: View {
                 // ADR 0073: Apple's Auto under a RAW's sliders, everywhere it shows; the Edit
                 // pane's Default Look checkbox turns it off or on for one photo.
                 Toggle(
-                    "Show RAW photos with a default look",
+                    DefaultLookPresentation.settingsTitle,
                     isOn: Binding(
                         get: { defaultLook },
                         set: { value in setDefaultLook(value) }
                     )
                 )
-                .help("Apple’s Auto, under the sliders. The Edit pane turns it off for one photo.")
+                .help(DefaultLookPresentation.settingsHelp)
                 Toggle(
                     "Find duplicates across libraries and accounts",
                     isOn: Binding(
@@ -667,5 +667,20 @@ struct SearchLanguagesPicker: View {
 
     private var title: String {
         SearchLanguages.title(of: selected, among: choices)
+    }
+}
+
+/// Settings ▸ General's default look toggle (ADR 0073, ADR 0074): named for what it covers, RAW
+/// photos, and camera video once its exposure rule is chosen.
+enum DefaultLookPresentation {
+    static var settingsTitle: String {
+        DefaultLook.coversVideo ? "Show RAW photos and camera videos with a default look" : "Show RAW photos with a default look"
+    }
+
+    static var settingsHelp: String {
+        DefaultLook.coversVideo
+            ? "RAW photos get Apple’s Auto, and a camera’s HLG and log video get exposure, local contrast and a tone curve, "
+            + "all under the sliders. The Edit pane turns it off for one item."
+            : "Apple’s Auto, under the sliders. The Edit pane turns it off for one photo."
     }
 }

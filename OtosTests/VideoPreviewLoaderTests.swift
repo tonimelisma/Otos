@@ -30,7 +30,7 @@ struct VideoPreviewLoaderTests {
             materializationRequester: ClosureMaterializationRequester(status: { _ in .materialized }) { _ in .cancelled }
         )
         let imageDetail = detail(kind: .image)
-        let result = await loader.preparePlayer(id: id("v.mp4"), detail: imageDetail)
+        let result = await loader.preparePlayer(id: id("v.mp4"), detail: imageDetail, defaultLook: false)
         #expect(result == .notVideo)
     }
 
@@ -55,7 +55,7 @@ struct VideoPreviewLoaderTests {
             materializationRequester: requester
         )
         let videoDetail = detail(kind: .video)
-        let state = try #require(await loader.preparePlayer(id: id("b.mp4"), detail: videoDetail).readyState)
+        let state = try #require(await loader.preparePlayer(id: id("b.mp4"), detail: videoDetail, defaultLook: false).readyState)
         expectFreshPlayer(state, for: id("b.mp4"))
         #expect(counter.value == 1)
     }
@@ -69,7 +69,7 @@ struct VideoPreviewLoaderTests {
             materializationRequester: requester
         )
         let videoDetail = detail(kind: .video)
-        let result = await loader.preparePlayer(id: id("c.mp4"), detail: videoDetail)
+        let result = await loader.preparePlayer(id: id("c.mp4"), detail: videoDetail, defaultLook: false)
         #expect(result == .unavailable(.downloadFailed))
     }
 
@@ -88,7 +88,7 @@ struct VideoPreviewLoaderTests {
             MaterializationResult(outcome: outcome, rerequestCount: 0, elapsedMs: 0)
         }
         let loader = VideoPreviewLoader(status: { _ in .dataless }, materializationRequester: requester)
-        let result = await loader.preparePlayer(id: id("d.mp4"), detail: detail(kind: .video))
+        let result = await loader.preparePlayer(id: id("d.mp4"), detail: detail(kind: .video), defaultLook: false)
         #expect(result == .unavailable(reason))
     }
 
@@ -99,12 +99,12 @@ struct VideoPreviewLoaderTests {
             materializationRequester: ClosureMaterializationRequester(status: { _ in .materialized }) { _ in .cancelled }
         )
         let videoDetail = detail(kind: .video)
-        let first = try #require(await loader.preparePlayer(id: id("a.mp4"), detail: videoDetail).readyState)
+        let first = try #require(await loader.preparePlayer(id: id("a.mp4"), detail: videoDetail, defaultLook: false).readyState)
         loader.cleanup(first)
         #expect(first.player.currentItem == nil)
         #expect(first.player.rate == 0)
         // A play after cleanup gets its own player for the new asset.
-        let second = try #require(await loader.preparePlayer(id: id("b.mp4"), detail: videoDetail).readyState)
+        let second = try #require(await loader.preparePlayer(id: id("b.mp4"), detail: videoDetail, defaultLook: false).readyState)
         expectFreshPlayer(second, for: id("b.mp4"))
         #expect(second.player !== first.player)
     }

@@ -48,12 +48,12 @@ struct LogFootageCompositionTests {
     // Validates: APP-103
     @Test func aLogClipIsComposedToHLGEvenUnedited() async throws {
         let asset = try await AVURLAsset(url: Self.sonyClip())
-        let composition = try #require(try await VideoEditComposition.make(for: asset, recipe: .neutral))
+        let composition = try #require(try await VideoEditComposition.make(for: asset, recipe: .neutral, defaultLook: false))
         #expect(composition.colorTransferFunction == AVVideoTransferFunction_ITU_R_2100_HLG)
         #expect(composition.colorPrimaries == AVVideoColorPrimaries_ITU_R_2020)
         #expect(composition.colorYCbCrMatrix == AVVideoYCbCrMatrix_ITU_R_2020)
         // A clip that is not known to be log is still drawn as recorded.
-        #expect(try await VideoEditComposition.make(for: AVURLAsset(url: Self.untaggedClip()), recipe: .neutral) == nil)
+        #expect(try await VideoEditComposition.make(for: AVURLAsset(url: Self.untaggedClip()), recipe: .neutral, defaultLook: false) == nil)
     }
 
     // Validates: APP-103
@@ -61,7 +61,7 @@ struct LogFootageCompositionTests {
     /// them, within ProRes's and the half-float pipeline's precision.
     @Test func aLogClipsComposedFramesAreItsHLGConversion() async throws {
         let asset = try await AVURLAsset(url: Self.sonyClip())
-        let composition = try #require(try await VideoEditComposition.make(for: asset, recipe: .neutral))
+        let composition = try #require(try await VideoEditComposition.make(for: asset, recipe: .neutral, defaultLook: false))
         let patches = try await Self.composedPatches(asset, composition: composition)
         let matrix = LogConversion.sceneToHLGScene(.sGamut3Cine)
         var largest = 0.0
@@ -78,8 +78,8 @@ struct LogFootageCompositionTests {
     /// The edit acts on the converted picture: an exposure lifts the converted grey.
     @Test func anEditActsOnTheConvertedPicture() async throws {
         let asset = try await AVURLAsset(url: Self.sonyClip())
-        let neutral = try #require(try await VideoEditComposition.make(for: asset, recipe: .neutral))
-        let brighter = try #require(try await VideoEditComposition.make(for: asset, recipe: EditRecipe(exposure: 1)))
+        let neutral = try #require(try await VideoEditComposition.make(for: asset, recipe: .neutral, defaultLook: false))
+        let brighter = try #require(try await VideoEditComposition.make(for: asset, recipe: EditRecipe(exposure: 1), defaultLook: false))
         let grey = try await Self.composedPatches(asset, composition: neutral)[0].x
         let lifted = try await Self.composedPatches(asset, composition: brighter)[0].x
         #expect(abs(Double(grey) - HLG.oetf(LogConversion.referenceWhiteGain * 0.18)) < 0.01)
@@ -90,9 +90,9 @@ struct LogFootageCompositionTests {
     /// An unedited log clip's poster is its converted first frame; a clip not known to be
     /// log has no poster of Otos's own (its thumbnail is QuickLook's).
     @Test func anUneditedLogClipHasAConvertedPosterAndAnUntaggedOneNone() async throws {
-        let poster = try #require(try await VideoEditComposition.poster(of: Self.sonyClip(), recipe: .neutral, longEdge: 256))
+        let poster = try #require(try await VideoEditComposition.poster(of: Self.sonyClip(), recipe: .neutral, defaultLook: false, longEdge: 256))
         #expect(poster.width == LogClipFixtures.patchWidth * Self.scenes.count)
-        #expect(try await VideoEditComposition.poster(of: Self.untaggedClip(), recipe: .neutral, longEdge: 256) == nil)
+        #expect(try await VideoEditComposition.poster(of: Self.untaggedClip(), recipe: .neutral, defaultLook: false, longEdge: 256) == nil)
     }
 
     // Validates: APP-103
@@ -101,7 +101,7 @@ struct LogFootageCompositionTests {
     @Test func anUneditedLogClipExportsAsRecorded() async throws {
         let original = try await Self.sonyClip()
         let written = try makeTestDirectory().appending(path: "export.mov")
-        let result = try await MediaFileWriter.writeVideo(original, recipe: .neutral, removingLocation: false, to: written)
+        let result = try await MediaFileWriter.writeVideo(original, recipe: .neutral, defaultLook: false, removingLocation: false, to: written)
         #expect(result == .original)
         #expect(!FileManager.default.fileExists(atPath: written.path(percentEncoded: false)))
     }
@@ -111,7 +111,7 @@ struct LogFootageCompositionTests {
     @Test func anEditedLogClipExportsInHLG() async throws {
         let original = try await Self.sonyClip()
         let written = try makeTestDirectory().appending(path: "export.mov")
-        try await MediaFileWriter.writeVideo(original, recipe: EditRecipe(exposure: 0.5), removingLocation: false, to: written)
+        try await MediaFileWriter.writeVideo(original, recipe: EditRecipe(exposure: 0.5), defaultLook: false, removingLocation: false, to: written)
         #expect(try await Self.transferFunction(of: written) == (kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG as String))
     }
 
@@ -122,7 +122,7 @@ struct LogFootageCompositionTests {
     @Test func theEditPanesFrameOfALogClipIsConverted() async throws {
         let url = try await Self.sonyClip()
         let renderer = LiveEditRenderer()
-        _ = try await renderer.openVideoFrame(url, at: 0)
+        _ = try await renderer.openVideoFrame(url, at: 0, defaultLook: false)
         let shown = try await renderer.render(url, recipe: .neutral, defaultLook: false).cgImage
         let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
         generator.requestedTimeToleranceBefore = .zero

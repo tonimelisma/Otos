@@ -45,7 +45,7 @@ struct VideoEditCompositionTests {
         let asset = AVURLAsset(url: url)
         let generator = AVAssetImageGenerator(asset: asset)
         if let recipe {
-            generator.videoComposition = try await VideoEditComposition.make(for: asset, recipe: recipe)
+            generator.videoComposition = try await VideoEditComposition.make(for: asset, recipe: recipe, defaultLook: false)
         }
         generator.requestedTimeToleranceBefore = .zero
         generator.requestedTimeToleranceAfter = .zero
@@ -56,8 +56,8 @@ struct VideoEditCompositionTests {
     @Test("A recipe that changes no pixel — neutral, or only a trim — draws the video as recorded")
     func neutralOrTrimOnlyNeedsNoComposition() async throws {
         let asset = try await Self.clip()
-        #expect(try await VideoEditComposition.make(for: asset, recipe: .neutral) == nil)
-        #expect(try await VideoEditComposition.make(for: asset, recipe: EditRecipe(trimStart: 0.5, trimEnd: 1.5)) == nil)
+        #expect(try await VideoEditComposition.make(for: asset, recipe: .neutral, defaultLook: false) == nil)
+        #expect(try await VideoEditComposition.make(for: asset, recipe: EditRecipe(trimStart: 0.5, trimEnd: 1.5), defaultLook: false) == nil)
         #expect(!EditRecipe(trimStart: 0.5).editsPixels)
         #expect(EditRecipe(exposure: 0.5).editsPixels)
         #expect(EditRecipe(quarterTurns: 1).editsPixels)
@@ -76,12 +76,12 @@ struct VideoEditCompositionTests {
     @Test("Turns and crop set the composed video's size, as they set a still's")
     func geometrySetsRenderSize() async throws {
         let asset = try await Self.clip(width: 64, height: 48)
-        let turned = try #require(try await VideoEditComposition.make(for: asset, recipe: EditRecipe(quarterTurns: 1)))
+        let turned = try #require(try await VideoEditComposition.make(for: asset, recipe: EditRecipe(quarterTurns: 1), defaultLook: false))
         #expect(turned.renderSize == CGSize(width: 48, height: 64))
         let frame = try await Self.frame(asset.url, recipe: EditRecipe(quarterTurns: 1))
         #expect(frame.width == 48 && frame.height == 64)
         let cropped = try #require(try await VideoEditComposition.make(
-            for: asset, recipe: EditRecipe(crop: EditCrop(left: 0, top: 0, width: 0.5, height: 1))
+            for: asset, recipe: EditRecipe(crop: EditCrop(left: 0, top: 0, width: 0.5, height: 1)), defaultLook: false
         ))
         #expect(cropped.renderSize == CGSize(width: 32, height: 48))
     }
@@ -90,7 +90,7 @@ struct VideoEditCompositionTests {
     @Test("An HLG video's edit stays HLG: the composition and its frames keep the source's transfer")
     func hlgStaysHLG() async throws {
         let asset = try await Self.clip(hdr: true)
-        let composition = try #require(try await VideoEditComposition.make(for: asset, recipe: EditRecipe(exposure: 0.5)))
+        let composition = try #require(try await VideoEditComposition.make(for: asset, recipe: EditRecipe(exposure: 0.5), defaultLook: false))
         #expect(composition.colorTransferFunction == AVVideoTransferFunction_ITU_R_2100_HLG)
         #expect(composition.colorPrimaries == AVVideoColorPrimaries_ITU_R_2020)
         let generator = AVAssetImageGenerator(asset: asset)
@@ -106,7 +106,7 @@ struct VideoEditCompositionTests {
         let asset = try await Self.clip(width: 64, height: 48)
         let output = try makeTestDirectory().appending(path: "edited.mov")
         try await MediaFileWriter.writeVideo(
-            asset.url, recipe: EditRecipe(exposure: 1, quarterTurns: 1), removingLocation: false, to: output
+            asset.url, recipe: EditRecipe(exposure: 1, quarterTurns: 1), defaultLook: false, removingLocation: false, to: output
         )
         let exported = AVURLAsset(url: output)
         let track = try #require(try await exported.loadTracks(withMediaType: .video).first)
@@ -122,7 +122,7 @@ struct VideoEditCompositionTests {
     func posterCarriesTheEdit() async throws {
         let asset = try await Self.clip(width: 64, height: 48)
         let poster = try #require(try await VideoEditComposition.poster(
-            of: asset.url, recipe: EditRecipe(exposure: 1, quarterTurns: 1, trimStart: 0.5), longEdge: 256
+            of: asset.url, recipe: EditRecipe(exposure: 1, quarterTurns: 1, trimStart: 0.5), defaultLook: false, longEdge: 256
         ))
         #expect(poster.width == 48 && poster.height == 64)
         let original = try await Self.meanBrightness(Self.frame(asset.url, at: 0.5))
@@ -213,12 +213,12 @@ struct VideoEditCompositionTests {
         let url = try await Self.turnedClip(transform)
         let recipe = EditRecipe(exposure: 0.01)
         let first = try await Self.uprightFrame(url, at: 0)
-        let poster = try #require(try await VideoEditComposition.poster(of: url, recipe: recipe, longEdge: 256))
+        let poster = try #require(try await VideoEditComposition.poster(of: url, recipe: recipe, defaultLook: false, longEdge: 256))
         let posterDifference = try #require(try Self.difference(first, poster))
         #expect(posterDifference < Self.neutralDifference, "\(turn): the poster differs by \(posterDifference)")
 
         let output = try makeTestDirectory().appending(path: "turned-edited.mov")
-        try await MediaFileWriter.writeVideo(url, recipe: recipe, removingLocation: false, to: output)
+        try await MediaFileWriter.writeVideo(url, recipe: recipe, defaultLook: false, removingLocation: false, to: output)
         let exported = try await Self.uprightFrame(output, at: 0.5)
         let middle = try await Self.uprightFrame(url, at: 0.5)
         let exportDifference = try #require(try Self.difference(middle, exported))
@@ -231,7 +231,7 @@ struct VideoEditCompositionTests {
         let asset = try await Self.clip()
         let output = try makeTestDirectory().appending(path: "trimmed.mov")
         try await MediaFileWriter.writeVideo(
-            asset.url, recipe: EditRecipe(trimStart: 0.5, trimEnd: 1.5), removingLocation: false, to: output
+            asset.url, recipe: EditRecipe(trimStart: 0.5, trimEnd: 1.5), defaultLook: false, removingLocation: false, to: output
         )
         let source = try #require(try await asset.loadTracks(withMediaType: .video).first)
         let copied = try #require(try await AVURLAsset(url: output).loadTracks(withMediaType: .video).first)

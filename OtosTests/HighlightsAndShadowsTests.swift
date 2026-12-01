@@ -100,7 +100,7 @@ struct HighlightsAndShadowsTests {
         func profile(_ recipe: EditRecipe) async throws -> [Double] {
             let asset = AVURLAsset(url: url)
             let generator = AVAssetImageGenerator(asset: asset)
-            generator.videoComposition = try await VideoEditComposition.make(for: asset, recipe: recipe)
+            generator.videoComposition = try await VideoEditComposition.make(for: asset, recipe: recipe, defaultLook: false)
             generator.dynamicRangePolicy = .matchSource
             generator.requestedTimeToleranceBefore = .zero
             generator.requestedTimeToleranceAfter = .zero

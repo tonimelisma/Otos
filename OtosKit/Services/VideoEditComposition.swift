@@ -28,24 +28,45 @@ import OSLog
 /// that is not log needs no composition, and `make` returns nil: the video is drawn as
 /// recorded.
 nonisolated enum VideoEditComposition {
-    /// The composition that draws `asset` with `recipe`, or nil when the recipe changes no
-    /// pixel and the clip is not log. Throws when the asset's video track cannot be read.
-    static func make(for asset: AVAsset, recipe: EditRecipe) async throws -> AVVideoComposition? {
-        try await make(for: VideoTrackFacts.read(asset), recipe: recipe)
+    /// The composition that draws `asset` with `recipe` under Settings' default look
+    /// (`defaultLook`, ADR 0074), or nil when it changes no pixel: no edit of the pixels, a clip
+    /// that is not log and no default look. Throws when the asset's video track cannot be read.
+    static func make(
+        for asset: AVURLAsset, recipe: EditRecipe, defaultLook: Bool, rule: CameraExposure.Rule? = CameraExposure.chosenRule
+    ) async throws -> AVVideoComposition? {
+        let track = try await VideoTrackFacts.read(asset)
+        let plan = try await plan(url: asset.url, track: track, recipe: recipe, defaultLook: defaultLook, rule: rule)
+        return make(for: track, recipe: recipe, plan: plan)
+    }
+
+    /// The default look's plan for drawing the clip at `url` with `recipe` under Settings'
+    /// `defaultLook` (ADR 0074): nil unless the look is on for it — Settings' choice or the
+    /// recipe's own — its source is a camera's neutral HLG or log, and an exposure rule is chosen
+    /// (`CameraExposure.chosenRule`). Made once per clip, source and rule (`CameraRenderingPlans`).
+    static func plan(
+        url: URL, track: VideoTrackFacts, recipe: EditRecipe, defaultLook: Bool,
+        rule: CameraExposure.Rule? = CameraExposure.chosenRule
+    ) async throws -> CameraRenderingPlan? {
+        let source = track.source(recipe.source)
+        guard let rule, DefaultLook.isOn(recipe, setting: defaultLook), DefaultLook.rendersCamera(source) else {
+            return nil
+        }
+        return try await CameraRenderingPlans.shared.plan(url: url, track: track, source: source, rule: rule)
     }
 
     /// The composition for a video whose track facts are already read: built at once, so a
-    /// player can take a new one for every change of the edit.
-    static func make(for track: VideoTrackFacts, recipe: EditRecipe) -> AVVideoComposition? {
+    /// player can take a new one for every change of the edit. `plan` is the default look's for
+    /// the recipe's source, nil when the clip is drawn without one.
+    static func make(for track: VideoTrackFacts, recipe: EditRecipe, plan: CameraRenderingPlan?) -> AVVideoComposition? {
         let conversion = LogConversion(track.source(recipe.source))
-        guard recipe.editsPixels || conversion != nil else {
+        guard recipe.editsPixels || conversion != nil || plan != nil else {
             return nil
         }
         var configuration = AVVideoComposition.Configuration()
         configuration.customVideoCompositorClass = VideoEditCompositor.self
         configuration.frameDuration = track.frameDuration
         configuration.renderSize = renderSize(of: recipe, upright: track.uprightSize)
-        if conversion != nil {
+        if conversion != nil || plan != nil {
             configuration.colorPrimaries = AVVideoColorPrimaries_ITU_R_2020
             configuration.colorTransferFunction = AVVideoTransferFunction_ITU_R_2100_HLG
             configuration.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_2020
@@ -59,9 +80,10 @@ nonisolated enum VideoEditComposition {
             timeRange: CMTimeRange(start: .zero, duration: track.duration),
             trackID: track.trackID,
             preferredTransform: track.preferredTransform,
-            colorSpace: conversion != nil ? Self.hlgSpace : track.colorSpace,
+            colorSpace: conversion != nil || plan != nil ? Self.hlgSpace : track.colorSpace,
             recipe: recipe,
             logConversion: conversion,
+            cameraRendering: plan,
             fullRange: track.fullRange
         )]
         return AVVideoComposition(configuration: configuration)
@@ -76,9 +98,11 @@ nonisolated enum VideoEditComposition {
     /// An edited video's is the first frame of its trimmed range; a log clip whose recipe
     /// changes no pixel shows its first frame, because a trim alone keeps a video's products
     /// current (`CatalogStore.videoProductsStayCurrent`).
-    static func poster(of url: URL, recipe: EditRecipe, longEdge: Int) async throws -> CGImage? {
+    static func poster(
+        of url: URL, recipe: EditRecipe, defaultLook: Bool, longEdge: Int, rule: CameraExposure.Rule? = CameraExposure.chosenRule
+    ) async throws -> CGImage? {
         let asset = AVURLAsset(url: url)
-        guard let composition = try await make(for: asset, recipe: recipe) else {
+        guard let composition = try await make(for: asset, recipe: recipe, defaultLook: defaultLook, rule: rule) else {
             return nil
         }
         let generator = AVAssetImageGenerator(asset: asset)
@@ -151,6 +175,10 @@ nonisolated struct VideoTrackFacts: Equatable, Sendable {
     /// The maker the file records (MediaMetadata's `Camera.make`); nil when it records none,
     /// or for an asset that is not a local file.
     var cameraMake: String?
+    /// The camera's recorded exposure, EV100, the median over the frames that record it
+    /// (MediaMetadata's `VideoExposure`, ENR-039); nil when it records none. What the default
+    /// look's exposure reads (`CameraRenderingPlanner`).
+    var exposureValue100: Double?
 
     /// What the source stage detects for the recording (ADR 0071).
     var detectedSource: VideoSource {
@@ -213,22 +241,24 @@ nonisolated struct VideoTrackFacts: Equatable, Sendable {
             fullRange: fullRange,
             logEncoding: recorded.logEncoding,
             carriesDolbyVision: formats.first.map(DolbyVisionExport.carriesDolbyVision) ?? false,
-            cameraMake: recorded.cameraMake
+            cameraMake: recorded.cameraMake,
+            exposureValue100: recorded.exposureValue100
         )
     }
 }
 
 nonisolated extension VideoTrackFacts {
-    /// The log encoding and the maker a local file records, as MediaMetadata reads them in
-    /// one read; nil for either it records none of, and both for an asset that is not a local
-    /// file. Off the caller's actor: the library reads the file's boxes synchronously.
+    /// The log encoding, the maker and the recorded exposure a local file records, as
+    /// MediaMetadata reads them in one read; nil for any it records none of, and all for an
+    /// asset that is not a local file. Off the caller's actor: the library reads the file's
+    /// boxes synchronously.
     @concurrent
-    static func recorded(_ url: URL?) async -> (logEncoding: LogEncoding?, cameraMake: String?) {
+    static func recorded(_ url: URL?) async -> (logEncoding: LogEncoding?, cameraMake: String?, exposureValue100: Double?) {
         guard let url, url.isFileURL else {
-            return (nil, nil)
+            return (nil, nil, nil)
         }
         let result = MediaMetadataReader.read(url: url)
-        return (result.video?.logEncoding, result.camera?.make)
+        return (result.video?.logEncoding, result.camera?.make, result.video?.exposure?.exposureValue100)
     }
 }
 
@@ -247,6 +277,9 @@ final nonisolated class VideoEditInstruction: NSObject, AVVideoCompositionInstru
     let recipe: EditRecipe
     /// The conversion a log clip's frames go through before the recipe; nil for any other.
     let logConversion: LogConversion?
+    /// The default look's stage the frames go through after any conversion and before the
+    /// recipe (ADR 0074); nil when the clip is drawn without one.
+    let cameraRendering: CameraRenderingPlan?
     /// The source's `FullRangeVideo`, which the conversion reads code values with.
     let fullRange: Bool
 
@@ -257,6 +290,7 @@ final nonisolated class VideoEditInstruction: NSObject, AVVideoCompositionInstru
         colorSpace: CGColorSpace,
         recipe: EditRecipe,
         logConversion: LogConversion? = nil,
+        cameraRendering: CameraRenderingPlan? = nil,
         fullRange: Bool = false
     ) {
         self.timeRange = timeRange
@@ -265,6 +299,7 @@ final nonisolated class VideoEditInstruction: NSObject, AVVideoCompositionInstru
         self.colorSpace = colorSpace
         self.recipe = recipe
         self.logConversion = logConversion
+        self.cameraRendering = cameraRendering
         self.fullRange = fullRange
     }
 
@@ -316,6 +351,17 @@ final nonisolated class VideoEditCompositor: NSObject, AVVideoCompositing, Senda
                 image = try conversion.hlg(from: image, fullRange: instruction.fullRange)
             } catch {
                 OtosLog.rendering.errorOperation("video.compose", phase: "logConversion", fields: [
+                    "time": "\(request.compositionTime.seconds)", "error": String(describing: error),
+                ])
+                request.finish(with: error)
+                return
+            }
+        }
+        if let plan = instruction.cameraRendering {
+            do {
+                image = try CameraRendering.applied(plan, to: image)
+            } catch {
+                OtosLog.rendering.errorOperation("video.compose", phase: "cameraRendering", fields: [
                     "time": "\(request.compositionTime.seconds)", "error": String(describing: error),
                 ])
                 request.finish(with: error)

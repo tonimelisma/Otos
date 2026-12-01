@@ -168,7 +168,7 @@ nonisolated enum EditLaneCommand: Sendable {
     case save(EditCommand)
     /// The white balance picker was clicked at `point`, a fraction of the photo as shown
     /// (edited with `shown`) from its top-left corner.
-    case pickNeutral(id: MediaAssetID, point: CGPoint, shown: EditRecipe, sourceSize: Int64?, videoTime: Double?)
+    case pickNeutral(id: MediaAssetID, point: CGPoint, shown: EditRecipe, defaultLook: Bool, sourceSize: Int64?, videoTime: Double?)
     /// Auto was chosen for the photo or video edited with `shown` (ADR 0068), drawn under
     /// Settings' default look `defaultLook` (ADR 0073).
     case auto(id: MediaAssetID, shown: EditRecipe, defaultLook: Bool, sourceSize: Int64?, isVideo: Bool)
@@ -469,7 +469,7 @@ final class EditSession {
     /// look. Chosen as Settings has it, the photo follows Settings again (the recipe holds no
     /// choice); otherwise the photo keeps its own. One step, `Default Look`.
     func setDefaultLook(_ shown: Bool) {
-        guard canEdit, editPhotoFacts?.isRAW == true else { return }
+        guard canEdit, hasDefaultLook else { return }
         let setting = window.defaultLook()
         let choice: Bool? = shown == setting ? nil : shown
         guard editDraft.defaultLook != choice else { return }
@@ -479,6 +479,11 @@ final class EditSession {
         OtosLog.ui.noticeOperation("edit.defaultLook", phase: "chosen", fields: [
             "shown": "\(shown)", "setting": "\(setting)", "choice": choice.map { "\($0)" } ?? "followsSettings",
         ])
+    }
+
+    /// Whether the item the panel edits has a default look to turn on or off (ADR 0073, ADR 0074).
+    var hasDefaultLook: Bool {
+        editPhotoFacts.map { DefaultLook.applies(facts: $0, recipe: editDraft) } ?? false
     }
 
     /// Whether the photo the panel edits is drawn with its default look: its own choice, else
@@ -517,6 +522,7 @@ final class EditSession {
             id: target.id,
             point: point,
             shown: shownRecipe,
+            defaultLook: window.defaultLook(),
             sourceSize: target.sourceSize,
             videoTime: videoFrameTime
         ))
@@ -961,7 +967,7 @@ final class EditSession {
                     await pipeline.renderer.close()
                 case let .open(id, sourceSize, videoTime, recipe, defaultLook, sequence):
                     let opened: OpenedEditPhoto
-                    switch await pipeline.open(id, sourceSize: sourceSize, videoTime: videoTime) {
+                    switch await pipeline.open(id, sourceSize: sourceSize, videoTime: videoTime, recipe: recipe, defaultLook: defaultLook) {
                     case let .success(photo):
                         opened = photo
                     case let .failure(failure):
@@ -1023,9 +1029,9 @@ final class EditSession {
                 guard !Task.isCancelled else { break }
                 let command: EditCommand
                 switch laneCommand {
-                case let .pickNeutral(id, point, shown, sourceSize, videoTime):
+                case let .pickNeutral(id, point, shown, defaultLook, sourceSize, videoTime):
                     if let whiteBalance = await pipeline.neutralWhiteBalance(
-                        id, at: point, shown: shown, sourceSize: sourceSize, videoTime: videoTime
+                        id, at: point, shown: shown, defaultLook: defaultLook, sourceSize: sourceSize, videoTime: videoTime
                     ) {
                         self?.applyPickedWhiteBalance(id: id, whiteBalance)
                     }
@@ -1266,7 +1272,9 @@ nonisolated struct EditPipeline: Sendable {
     /// Opens the photo — downloading it first when it is cloud-only — and reports its
     /// facts and upright size, or why it cannot be read.
     @concurrent
-    func open(_ id: MediaAssetID, sourceSize: Int64?, videoTime: Double?) async -> Result<OpenedEditPhoto, EditOpenFailure> {
+    func open(
+        _ id: MediaAssetID, sourceSize: Int64?, videoTime: Double?, recipe: EditRecipe, defaultLook: Bool
+    ) async -> Result<OpenedEditPhoto, EditOpenFailure> {
         guard await materialization.ensureLocal(.init(
             id: id, sourceSize: sourceSize, isVideo: videoTime != nil, priority: .interactive
         )).isLocal else {
@@ -1274,7 +1282,7 @@ nonisolated struct EditPipeline: Sendable {
         }
         do {
             if let videoTime {
-                return try await .success(renderer.openVideoFrame(id.fileURL, at: videoTime))
+                return try await .success(renderer.openVideoFrame(id.fileURL, at: videoTime, recipe: recipe, defaultLook: defaultLook))
             }
             return try await .success(renderer.open(id.fileURL))
         } catch {
@@ -1303,7 +1311,7 @@ nonisolated struct EditPipeline: Sendable {
         do {
             // A video's frame at `videoTime` is what its histogram, crop tool and picker read.
             let opened = if let videoTime {
-                try await renderer.openVideoFrame(id.fileURL, at: videoTime, sourceChoice: recipe.source)
+                try await renderer.openVideoFrame(id.fileURL, at: videoTime, recipe: recipe, defaultLook: defaultLook)
             } else {
                 try await renderer.open(id.fileURL)
             }
@@ -1347,7 +1355,7 @@ nonisolated struct EditPipeline: Sendable {
             if result.isVideo {
                 // A video's products are its edited poster frame (`VideoEditComposition`).
                 let poster = try await VideoEditComposition.poster(
-                    of: id.fileURL, recipe: saved.recipe, longEdge: ThumbnailStore.previewMaxPixelSize
+                    of: id.fileURL, recipe: saved.recipe, defaultLook: edit.defaultLook, longEdge: ThumbnailStore.previewMaxPixelSize
                 )
                 guard let poster, let shown = DisplayImage.shown(poster) else {
                     throw ImageRenderer.RenderError.renderFailed
@@ -1382,6 +1390,7 @@ nonisolated struct EditPipeline: Sendable {
         _ id: MediaAssetID,
         at point: CGPoint,
         shown: EditRecipe,
+        defaultLook: Bool,
         sourceSize: Int64?,
         videoTime: Double?
     ) async -> (temperature: Double, tint: Double)? {
@@ -1392,7 +1401,7 @@ nonisolated struct EditPipeline: Sendable {
         }
         do {
             if let videoTime {
-                _ = try await renderer.openVideoFrame(id.fileURL, at: videoTime, sourceChoice: shown.source)
+                _ = try await renderer.openVideoFrame(id.fileURL, at: videoTime, recipe: shown, defaultLook: defaultLook)
             }
             return try await renderer.neutralWhiteBalance(id.fileURL, at: point, shown: shown)
         } catch {
@@ -1420,7 +1429,7 @@ nonisolated struct EditPipeline: Sendable {
         }
         do {
             let reading = isVideo
-                ? try await VideoAutoAdjustment.read(id.fileURL, recipe: shown)
+                ? try await VideoAutoAdjustment.read(id.fileURL, recipe: shown, defaultLook: defaultLook)
                 : try await renderer.autoAdjustment(id.fileURL, recipe: shown, defaultLook: defaultLook)
             if reading == nil {
                 OtosLog.rendering.noticeOperation("edit.auto", phase: "skipped", fields: [

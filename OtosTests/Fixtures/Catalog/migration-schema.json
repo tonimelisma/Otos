@@ -769,5 +769,8 @@
     "tables": {
       "default_look": "CREATE TABLE default_look (applies INTEGER NOT NULL CHECK (applies IN (0, 1)))"
     }
+  },
+  {
+    "migration": "v88_camera_default_look"
   }
 ]

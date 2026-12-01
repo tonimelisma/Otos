@@ -182,6 +182,7 @@ nonisolated enum MediaExporter {
                 let written = try await MediaFileWriter.writeVideo(
                     original,
                     recipe: item.recipe,
+                    defaultLook: item.defaultLook,
                     removingLocation: settings.removesLocation,
                     addingDolbyVision: true,
                     to: staged,

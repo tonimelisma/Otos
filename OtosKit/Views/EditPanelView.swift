@@ -54,8 +54,10 @@ struct EditPanelView: View {
     var trim: @MainActor () -> Void = {}
     /// A video's Source line: what its recording is (ADR 0071). Nil is Automatic.
     var setSource: @MainActor (VideoSourceChoice?) -> Void = { _ in }
-    /// A RAW's Default Look checkbox (ADR 0073): whether the photo is drawn with its default
-    /// look, and the intent that turns it on or off for this photo.
+    /// The Default Look checkbox (ADR 0073, ADR 0074), for an item that has a default look: a RAW,
+    /// or a camera's HLG or log video. Whether it is drawn with it, and the intent that turns it
+    /// on or off for this item.
+    var hasDefaultLook = false
     var showsDefaultLook = false
     var setDefaultLook: @MainActor (Bool) -> Void = { _ in }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -79,7 +81,7 @@ struct EditPanelView: View {
                         if facts?.isVideo == true {
                             sourceRow
                         }
-                        if facts?.isRAW == true {
+                        if hasDefaultLook {
                             defaultLookRow
                         }
                     }
@@ -179,7 +181,9 @@ struct EditPanelView: View {
             .toggleStyle(.checkbox)
             .font(.body)
             .disabled(unavailableHelp != nil)
-            .help(unavailableHelp ?? "Show this RAW photo with Apple’s Auto under the sliders")
+            .help(unavailableHelp ?? (facts?.isVideo == true
+                    ? "Show this video with its camera rendering under the sliders"
+                    : "Show this RAW photo with Apple’s Auto under the sliders"))
     }
 
     private var autoHelp: String {

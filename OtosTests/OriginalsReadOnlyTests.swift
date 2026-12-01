@@ -214,7 +214,7 @@ struct OriginalsReadOnlyTests {
                 MaterializationResult(outcome: .alreadyMaterialized, rerequestCount: 0, elapsedMs: 0)
             }
         )
-        if case let .ready(state) = await loader.preparePlayer(id: id, detail: detail) {
+        if case let .ready(state) = await loader.preparePlayer(id: id, detail: detail, defaultLook: false) {
             loader.cleanup(state)
         }
         try assertUnchanged(before, root: root)

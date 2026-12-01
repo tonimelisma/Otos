@@ -38,7 +38,10 @@ final class VideoPreviewLoader {
     /// Answers why there is no player when the bytes cannot come, so the pane can say
     /// so (DES-086), and `.notVideo` for any other kind. Suspends at the
     /// materialization await without blocking the main thread.
-    func preparePlayer(id: MediaAssetID, detail: MediaTileDetail?) async -> LoupeVideoPreparation {
+    ///
+    /// A camera's neutral HLG or log clip gets its default look's plan here (ADR 0074), before
+    /// its player, so its first frame is drawn with the look; `defaultLook` is Settings'.
+    func preparePlayer(id: MediaAssetID, detail: MediaTileDetail?, defaultLook: Bool) async -> LoupeVideoPreparation {
         guard detail?.bestKind == .video else {
             return .notVideo
         }
@@ -78,12 +81,27 @@ final class VideoPreviewLoader {
         let displaySize = track.flatMap {
             LoupeVideoState.displaySize(naturalSize: $0.naturalSize, preferredTransform: $0.preferredTransform)
         }
+        let recipe = detail?.editRecipe ?? .neutral
+        var look: (plan: CameraRenderingPlan, source: VideoSource)?
+        if let track, let rule = CameraExposure.chosenRule, DefaultLook.rendersCamera(track.source(recipe.source)) {
+            // Made whether or not the look is on now: the Edit pane can turn it on for this clip.
+            let source = track.source(recipe.source)
+            do {
+                look = try await (CameraRenderingPlans.shared.plan(url: url, track: track, source: source, rule: rule), source)
+            } catch {
+                OtosLog.mediaIO.errorOperation("video.decode", phase: "planFailed", fields: [
+                    "id": id.relativePath.rawValue, "error": String(describing: error),
+                ])
+            }
+        }
         let player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
         player.automaticallyWaitsToMinimizeStalling = true
         player.actionAtItemEnd = .pause
 
-        var state = LoupeVideoState(id: id, player: player, isPlaying: false, displaySize: displaySize, track: track)
-        state.apply(detail?.editRecipe ?? .neutral)
+        var state = LoupeVideoState(
+            id: id, player: player, isPlaying: false, displaySize: displaySize, track: track, look: look, defaultLook: defaultLook
+        )
+        state.apply(recipe)
         OtosLog.mediaIO.notice(
             """
             op=video.decode phase=ok id=\(id.relativePath.rawValue, privacy: .public) \
@@ -205,19 +223,38 @@ struct LoupeVideoState: Equatable {
     /// The video's track as read when the player was made: what its edit is composed for.
     /// Nil when it could not be read; the edit's trim still plays, its pixels as recorded.
     nonisolated let track: VideoTrackFacts?
+    /// The default look's plan, for the source it was made for (ADR 0074); nil for a clip with
+    /// no camera rendering.
+    nonisolated let look: (plan: CameraRenderingPlan, source: VideoSource)?
+    /// Settings' default look when the player was made.
+    nonisolated let defaultLook: Bool
     /// The edit the player draws (ADR 0036): its trim and, through the item's composition,
     /// its pixels.
     private(set) var recipe = EditRecipe.neutral
     /// Whether a recipe's trim has been applied to the item yet.
     private var hasApplied = false
 
-    init(id: MediaAssetID, player: AVPlayer, isPlaying: Bool, displaySize: CGSize? = nil, track: VideoTrackFacts? = nil) {
+    init(
+        id: MediaAssetID, player: AVPlayer, isPlaying: Bool, displaySize: CGSize? = nil, track: VideoTrackFacts? = nil,
+        look: (plan: CameraRenderingPlan, source: VideoSource)? = nil, defaultLook: Bool = false
+    ) {
         self.id = id
         self.player = player
         self.isPlaying = isPlaying
         self.displaySize = displaySize
         recordedSize = displaySize
         self.track = track
+        self.look = look
+        self.defaultLook = defaultLook
+    }
+
+    /// The default look's plan `recipe` is drawn with: the one made, while the look is on for it
+    /// and it still reads the recording as the plan's source.
+    func plan(for recipe: EditRecipe) -> CameraRenderingPlan? {
+        guard let look, let track, DefaultLook.isOn(recipe, setting: defaultLook), track.source(recipe.source) == look.source else {
+            return nil
+        }
+        return look.plan
     }
 
     nonisolated static func displaySize(naturalSize: CGSize, preferredTransform: CGAffineTransform) -> CGSize? {
@@ -240,7 +277,7 @@ struct LoupeVideoState: Equatable {
         // A change of the edit's pixels or of how the recording is read (ADR 0071) is a new
         // composition.
         if let track, !hasApplied || previous.pixelEdit != recipe.pixelEdit || previous.source != recipe.source {
-            let composition = VideoEditComposition.make(for: track, recipe: recipe)
+            let composition = VideoEditComposition.make(for: track, recipe: recipe, plan: plan(for: recipe))
             item.videoComposition = composition
             displaySize = composition?.renderSize ?? recordedSize
             // A paused player keeps the frame it drew; drawing the same time again shows the

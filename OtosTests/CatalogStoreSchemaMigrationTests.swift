@@ -116,8 +116,8 @@ struct CatalogStoreSchemaMigrationTests {
         let run = try CatalogStore.applyPendingMigrations(queue) { step, total in
             steps.record("\(step)/\(total)")
         }
-        #expect(steps.recorded == (1 ... 25).map { "\($0)/25" })
-        #expect(run.applied == 25)
+        #expect(steps.recorded == (1 ... 26).map { "\($0)/26" })
+        #expect(run.applied == 26)
         let applied = try await queue.read { db in try CatalogStore.migrator.appliedIdentifiers(db) }
         #expect(applied == Set(CatalogStore.knownMigrationIdentifiers))
 
@@ -151,8 +151,8 @@ struct CatalogStoreSchemaMigrationTests {
         let run = try CatalogStore.applyPendingMigrations(queue) { step, total in
             steps.record("\(step)/\(total)")
         }
-        #expect(steps.recorded == (1 ... 25).map { "\($0)/25" })
-        #expect(run.applied == 25)
+        #expect(steps.recorded == (1 ... 26).map { "\($0)/26" })
+        #expect(run.applied == 26)
     }
 
     private final class StepLog: Sendable {
@@ -373,6 +373,7 @@ struct CatalogStoreSchemaMigrationTests {
             CatalogSchema.mirrorPairOnePhotoMigrationIdentifier,
             CatalogSchema.videoSourceMigrationIdentifier,
             CatalogSchema.defaultLookMigrationIdentifier,
+            CatalogSchema.cameraDefaultLookMigrationIdentifier,
         ])
         #expect(columns.contains("file_identifier"))
         #expect(rows == 1)
@@ -985,6 +986,71 @@ struct CatalogStoreSchemaMigrationTests {
         }
         #expect(applies == true)
         #expect(rendered == ["a.ARW": false, "b.ARW": false, "c.JPG": true])
+    }
+
+    // Validates: APP-112
+    /// v88 (ADR 0074): every video Otos rendered is released once so enrichment draws it with the
+    /// camera rendering, except one a phone maker recorded, whose HDR is finished. Turning the
+    /// look off or on later releases the same videos (`releaseDefaultLookRenderingsSQL`), but
+    /// never one whose recipe names a look of its own.
+    @Test func theCameraLookMigrationReleasesCameraVideosButNotPhoneVideos() async throws {
+        let databaseURL = try makeTestDirectory().appending(path: "db/catalog.sqlite")
+        try FileManager.default.createDirectory(at: databaseURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let queue = try makeTestDatabaseQueue(path: databaseURL.path(percentEncoded: false))
+        try CatalogStore.migrator.migrate(queue, upTo: CatalogSchema.defaultLookMigrationIdentifier)
+        let rows: [CameraLookSeed] = [
+            CameraLookSeed(path: "camera.MOV", kind: "video", make: "Sony", recipe: nil),
+            CameraLookSeed(path: "unknown.MOV", kind: "video", make: nil, recipe: nil),
+            CameraLookSeed(path: "phone.MOV", kind: "video", make: " Apple", recipe: nil),
+            CameraLookSeed(path: "own.MOV", kind: "video", make: "Panasonic", recipe: #"{"defaultLook":false}"#),
+            CameraLookSeed(path: "still.JPG", kind: "image", make: "Sony", recipe: nil),
+        ]
+        try await queue.write { db in
+            try db.execute(sql: "INSERT INTO library_root (id, path, kind) VALUES (1, '/Pictures', 'library')")
+            for row in rows {
+                try db.execute(sql: """
+                INSERT INTO media_asset (library_root_id, relative_path, name_sort_key, name, kind, byte_size,
+                                         edit_recipe_json, rendered_source_size, rendered_source_mtime)
+                VALUES (1, ?, ?, ?, ?, 100, ?, 100, 1600000000)
+                """, arguments: [row.path, row.path.lowercased(), row.path, row.kind, row.recipe])
+                if let make = row.make {
+                    try db.execute(
+                        sql: "INSERT INTO asset_metadata (library_root_id, relative_path, camera_make) VALUES (1, ?, ?)",
+                        arguments: [row.path, make]
+                    )
+                }
+            }
+        }
+        try CatalogStore.migrator.migrate(queue)
+        #expect(try await Self.renderedRows(queue) == [
+            "camera.MOV": false, "unknown.MOV": false, "phone.MOV": true, "own.MOV": false, "still.JPG": true,
+        ])
+
+        for coversVideo in [false, true] {
+            try await queue.write { db in
+                try db.execute(sql: "UPDATE media_asset SET rendered_source_size = 100, rendered_source_mtime = 1600000000")
+                try db.execute(sql: AssetRowSQL.releaseDefaultLookRenderingsSQL(coversVideo: coversVideo))
+            }
+            #expect(try await Self.renderedRows(queue) == [
+                "camera.MOV": !coversVideo, "unknown.MOV": !coversVideo, "phone.MOV": true, "own.MOV": true, "still.JPG": true,
+            ], "covers video: \(coversVideo)")
+        }
+    }
+
+    /// A row the camera look's migration test writes before migrating.
+    private struct CameraLookSeed {
+        let path: String
+        let kind: String
+        let make: String?
+        let recipe: String?
+    }
+
+    /// Which rows hold a rendering, by path.
+    private static func renderedRows(_ queue: DatabaseQueue) async throws -> [String: Bool] {
+        try await queue.read { db in
+            try Row.fetchAll(db, sql: "SELECT relative_path, rendered_source_size FROM media_asset")
+                .reduce(into: [String: Bool]()) { $0[$1["relative_path"]] = ($1["rendered_source_size"] as Int64?) != nil }
+        }
     }
 
     /// A row a pair migration test writes before migrating.

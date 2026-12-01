@@ -88,14 +88,25 @@ nonisolated enum AssetRowSQL {
 
     static let writeDefaultLookSQL = "UPDATE default_look SET applies = ? WHERE applies <> ?"
 
-    /// The renderings Settings' default look is drawn into (ADR 0073): every RAW Otos rendered
-    /// whose recipe does not name a look of its own. Released, enrichment draws each again;
-    /// its current images stay until that rendering lands.
-    static let releaseDefaultLookRenderingsSQL = """
-    UPDATE media_asset SET rendered_source_size = NULL, rendered_source_mtime = NULL
-    WHERE best_kind = 'raw' AND rendered_source_size IS NOT NULL
-      AND (edit_recipe_json IS NULL OR json_extract(edit_recipe_json, '$.defaultLook') IS NULL)
-    """
+    /// The renderings Settings' default look is drawn into (ADR 0073, ADR 0074): every RAW Otos
+    /// rendered, and — while the look covers video (`coversVideo`) — every video not from a phone
+    /// maker (`VideoSource.phoneMakers`, whose HDR is finished), whose recipe does not name a look
+    /// of its own. Released, enrichment draws each again; its current images stay until that
+    /// rendering lands.
+    static func releaseDefaultLookRenderingsSQL(coversVideo: Bool) -> String {
+        let phoneMakers = VideoSource.phoneMakers.sorted().map { "'\($0)'" }.joined(separator: ", ")
+        let videos = coversVideo ? """
+         OR (best_kind = 'video' AND NOT EXISTS (
+            SELECT 1 FROM asset_metadata AS m
+            WHERE m.library_root_id = media_asset.library_root_id AND m.relative_path = media_asset.relative_path
+              AND lower(trim(m.camera_make)) IN (\(phoneMakers))))
+        """ : ""
+        return """
+        UPDATE media_asset SET rendered_source_size = NULL, rendered_source_mtime = NULL
+        WHERE (best_kind = 'raw'\(videos)) AND rendered_source_size IS NOT NULL
+          AND (edit_recipe_json IS NULL OR json_extract(edit_recipe_json, '$.defaultLook') IS NULL)
+        """
+    }
 
     static let editRecipeRowSQL = """
     SELECT edit_recipe_json, edit_revision, byte_size, content_modified_at_unix, best_kind FROM media_asset

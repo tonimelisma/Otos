@@ -17,15 +17,12 @@ import Testing
 @Suite(.testScope, .serialized)
 struct CatalogMigrationCostTests {
     /// The newest migration, and the statements that put a catalog it migrated back to the
-    /// schema before it: no default look setting, and every RAW's rendering stamped as the
-    /// generator wrote it, which v87 releases.
-    static let newest = CatalogSchema.defaultLookMigrationIdentifier
+    /// schema before it: v88 changes no schema, and every video's rendering is stamped as the
+    /// generator wrote it, which v88 releases.
+    static let newest = CatalogSchema.cameraDefaultLookMigrationIdentifier
 
     static func schemaBeforeNewest() throws -> [String] {
-        [
-            "DROP TABLE default_look",
-            "DELETE FROM grdb_migrations WHERE identifier = '\(newest)'",
-        ]
+        ["DELETE FROM grdb_migrations WHERE identifier = '\(newest)'"]
     }
 
     @Test(.enabled(if: StallReproductionTests.referenceSize))

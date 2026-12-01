@@ -181,7 +181,7 @@ struct AutoAdjustmentTests {
         defer { try? FileManager.default.removeItem(at: url) }
         try await AutoAdjustmentFixtures.writeClip(to: url, stops: AutoAdjustmentFixtures.cameraDaylightStops, hlg: true, frames: 60)
 
-        let reading = try await VideoAutoAdjustment.read(url, recipe: EditRecipe(trimEnd: 4.5))
+        let reading = try await VideoAutoAdjustment.read(url, recipe: EditRecipe(trimEnd: 4.5), defaultLook: false)
 
         #expect(reading.apple == nil)
         #expect(reading.frames == 48)
@@ -204,11 +204,11 @@ struct AutoAdjustmentTests {
         let camera = directory.appending(path: "camera.mp4")
         try await GeneratedVideoClip().write(to: camera)
 
-        let reading = try await VideoAutoAdjustment.read(graded, recipe: EditRecipe(exposure: 1, quarterTurns: 1))
+        let reading = try await VideoAutoAdjustment.read(graded, recipe: EditRecipe(exposure: 1, quarterTurns: 1), defaultLook: false)
 
         #expect(reading.leftFinished)
         #expect(reading.recipe == EditRecipe(quarterTurns: 1))
-        #expect(try await !VideoAutoAdjustment.read(camera, recipe: .neutral).leftFinished)
+        #expect(try await !VideoAutoAdjustment.read(camera, recipe: .neutral, defaultLook: false).leftFinished)
     }
 
     // Validates: APP-105
@@ -223,12 +223,12 @@ struct AutoAdjustmentTests {
         let camera = directory.appending(path: "camera.mp4")
         try await GeneratedVideoClip().write(to: camera)
 
-        let neutral = try await VideoAutoAdjustment.read(graded, recipe: EditRecipe(source: .neutral))
+        let neutral = try await VideoAutoAdjustment.read(graded, recipe: EditRecipe(source: .neutral), defaultLook: false)
         #expect(!neutral.leftFinished)
         #expect(neutral.apple == nil, "read as HDR")
         #expect(neutral.recipe.source == .neutral)
 
-        let finished = try await VideoAutoAdjustment.read(camera, recipe: EditRecipe(exposure: 1, quarterTurns: 1, source: .finished))
+        let finished = try await VideoAutoAdjustment.read(camera, recipe: EditRecipe(exposure: 1, quarterTurns: 1, source: .finished), defaultLook: false)
         #expect(finished.leftFinished)
         #expect(finished.recipe == EditRecipe(quarterTurns: 1, source: .finished))
     }
@@ -240,7 +240,7 @@ struct AutoAdjustmentTests {
         let url = try await LogFootageCompositionTests.sonyClip()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
 
-        let reading = try await VideoAutoAdjustment.read(url, recipe: .neutral)
+        let reading = try await VideoAutoAdjustment.read(url, recipe: .neutral, defaultLook: false)
 
         #expect(reading.apple == nil, "the HDR match, not Apple's SDR Auto")
         #expect(reading.frames >= 1)
@@ -253,7 +253,7 @@ struct AutoAdjustmentTests {
         defer { try? FileManager.default.removeItem(at: url) }
         try await AutoAdjustmentFixtures.writeClip(to: url, stops: AutoAdjustmentFixtures.underexposedStops, hlg: false, frames: 48)
 
-        let reading = try await VideoAutoAdjustment.read(url, recipe: .neutral)
+        let reading = try await VideoAutoAdjustment.read(url, recipe: .neutral, defaultLook: false)
 
         let apple = try #require(reading.apple)
         #expect(apple.toneCurve != nil)
@@ -270,7 +270,7 @@ struct AutoAdjustmentTests {
         let url = try makeTestDirectory().appending(path: "auto-pool.mov")
         try await AutoAdjustmentFixtures.writeClip(to: url, stops: AutoAdjustmentFixtures.underexposedStops, hlg: false, frames: 48)
         let started = Date()
-        _ = try await VideoAutoAdjustment.read(url, recipe: .neutral)
+        _ = try await VideoAutoAdjustment.read(url, recipe: .neutral, defaultLook: false)
         let line = try #require(try LoggedLines.read(
             .rendering, since: started, prefix: "op=edit.auto phase=read", naming: url.path(percentEncoded: false)
         ).first)
