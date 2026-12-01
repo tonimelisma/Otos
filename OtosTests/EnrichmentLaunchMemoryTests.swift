@@ -110,7 +110,7 @@ struct EnrichmentLaunchMemoryTests {
         let before = ProcessResourceSample.current()
         let outcome = await withTaskGroup(of: EnrichmentOutcome.self) { group in
             group.addTask {
-                await enricher.enrich(id, .localFile(url), Int64(hashedFileMB) * 1_048_576, 0, .hash, nil)
+                await enricher.enrich(id, .localFile(url), Int64(hashedFileMB) * 1_048_576, 0, .hash, .noEdit)
             }
             return await group.next()!
         }

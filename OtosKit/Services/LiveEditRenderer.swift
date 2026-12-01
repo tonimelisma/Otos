@@ -90,6 +90,9 @@ actor LiveEditRenderer {
         /// The original's oriented full-resolution size.
         let nativeSize: CGSize
         var facts: EditPhotoFacts
+        /// A RAW's default look (ADR 0073), read once from the photo as shot the first time a
+        /// render draws it.
+        var defaultLook: AppleAuto?
     }
 
     private let queue = DispatchSerialQueue(label: "net.melisma.Otos.render.edit", qos: .userInitiated)
@@ -142,10 +145,12 @@ actor LiveEditRenderer {
         return OpenedEditPhoto(facts: photo.facts, pixelSize: photo.nativeSize)
     }
 
-    /// The photo at `url` with `recipe` applied, at the preview's size, as a pane shows it.
-    func render(_ url: URL, recipe: EditRecipe) throws -> DisplayImage {
+    /// The photo at `url` with `recipe` applied, at the preview's size, as a pane shows it, with
+    /// its default look when Settings (`defaultLook`) or the recipe's own choice says so.
+    func render(_ url: URL, recipe: EditRecipe, defaultLook: Bool) throws -> DisplayImage {
         let start = ContinuousClock.now
-        guard let image = try DisplayImage.rendered(developed(url, recipe: recipe), context: context) else {
+        let resolved = DefaultLook.resolved(recipe, setting: defaultLook, hasLook: ImageRenderer.isRAW(url))
+        guard let image = try DisplayImage.rendered(developed(url, recipe: resolved), context: context) else {
             throw ImageRenderer.RenderError.renderFailed
         }
         // The size is logged because the scale factor decides it, and a wrong one costs a
@@ -200,24 +205,33 @@ actor LiveEditRenderer {
     /// being edited, which its next render would then develop again too.
     func analysisImage(_ url: URL, recipe: EditRecipe) throws -> CGImage? {
         guard open?.url == url else { return nil }
-        return try ImageRenderer.bitmap(developed(url, recipe: recipe), context: context)
+        // The frame's geometry is what crop and level read; the look changes neither.
+        var frame = recipe
+        frame.defaultLook = nil
+        return try ImageRenderer.bitmap(developed(url, recipe: frame), context: context)
     }
 
     /// Auto (ADR 0066) for the open photo as `recipe` frames it: `recipe`'s geometry with every
-    /// adjustment set, fitted to Apple's Auto of the frame (`AutoAdjustmentFit`).
+    /// adjustment set, fitted to Apple's Auto of the frame (`AutoAdjustmentFit`). A RAW drawn with
+    /// its default look (`defaultLook`, Settings', or the recipe's own choice) is fitted on top of
+    /// it (ADR 0073).
     ///
     /// Nil when `url` is no longer the open photo, as `analysisImage`. Apple reads the frame
     /// developed with no adjustment at the preview's size, scaled to its analysis size; a RAW is
     /// then developed again at the fit's size for each exposure and white balance the fit tries,
     /// on this queue, which owns its filter. The fit renders with a context of its own that keeps
     /// no intermediates: its candidates are each rendered once.
-    func autoAdjustment(_ url: URL, recipe: EditRecipe) throws -> AutoAdjustmentReading? {
+    func autoAdjustment(_ url: URL, recipe: EditRecipe, defaultLook: Bool) throws -> AutoAdjustmentReading? {
         guard open?.url == url else { return nil }
         let start = ContinuousClock.now
         let base = recipe.autoBase
-        let fit = AutoAdjustmentFit(context: autoContext)
-        let frame = try ImageRenderer.applyingGeometry(base, developedImage(url, recipe: base))
-        let apple = AppleAuto(reading: fit.cached(fit.scaled(frame, to: AutoAdjustment.analysisLongEdge)))
+        let look = DefaultLook.isOn(base, setting: defaultLook) ? try defaultLookReading(url) : nil
+        let fit = AutoAdjustmentFit(context: autoContext, look: look)
+        // Apple reads the frame as recorded, never the look over it.
+        var bare = base
+        bare.defaultLook = nil
+        let frame = try ImageRenderer.applyingGeometry(bare, developedImage(url, recipe: bare))
+        let apple = AppleAuto.read(frame, context: autoContext)
         let analysed = ContinuousClock.now
         guard var photo = open else { return nil }
         let result: AutoAdjustmentResult
@@ -242,14 +256,14 @@ actor LiveEditRenderer {
                     developing.temperature = pipeline.temperature
                     developing.tint = pipeline.tint
                     filter.scaleFactor = scale
-                    var image = try ImageRenderer.developed(filter, recipe: developing)
+                    var image = try ImageRenderer.developedRAW(filter, recipe: developing)
                     // RAW9 can hand back a half-size image on a repeated read; a fresh filter
                     // reads correctly once (research 2026-10-24).
                     if max(image.extent.width, image.extent.height) < expectedLongEdge * 0.75 {
                         guard let still = photo.still else { throw ImageRenderer.RenderError.unreadable }
                         filter = try ImageRenderer.openRAW(still, outputLongEdge: nil, recipe: base).filter
                         filter.scaleFactor = scale
-                        image = try ImageRenderer.developed(filter, recipe: developing)
+                        image = try ImageRenderer.developedRAW(filter, recipe: developing)
                     }
                     return ImageRenderer.applyingGeometry(base, image)
                 },
@@ -270,6 +284,7 @@ actor LiveEditRenderer {
         )
         OtosLog.rendering.noticeOperation("edit.auto", phase: "read", fields: reading.logFields.merging([
             "kind": photo.facts.isRAW ? "raw" : "still",
+            "defaultLook": look == nil ? "off" : "on",
             "frame": "\(Int(frame.extent.width))x\(Int(frame.extent.height))",
             "path": url.path(percentEncoded: false),
         ]) { $1 })
@@ -289,8 +304,32 @@ actor LiveEditRenderer {
         try ImageRenderer.applyingEffects(recipe, ImageRenderer.applyingGeometry(recipe, developedImage(url, recipe: recipe)))
     }
 
+    /// A RAW's default look (ADR 0073), read once per open photo from its development as shot
+    /// at the preview's size (`ImageRenderer.defaultLookReading`): the development a pane shows
+    /// before any edit, so the live renderer, enrichment and an export read it from the same
+    /// pixels. Nil for a photo that is not a RAW.
+    private func defaultLookReading(_ url: URL) throws -> AppleAuto? {
+        var photo = try openPhoto(url)
+        guard photo.facts.isRAW, let still = photo.still else {
+            return nil
+        }
+        if let reading = photo.defaultLook {
+            return reading
+        }
+        // Held in memory as enrichment's thumbnail holds it, so both read the same pixels.
+        let asShot = try ImageRenderer.heldInMemory(developedImage(url, recipe: .neutral))
+        let reading = try ImageRenderer.defaultLookReading(still, asShot: asShot)
+        // The development may have replaced the open filter (`developedImage`).
+        photo = open ?? photo
+        photo.defaultLook = reading
+        open = photo
+        return reading
+    }
+
     /// The open photo developed with `recipe`'s adjustments but not its geometry, at the
-    /// size `recipe`'s crop needs for its edited long edge to reach the preview's.
+    /// size `recipe`'s crop needs for its edited long edge to reach the preview's. A RAW whose
+    /// recipe says it is drawn with its default look (`recipe.defaultLook`, resolved) has it
+    /// under the sliders.
     private func developedImage(_ url: URL, recipe: EditRecipe) throws -> CIImage {
         var photo = try openPhoto(url)
         let previewLongEdge = ThumbnailStore.previewMaxPixelSize
@@ -315,13 +354,20 @@ actor LiveEditRenderer {
             context.clearCaches()
             return ImageRenderer.applying(recipe, toDevelopedRAW: false, redecoded)
         case let .raw(filter):
+            let look = recipe.defaultLook == true ? try defaultLookReading(url) : nil
+            photo = open ?? photo
             let resolved = Self.resolved(recipe, facts: photo.facts)
             let scale = ImageRenderer.rawScaleFactor(
                 nativeSize: photo.nativeSize, outputLongEdge: previewLongEdge, recipe: recipe
             )
-            filter.scaleFactor = scale
+            let current: CIRAWFilter = if case let .raw(open) = photo.source {
+                open
+            } else {
+                filter
+            }
+            current.scaleFactor = scale
             let expectedLongEdge = Double(scale) * Double(max(photo.nativeSize.width, photo.nativeSize.height))
-            let image = try ImageRenderer.developed(filter, recipe: resolved)
+            let image = try ImageRenderer.developed(current, recipe: resolved, look: look)
             // RAW9 can hand back a half-size image on a repeated read; a fresh filter reads
             // correctly once (research 2026-10-24).
             guard max(image.extent.width, image.extent.height) < expectedLongEdge * 0.75 else {
@@ -333,7 +379,7 @@ actor LiveEditRenderer {
             let fresh = try ImageRenderer.openRAW(still, outputLongEdge: previewLongEdge, recipe: recipe).filter
             photo.source = .raw(fresh)
             open = photo
-            return try ImageRenderer.developed(fresh, recipe: resolved)
+            return try ImageRenderer.developed(fresh, recipe: resolved, look: look)
         }
     }
 

@@ -1249,6 +1249,28 @@ Validates tag sits on a test that can fail.
   Example: Given a picture whose left half is 9 stops and right half 2 stops below reference white, Shadows +100 and Highlights −100 lift the left half by more than half a stop and darken the right by more than half a stop, each within 0.3 stops away from the edge, and the gain changes sign between the two pixels at the edge; given an HLG frame whose brightest 0.1% sit 2.1 stops over reference white, Highlights +100 keeps them there and no value passes 4.93.
   Implemented in: `OtosKit/Services/LocalContrast.swift`, `OtosKit/Services/ImageRenderer.swift`
 
+- **APP-108** While its default look is on (APP-109, APP-110), a RAW photo shall be drawn with Apple's Auto under its sliders everywhere Otos draws it — grid thumbnails, the loupe and Compare, the edit pane, hand-offs and JPEG or HEIC exports — before Auto is pressed and with every slider at zero (ADR 0073). [verified]
+  - The look shall be `CIImage.autoAdjustmentFilters()` read from the RAW's development as shot (no exposure, white balance, Detail or Optics of the recipe, uncropped, upright) at the stored preview's size, scaled to 512 px, so every render of the photo, at any size, crop or slider setting, applies the same filters.
+  - It shall apply after the RAW's pipeline and before Brightness, so every slider moves on top of it; Auto's fit shall render its candidates on top of it and start every slider at zero.
+  - A photo that is not a RAW, and a video, shall have no default look, and their renders shall be keyed and drawn exactly as without one.
+  - A render whose own development is the as-shot one at the preview's size shall read the look from it; any other shall develop the RAW once more for it; each reading shall log `op=render.defaultLook phase=read`.
+  Example: Given a dark linear DNG, the look holds a tone curve and the drawn photo is brighter than its plain development; a reading from a thumbnail's development equals one from a development of its own; given a JPEG, renders with the setting on and off are identical; given a dark still under its own Apple's Auto as the look, Auto lands within ΔE 0.5 with Exposure within 0.15 of zero.
+  Implemented in: `OtosKit/Models/DefaultLook.swift`, `OtosKit/Services/ImageRenderer.swift`, `OtosKit/Services/AutoAdjustment.swift`, `OtosKit/Services/LiveEditRenderer.swift`, `OtosKit/Services/MediaEnricher.swift`, `OtosKit/Services/MediaExporter.swift`, `OtosKit/Services/HandOffPreparer.swift`, `OtosKit/Services/PreviewImageLoader.swift`
+
+- **APP-109** Settings ▸ General shall offer `Show RAW photos with a default look`, on by default, which turns the default look (APP-108) on or off for every RAW that makes no choice of its own (ADR 0073). [verified]
+  - The catalog shall hold the setting (schema v87); turning it on or off shall, in the same write, release the rendering of every RAW Otos rendered whose recipe names no choice, so enrichment draws it again, its current images shown until then.
+  - A rendering shall name the setting it was drawn under, and the catalog shall refuse one from enrichment or from the edit pane drawn under a setting that has since changed.
+  - Setting the value the catalog already holds shall change nothing.
+  - When a catalog from before the setting opens, the setting shall be on and every rendered RAW's rendering released once (schema v87).
+  Example: Given a rendered RAW following Settings, one with its own choice, a rendered JPEG and an unrendered RAW, turning the setting off releases only the first, and turning it off again releases nothing; given an edited RAW, a rendering drawn under the old setting is refused from enrichment and from the edit pane, and one drawn under the new setting applies.
+  Implemented in: `OtosKit/Stores/CatalogStore.swift`, `OtosKit/Stores/CatalogSchema.swift`, `OtosKit/Stores/AssetRowSQL.swift`, `OtosKit/Stores/AssetEnrichmentSQL.swift`, `OtosKit/Stores/CatalogStorePersistence.swift`, `OtosKit/Services/EnrichmentCoordinator.swift`, `OtosKit/ViewModels/CatalogWindowViewModelDefaultLook.swift`, `OtosKit/Views/SettingsView.swift`, `OtosKit/OtosApp.swift`
+
+- **APP-110** The edit panel shall show a RAW's `Default Look` checkbox, checked while the photo is drawn with its default look, which turns the look on or off for that photo over Settings (APP-109, DES-054, ADR 0073, `docs/design/edit-panel.md`). [verified]
+  - The choice shall be stored in the recipe under `defaultLook` and saved as one step, `Default Look`; choosing what Settings says shall remove it, so the photo follows Settings again.
+  - Auto and Show Original shall keep the choice, Revert to Original shall remove it, and a photo with only this choice shall count as edited.
+  Example: Given a RAW with Settings on, the checkbox is checked; unchecking it saves `{"defaultLook":false}` as `Undo Default Look`; checking it again saves no edit; a recipe without the field follows Settings; Auto's base keeps the choice.
+  Implemented in: `OtosKit/Models/EditRecipe.swift`, `OtosKit/ViewModels/EditSession.swift`, `OtosKit/Views/EditPanelView.swift`, `OtosKit/ContentView.swift`, `OtosKit/ViewModels/CatalogWindowViewModelInspector.swift`
+
 - **APP-050** When the video shown in the loupe is prepared there, Photo ▸ Trim Video… (⌘T) shall show `AVPlayerView`'s trim UI on it, and the menu item shall be enabled only while one is prepared there (ADR 0036). [verified]
   - Trim shall save the chosen range — read from the player item's reverse and forward playback end times — as the video's `trimStart` / `trimEnd` in one `Trim` undo step.
   - Cancel shall save nothing.

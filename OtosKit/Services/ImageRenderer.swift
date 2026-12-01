@@ -132,9 +132,10 @@ final nonisolated class ImageRenderer: Sendable {
 
     /// Renders `url` with `recipe` applied so the edited photo's long edge is at most
     /// `longEdge`, or at full size when nil. A cropped photo is developed from a frame
-    /// large enough for its crop to reach that size.
-    func render(_ url: URL, longEdge: Int?, recipe: EditRecipe = .neutral) async throws -> Rendered {
-        try await render(url, longEdge: longEdge, recipe: recipe) { $0 }
+    /// large enough for its crop to reach that size. `defaultLook` is Settings' default look
+    /// (ADR 0073), which the recipe's own choice overrides.
+    func render(_ url: URL, longEdge: Int?, recipe: EditRecipe = .neutral, defaultLook: Bool) async throws -> Rendered {
+        try await render(url, longEdge: longEdge, recipe: recipe, defaultLook: defaultLook) { $0 }
     }
 
     /// Renders `url` as `render(_:longEdge:recipe:)` does and hands the rendering to `finish`
@@ -157,12 +158,18 @@ final nonisolated class ImageRenderer: Sendable {
     /// **The route is the file's.** Its header, read first, names the route that decodes it
     /// (`OriginalRoute`), which is part of the render asked for, so a pane and the lane asking
     /// for the same photo at the same size share one render.
+    ///
+    /// **The look is decided once.** The recipe is resolved against Settings' default look
+    /// (`DefaultLook.isOn`) before anything else, so the render asked for, and an ask that
+    /// joins it, name the look they draw.
     func render<Product: Sendable>(
         _ url: URL,
         longEdge: Int?,
-        recipe: EditRecipe = .neutral,
+        recipe asked: EditRecipe = .neutral,
+        defaultLook: Bool,
         finish: @escaping @Sendable (Rendered) -> Product
     ) async throws -> Product {
+        let recipe = DefaultLook.resolved(asked, setting: defaultLook, hasLook: Self.isRAW(url))
         let header = Self.isRAW(url) ? nil : await OriginalHeader.read(url)
         let route = OriginalRoute.of(header, longEdge: longEdge, recipe: recipe)
         let key = RenderKey(url, longEdge: longEdge, recipe: recipe, route: route)
@@ -512,12 +519,18 @@ final nonisolated class ImageRenderer: Sendable {
         }
     }
 
-    /// The developed image for `recipe`. Exposure is set on the filter, where it acts on
-    /// the RAW data; everything after is applied to the developed image. Setting a
-    /// property before each read matters: under RAW9 below a 0.5 scale factor a second
-    /// read of an unchanged filter returns an image at half the requested size, and any
-    /// property change restores it (research 2026-10-24).
-    static func developed(_ filter: CIRAWFilter, recipe: EditRecipe) throws -> CIImage {
+    /// The developed image for `recipe`, with `look` — the RAW's default look, when it is drawn
+    /// with one (ADR 0073) — under the sliders: `developedRAW`, then `applying`.
+    static func developed(_ filter: CIRAWFilter, recipe: EditRecipe, look: AppleAuto?) throws -> CIImage {
+        try applying(recipe, toDevelopedRAW: true, look: look, developedRAW(filter, recipe: recipe))
+    }
+
+    /// The RAW pipeline's output for `recipe`: exposure, white balance, Detail and Optics are
+    /// set on the filter, where they act on the RAW data; nothing after them is applied.
+    /// Setting a property before each read matters: under RAW9 below a 0.5 scale factor a
+    /// second read of an unchanged filter returns an image at half the requested size, and
+    /// any property change restores it (research 2026-10-24).
+    static func developedRAW(_ filter: CIRAWFilter, recipe: EditRecipe) throws -> CIImage {
         filter.scaleFactor = filter.scaleFactor
         filter.exposure = Float(recipe.exposure)
         if let temperature = recipe.temperature {
@@ -549,7 +562,40 @@ final nonisolated class ImageRenderer: Sendable {
         guard let image = filter.outputImage else {
             throw RenderError.renderFailed
         }
-        return applying(recipe, toDevelopedRAW: true, image)
+        return image
+    }
+
+    /// Whether `recipe` leaves a RAW's pipeline as shot: no exposure, white balance, Detail or
+    /// Optics of its own. Its development is then the one the default look is read from.
+    static func developsAsShot(_ recipe: EditRecipe) -> Bool {
+        recipe.exposure == 0 && recipe.temperature == nil && recipe.tint == nil
+            && recipe.sharpening == nil && recipe.noiseReduction == nil && recipe.colorNoiseReduction == nil
+            && recipe.detail == nil && recipe.moireReduction == nil && recipe.lensCorrection == nil
+    }
+
+    /// A RAW's default look (ADR 0073): Apple's Auto read from the photo as shot — its whole
+    /// upright frame, developed with no adjustment at the stored preview's size, the frame Auto
+    /// reads (ADR 0068) — so the grid, the loupe, the edit pane and an export apply the same
+    /// filters whatever their size, crop or sliders. `asShot` is that development, held in
+    /// memory (`heldInMemory`), when the caller already holds it; otherwise the RAW is developed for it once more (about the
+    /// cost of the render itself, measured: RAW9 costs the same at 512 px as at 2560).
+    static func defaultLookReading(_ source: StillSource, asShot: CIImage? = nil) throws -> AppleAuto {
+        let start = ContinuousClock.now
+        let developed: CIImage
+        if let asShot {
+            developed = asShot
+        } else {
+            let opened = try openRAW(source, outputLongEdge: ThumbnailStore.previewMaxPixelSize, recipe: .neutral)
+            developed = try heldInMemory(developedRAW(opened.filter, recipe: .neutral))
+        }
+        let reading = AppleAuto.read(developed, context: lookContext)
+        OtosLog.rendering.debugOperation("render.defaultLook", phase: "read", fields: [
+            "developed": asShot == nil ? "again" : "shared",
+            "apple": reading.logValue,
+            "elapsedMs": "\(DiagnosticsTiming.milliseconds(since: start))",
+            "path": source.url.path(percentEncoded: false),
+        ])
+        return reading
     }
 
     /// Applies the recipe with the Core Image filters macOS provides (ADR 0036): white
@@ -557,7 +603,11 @@ final nonisolated class ImageRenderer: Sendable {
     /// its pipeline), then brightness and black point, contrast and saturation, highlights
     /// and shadows (`LocalContrast`), and vibrance.
     /// A neutral value applies no filter.
-    static func applying(_ recipe: EditRecipe, toDevelopedRAW isRAW: Bool, _ image: CIImage) -> CIImage {
+    ///
+    /// `look`, a RAW's default look (ADR 0073), sits under every slider, as a Lightroom profile
+    /// does: after the RAW's pipeline (or a still's exposure and white balance, as Auto's fit
+    /// moves them) and before Brightness.
+    static func applying(_ recipe: EditRecipe, toDevelopedRAW isRAW: Bool, look: AppleAuto? = nil, _ image: CIImage) -> CIImage {
         let peak = LocalContrast.peak(of: image)
         var output = image
         if !isRAW, recipe.temperature != nil || recipe.tint != nil {
@@ -582,6 +632,9 @@ final nonisolated class ImageRenderer: Sendable {
             sharpen.inputImage = output
             sharpen.sharpness = Float(sharpening / 100)
             output = sharpen.outputImage ?? output
+        }
+        if let look {
+            output = look.applied(to: output)
         }
         output = applyingTones(recipe, output)
         if recipe.contrast != 0 || recipe.saturation != 0 {
@@ -701,10 +754,61 @@ final nonisolated class ImageRenderer: Sendable {
         image.transformed(by: CGAffineTransform(translationX: -image.extent.minX, y: -image.extent.minY))
     }
 
+    /// A RAW developed and edited. Drawn with its default look (`recipe.defaultLook`, resolved
+    /// by `render`), the look is read from the photo as shot: from this very development when
+    /// it is that one — a thumbnail's and preview's of a photo whose pipeline is as shot, the
+    /// render enrichment makes of nearly every RAW — held in memory once so the reading and the
+    /// edit share it; otherwise from a development of its own.
     private static func developRAW(_ source: StillSource, longEdge: Int?, recipe: EditRecipe) throws -> Rendered {
         let opened = try openRAW(source, outputLongEdge: longEdge, recipe: recipe)
-        let image = try applyingEffects(recipe, applyingGeometry(recipe, developed(opened.filter, recipe: recipe)))
+        var development = try developedRAW(opened.filter, recipe: recipe)
+        var look: AppleAuto?
+        if recipe.defaultLook == true {
+            if readsLookFromOwnDevelopment(recipe, scaleFactor: opened.filter.scaleFactor, nativeSize: opened.nativeSize) {
+                development = heldInMemory(development)
+                look = try defaultLookReading(source, asShot: development)
+            } else {
+                look = try defaultLookReading(source)
+            }
+        }
+        let edited = applying(recipe, toDevelopedRAW: true, look: look, development)
+        let image = applyingEffects(recipe, applyingGeometry(recipe, edited))
         return try Rendered(image: bitmap(image), decoder: opened.decoder, nativePixelSize: opened.nativeSize, shown: nil)
+    }
+
+    /// Whether a RAW render with `recipe`, developed at `scaleFactor`, is the development its
+    /// default look is read from — as shot, at the stored preview's size — so it reads the look
+    /// from its own pixels rather than developing the RAW once more: a thumbnail's of a photo
+    /// whose pipeline is as shot, uncropped.
+    static func readsLookFromOwnDevelopment(_ recipe: EditRecipe, scaleFactor: Float, nativeSize: CGSize) -> Bool {
+        developsAsShot(recipe) && scaleFactor == rawScaleFactor(
+            nativeSize: nativeSize, outputLongEdge: ThumbnailStore.previewMaxPixelSize, recipe: .neutral
+        )
+    }
+
+    /// The context the default look is held and read with: one for the process, since a context
+    /// costs tens of milliseconds to make and is safe to share across threads.
+    private static let lookContext = CIContext(options: [.cacheIntermediates: false])
+
+    /// `image` rendered once into half-float memory in extended linear sRGB, keeping its
+    /// content headroom, so two readers of it — the default look's reading and the edit —
+    /// start from its pixels rather than from the development that made them.
+    static func heldInMemory(_ image: CIImage) -> CIImage {
+        let extent = image.extent.integral
+        let width = Int(extent.width), height = Int(extent.height)
+        guard width > 0, height > 0, let space = CGColorSpace(name: CGColorSpace.extendedLinearSRGB) else {
+            return image
+        }
+        let rowBytes = width * 8
+        var data = Data(count: rowBytes * height)
+        data.withUnsafeMutableBytes { buffer in
+            lookContext.render(
+                image, toBitmap: buffer.baseAddress!, rowBytes: rowBytes, bounds: extent, format: .RGBAh, colorSpace: space
+            )
+        }
+        return CIImage(bitmapData: data, bytesPerRow: rowBytes, size: extent.size, format: .RGBAh, colorSpace: space)
+            .settingContentHeadroom(image.contentHeadroom)
+            .transformed(by: CGAffineTransform(translationX: extent.minX, y: extent.minY))
     }
 
     /// Decodes a still that is not a RAW, upright, large enough for the recipe's edited

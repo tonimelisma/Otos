@@ -91,6 +91,13 @@ nonisolated struct AppleAuto: Equatable, Sendable {
         }
     }
 
+    /// Apple's Auto for `picture` as Auto (ADR 0068) and a RAW's default look (ADR 0073) read it:
+    /// scaled to `AutoAdjustment.analysisLongEdge`, rendered once into memory, then read.
+    static func read(_ picture: CIImage, context: CIContext) -> AppleAuto {
+        let fit = AutoAdjustmentFit(context: context)
+        return AppleAuto(reading: fit.cached(fit.scaled(picture, to: AutoAdjustment.analysisLongEdge)))
+    }
+
     /// Apple's Auto applied to `image`, in Apple's order: face balance, vibrance, tone curve,
     /// then shadows and highlights.
     func applied(to image: CIImage) -> CIImage {
@@ -178,7 +185,8 @@ extension EditRecipe {
             crop: crop,
             trimStart: trimStart,
             trimEnd: trimEnd,
-            source: source
+            source: source,
+            defaultLook: defaultLook
         )
     }
 }
@@ -271,10 +279,15 @@ nonisolated struct AutoAdjustmentFit {
     let context: CIContext
     /// How two colors' difference is measured: CIELAB for SDR, ICtCp for HDR.
     let metric: ColorMetric
+    /// The default look under the sliders (ADR 0073): a RAW drawn with one has every candidate
+    /// rendered on top of it, as the photo is, so Auto sets the sliders that, on top of the look,
+    /// come nearest Apple's Auto of the photo.
+    let look: AppleAuto?
 
-    init(context: CIContext = CIContext(options: [.cacheIntermediates: false]), metric: ColorMetric = .cielab) {
+    init(context: CIContext = CIContext(options: [.cacheIntermediates: false]), metric: ColorMetric = .cielab, look: AppleAuto? = nil) {
         self.context = context
         self.metric = metric
+        self.look = look
     }
 
     /// The sliders the fit moves, in the order of its parameter vector.
@@ -306,9 +319,13 @@ nonisolated struct AutoAdjustmentFit {
     }
 
     /// Where the search starts: Apple's shadow and vibrance amounts are Otos's own filters'
-    /// (`CIHighlightShadowAdjust`, `CIVibrance`), so they carry over as they are.
-    static func start(_ apple: AppleAuto, _ sliders: [Slider]) -> [Double] {
-        sliders.map { slider in
+    /// (`CIHighlightShadowAdjust`, `CIVibrance`), so they carry over as they are. Under a default
+    /// look, which holds Apple's Auto already, every slider starts at zero.
+    func start(_ apple: AppleAuto, _ sliders: [Slider]) -> [Double] {
+        guard look == nil else {
+            return sliders.map { _ in 0 }
+        }
+        return sliders.map { slider in
             switch slider {
             case .shadows: (apple.shadowAmount ?? 0) * 100
             case .vibrance: (apple.vibrance ?? 0) * 100
@@ -322,7 +339,7 @@ nonisolated struct AutoAdjustmentFit {
     /// Fits a picture that is not a RAW (a decoded still, a video's frames) to `apple`.
     func fitStill(_ picture: CIImage, apple: AppleAuto, base: EditRecipe = .neutral) -> AutoAdjustmentResult {
         let sliders = Self.sliders(for: apple)
-        return fit(picture, toward: apple.applied(to:), sliders: sliders, start: Self.start(apple, sliders), base: base, faces: apple)
+        return fit(picture, toward: apple.applied(to:), sliders: sliders, start: start(apple, sliders), base: base, faces: apple)
     }
 
     /// Fits `sliders` so that a picture that is not a RAW, with them, looks like `look` of it.
@@ -343,7 +360,7 @@ nonisolated struct AutoAdjustmentFit {
         let begin = starts(small, look: looked, sliders: sliders, from: start)
         let search = stillSearch(small, target: target, sliders: sliders, starts: begin, base: base, &counter)
         let recipe = Self.snapped(Self.recipe(base, sliders, search.best), isRAW: false)
-        let error = meanDeltaE(color(ImageRenderer.applying(recipe, toDevelopedRAW: false, small), &counter), target.colors)
+        let error = meanDeltaE(color(ImageRenderer.applying(recipe, toDevelopedRAW: false, look: self.look, small), &counter), target.colors)
         return AutoAdjustmentResult(recipe: recipe, deltaE: error, renders: counter.renders, developments: 0, stages: [search.cost, error])
     }
 
@@ -386,8 +403,10 @@ nonisolated struct AutoAdjustmentFit {
                 tolerance: 1e-3
             ) { candidates in
                 renders += 1
-                return colors(candidates.map { ImageRenderer.applying(Self.recipe(base, sliders, $0), toDevelopedRAW: isRAW, small) })
-                    .map { residuals($0, target) }
+                return colors(candidates.map {
+                    ImageRenderer.applying(Self.recipe(base, sliders, $0), toDevelopedRAW: isRAW, look: look, small)
+                })
+                .map { residuals($0, target) }
             }
             outcomes.append(outcome)
         }
@@ -451,7 +470,7 @@ nonisolated struct AutoAdjustmentFit {
         let target = FitTarget(colors: color(apple.applied(to: small), &counter), weights: faceWeights(apple, small, &counter))
         let sliders = Self.sliders(for: apple)
         counter.renders += 2
-        let emulatedStarts = starts(small, look: apple.applied(to: small), sliders: sliders, from: Self.start(apple, sliders))
+        let emulatedStarts = starts(small, look: apple.applied(to: small), sliders: sliders, from: start(apple, sliders))
         let ends = stillSearches(small, target: target, sliders: sliders, starts: emulatedStarts, base: base, &counter)
         let emulated = ends.min { $0.cost < $1.cost }!
 
@@ -474,7 +493,7 @@ nonisolated struct AutoAdjustmentFit {
             do {
                 let images = try vectors.map { vector -> CIImage in
                     let recipe = rawRecipe(vector)
-                    return try ImageRenderer.applying(recipe, toDevelopedRAW: true, developed(recipe))
+                    return try ImageRenderer.applying(recipe, toDevelopedRAW: true, look: look, developed(recipe))
                 }
                 return colors(images).map { residuals($0, target) }
             } catch {
@@ -530,7 +549,7 @@ nonisolated struct AutoAdjustmentFit {
             &counter
         )
         let recipe = Self.snapped(Self.recipe(settled, after, refined.best), isRAW: true)
-        let error = meanDeltaE(color(ImageRenderer.applying(recipe, toDevelopedRAW: true, final), &counter), target.colors)
+        let error = meanDeltaE(color(ImageRenderer.applying(recipe, toDevelopedRAW: true, look: look, final), &counter), target.colors)
         return AutoAdjustmentResult(
             recipe: recipe,
             deltaE: error,

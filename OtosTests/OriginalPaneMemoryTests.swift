@@ -30,7 +30,7 @@ extension AppKitWindowTests {
                     var shown = "-"
                     let start = ContinuousClock.now
                     let peak = try await FirstLaunchFootprintTests.peakMB {
-                        if case let .image(image, _) = await loader.preview(for: .init(id: id, detail: detail, targetLongEdge: edge)) {
+                        if case let .image(image, _) = await loader.preview(for: .init(id: id, detail: detail, targetLongEdge: edge, defaultLook: false)) {
                             shown = "\(image.width)x\(image.height)"
                         }
                     }
@@ -310,7 +310,7 @@ extension AppKitWindowTests {
             await withTaskGroup(of: Void.self) { group in
                 for (index, url) in urls.enumerated() {
                     group.addTask {
-                        _ = try? await ImageRenderer.background.render(url, longEdge: ThumbnailStore.previewMaxPixelSize) { rendered in
+                        _ = try? await ImageRenderer.background.render(url, longEdge: ThumbnailStore.previewMaxPixelSize, defaultLook: false) { rendered in
                             (try? ThumbnailStore.stagePreview(rendered.image, finalRelativeName: "\(index).heic", in: staging)) != nil
                         }
                     }

@@ -242,16 +242,19 @@ struct CatalogStoreEditRecipeTests {
     }
 }
 
-private func stagedProducts(
+/// Products of `revision` staged in `directory`, drawn under Settings' `defaultLook`.
+func stagedProducts(
     for id: MediaAssetID,
     revision: Int64,
     result: EditRecipeMutationResult,
-    in directory: URL
+    in directory: URL,
+    defaultLook: Bool = true
 ) throws -> RenderedEditProducts {
     let image = try #require(gradientImage(width: 48, height: 32))
     return try RenderedEditProducts(
         id: id,
         revision: revision,
+        defaultLook: defaultLook,
         sourceSize: result.sourceSize,
         sourceMTimeSeconds: result.sourceMTimeSeconds,
         thumbnail: ThumbnailStore.stage(image, finalRelativeName: ThumbnailStore.relativeName(for: id), in: directory),

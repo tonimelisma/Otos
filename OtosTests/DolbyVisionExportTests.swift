@@ -282,7 +282,7 @@ struct DolbyVisionExportTests {
             libraryRootPath: CatalogPath.normalizedExistingDirectoryPath(for: directory),
             relativePath: MediaRelativePath(rawValue: url.lastPathComponent)
         )
-        return EditedMediaItem(id: id, isVideo: true, recipe: .neutral, sourceSize: nil)
+        return EditedMediaItem(id: id, isVideo: true, recipe: .neutral, sourceSize: nil, defaultLook: false)
     }
 
     private func expectOriginalPlusDolbyVision(original: URL, exported: URL, level: Int) async throws {

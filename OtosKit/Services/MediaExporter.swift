@@ -11,8 +11,9 @@ import Foundation
 /// 2. The file is written into a scratch folder the system keeps on the destination's
 ///    volume (`itemReplacementDirectory`), never into the destination itself, so a crash
 ///    leaves nothing half-written or hidden in the person's folder:
-///    - a photo as JPEG or HEIC: rendered with its edit, scaled down to the long edge when
-///      one is set, through `MediaFileWriter` (the same writer a hand-off uses);
+///    - a photo as JPEG or HEIC: rendered as Otos shows it — its edit, and a RAW's default
+///      look (ADR 0073) — scaled down to the long edge when one is set, through
+///      `MediaFileWriter` (the same writer a hand-off uses);
 ///    - a photo as Original, or a video as Original: the original's bytes;
 ///    - a video through `MediaFileWriter.writeVideo` (ADR 0069): an edited one re-encoded
 ///      in the source's own format, a trimmed one or one whose location is removed cut from
@@ -193,7 +194,7 @@ nonisolated enum MediaExporter {
             }
         } else if let rendered = settings.format.renderedType {
             let image = try await ImageRenderer.background.render(
-                original, longEdge: settings.outputLongEdge, recipe: item.recipe
+                original, longEdge: settings.outputLongEdge, recipe: item.recipe, defaultLook: item.defaultLook
             ).image
             // The uncompressed size bounds the encoded file from above.
             try requireRoom(Int64(image.width) * Int64(image.height) * 3, onVolumeOf: folder, volumeCapacity)

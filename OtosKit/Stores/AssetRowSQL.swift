@@ -77,9 +77,24 @@ nonisolated enum AssetRowSQL {
     WHERE \(AssetKey.exactText()) AND media_choice <> ?
     """
 
-    static let editRecipeSQL = """
-    SELECT edit_recipe_json, edit_revision FROM media_asset
-    WHERE \(AssetKey.exactText())
+    /// An item's saved edit and Settings' default look, read together (`RenderingEdit`): one
+    /// row whether or not the item exists, its recipe columns NULL when it does not.
+    static let renderingEditSQL = """
+    SELECT d.applies AS default_look, m.edit_recipe_json, m.edit_revision
+    FROM default_look AS d LEFT JOIN media_asset AS m ON \(AssetKey.exactText("m"))
+    """
+
+    static let defaultLookSQL = "SELECT applies FROM default_look"
+
+    static let writeDefaultLookSQL = "UPDATE default_look SET applies = ? WHERE applies <> ?"
+
+    /// The renderings Settings' default look is drawn into (ADR 0073): every RAW Otos rendered
+    /// whose recipe does not name a look of its own. Released, enrichment draws each again;
+    /// its current images stay until that rendering lands.
+    static let releaseDefaultLookRenderingsSQL = """
+    UPDATE media_asset SET rendered_source_size = NULL, rendered_source_mtime = NULL
+    WHERE best_kind = 'raw' AND rendered_source_size IS NOT NULL
+      AND (edit_recipe_json IS NULL OR json_extract(edit_recipe_json, '$.defaultLook') IS NULL)
     """
 
     static let editRecipeRowSQL = """

@@ -43,7 +43,9 @@ struct HotAssetTableMigrationTests {
             """).map { SignatureBefore(path: $0[0], hash: $0[1], gray: $0[2], current: $0[3]) }
         }
 
-        try CatalogStore.migrator.migrate(queue)
+        // Up to v86: v87 releases every rendered RAW's rendering (ADR 0073), which this catalog's
+        // RAW row would show as a changed row, though v71 kept it.
+        try CatalogStore.migrator.migrate(queue, upTo: CatalogSchema.videoSourceMigrationIdentifier)
 
         try await queue.read { db in
             let after = try Self.snapshot(db, children: children)

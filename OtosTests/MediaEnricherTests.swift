@@ -42,7 +42,7 @@ struct MediaEnricherTests {
             relativePath: MediaRelativePath(rawValue: "a.jpg")
         )
 
-        let outcome = await enricher.enrich(id, .localFile(url), 100, 1000, [.metadata, .rendering, .hash], nil)
+        let outcome = await enricher.enrich(id, .localFile(url), 100, 1000, [.metadata, .rendering, .hash], .noEdit)
         guard case let .complete(result) = outcome else {
             Issue.record("expected .complete, got \(outcome)")
             return
@@ -76,7 +76,7 @@ struct MediaEnricherTests {
             relativePath: MediaRelativePath(rawValue: "a.heic")
         )
         let outcome = await enricher.enrich(
-            id, .localFile(fixtureDirectory.appending(path: "ios-heic-offset-date.heic")), 100, 1000, [.metadata, .rendering, .hash], nil
+            id, .localFile(fixtureDirectory.appending(path: "ios-heic-offset-date.heic")), 100, 1000, [.metadata, .rendering, .hash], .noEdit
         )
         guard case let .complete(result) = outcome else {
             Issue.record("expected .complete, got \(outcome)")
@@ -106,7 +106,7 @@ struct MediaEnricherTests {
         )
         let outcome = await enricher.enrich(
             id, .localFile(fixtureDirectory.appending(path: "ios-heic-offset-date.heic")), 100, 1000,
-            [.metadata, .provisionalThumbnail], nil
+            [.metadata, .provisionalThumbnail], .noEdit
         )
         guard case let .complete(result) = outcome else {
             Issue.record("expected .complete, got \(outcome)")
@@ -129,7 +129,8 @@ struct MediaEnricherTests {
         let outcome = await enricher.enrich(
             MediaAssetID(libraryRootPath: LibraryRootPath(rawValue: "/Volumes/CARD"), relativePath: MediaRelativePath(rawValue: "a.jpg")),
             .localFile(fixtureDirectory.appending(path: "jpeg-exif-offset-date.jpg")), 100, 1000,
-            [.metadata, .provisionalThumbnail], StoredEditRecipe(recipe: edited, revision: 1)
+            [.metadata, .provisionalThumbnail],
+            RenderingEdit(stored: StoredEditRecipe(recipe: edited, revision: 1), defaultLook: false)
         )
         guard case let .complete(result) = outcome else {
             Issue.record("expected .complete, got \(outcome)")
@@ -149,7 +150,7 @@ struct MediaEnricherTests {
         let outcome = await enricher.enrich(
             MediaAssetID(libraryRootPath: LibraryRootPath(rawValue: "/Lib"), relativePath: MediaRelativePath(rawValue: "a.heic")),
             .localFile(fixtureDirectory.appending(path: "ios-heic-offset-date.heic")), 100, 1000,
-            [.rendering], nil
+            [.rendering], .noEdit
         )
         guard case let .complete(result) = outcome else {
             Issue.record("expected .complete, got \(outcome)")
@@ -173,7 +174,7 @@ struct MediaEnricherTests {
             libraryRootPath: LibraryRootPath(rawValue: "/Lib"),
             relativePath: MediaRelativePath(rawValue: "turned.heic")
         )
-        let outcome = await enricher.enrich(id, .localFile(file), 100, 1000, [.metadata, .rendering, .hash], nil)
+        let outcome = await enricher.enrich(id, .localFile(file), 100, 1000, [.metadata, .rendering, .hash], .noEdit)
         guard case let .complete(result) = outcome else {
             Issue.record("expected .complete, got \(outcome)")
             return
@@ -262,7 +263,7 @@ struct MediaEnricherTests {
             relativePath: MediaRelativePath(rawValue: "a.mov")
         )
         let outcome = await enricher.enrich(
-            id, .localFile(fixtureDirectory.appending(path: "mov-no-embedded-capture-date.mov")), 100, 1000, [.metadata, .rendering, .hash], nil
+            id, .localFile(fixtureDirectory.appending(path: "mov-no-embedded-capture-date.mov")), 100, 1000, [.metadata, .rendering, .hash], .noEdit
         )
         guard case let .complete(result) = outcome else {
             Issue.record("expected .complete, got \(outcome)")
@@ -285,7 +286,7 @@ struct MediaEnricherTests {
             relativePath: MediaRelativePath(rawValue: "broken.jpg")
         )
 
-        let outcome = await enricher.enrich(id, .localFile(stubURL), 0, 1000, [.metadata, .rendering, .hash], nil)
+        let outcome = await enricher.enrich(id, .localFile(stubURL), 0, 1000, [.metadata, .rendering, .hash], .noEdit)
         guard case let .complete(result) = outcome else {
             Issue.record("expected .complete for zero-byte stub, got \(outcome)")
             return
@@ -308,7 +309,7 @@ struct MediaEnricherTests {
             relativePath: MediaRelativePath(rawValue: "gone.jpg")
         )
 
-        let outcome = await enricher.enrich(id, .localFile(missing), 100, 1000, [.metadata, .rendering, .hash], nil)
+        let outcome = await enricher.enrich(id, .localFile(missing), 100, 1000, [.metadata, .rendering, .hash], .noEdit)
         guard case .notMaterialized = outcome else {
             Issue.record("expected .notMaterialized for a missing file, got \(outcome)")
             return
@@ -332,7 +333,7 @@ struct MediaEnricherTests {
             .localFile(url),
             100,
             1000,
-            [.metadata, .rendering, .hash], nil
+            [.metadata, .rendering, .hash], .noEdit
         )
         guard case .notMaterialized = outcome else {
             Issue.record("expected notMaterialized, got \(outcome)")
@@ -359,7 +360,7 @@ struct MediaEnricherTests {
             .localFile(url),
             100,
             1000,
-            [.metadata, .rendering, .hash], nil
+            [.metadata, .rendering, .hash], .noEdit
         )
         guard case .notMaterialized = outcome else {
             Issue.record("expected notMaterialized, got \(outcome)")
@@ -385,7 +386,7 @@ struct MediaEnricherTests {
             .localFile(fixtureDirectory.appending(path: "jpeg-exif-offset-date.jpg")),
             100,
             1000,
-            [.metadata, .rendering, .hash], nil
+            [.metadata, .rendering, .hash], .noEdit
         )
         guard case .complete = outcome else {
             Issue.record("expected complete enrichment, got \(outcome)")
@@ -416,7 +417,7 @@ struct MediaEnricherTests {
             relativePath: MediaRelativePath(rawValue: "a.jpg")
         )
 
-        let outcome = await enricher.enrich(id, .localFile(url), 100, 1000, .metadata, nil)
+        let outcome = await enricher.enrich(id, .localFile(url), 100, 1000, .metadata, .noEdit)
         guard case let .complete(result) = outcome else {
             Issue.record("expected .complete for removable source, got \(outcome)")
             return
@@ -442,7 +443,7 @@ struct MediaEnricherTests {
             relativePath: MediaRelativePath(rawValue: "a.jpg")
         )
 
-        let outcome = await enricher.enrich(id, .localFile(url), 100, 1000, .hash, nil)
+        let outcome = await enricher.enrich(id, .localFile(url), 100, 1000, .hash, .noEdit)
 
         guard case let .hashed(result) = outcome else {
             Issue.record("expected .hashed for a digest-only claim, got \(outcome)")

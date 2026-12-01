@@ -127,7 +127,7 @@ struct OriginalsReadOnlyTests {
             status: { _ in .materialized },
             materializationRequester: ClosureMaterializationRequester(status: { _ in .materialized }) { _ in .testMaterialized }
         )
-        _ = await loader.preview(for: .init(id: id, detail: nil, targetLongEdge: 256))
+        _ = await loader.preview(for: .init(id: id, detail: nil, targetLongEdge: 256, defaultLook: false))
         try assertUnchanged(before, root: root)
     }
 
@@ -153,7 +153,7 @@ struct OriginalsReadOnlyTests {
             .localFile(root.appending(path: "photo.jpg")),
             100,
             1000,
-            [.metadata, .rendering, .hash], nil
+            [.metadata, .rendering, .hash], .noEdit
         )
         guard case .complete = outcome else {
             Issue.record("Expected enrichment to complete, got \(outcome)")

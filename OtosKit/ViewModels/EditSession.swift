@@ -120,10 +120,12 @@ nonisolated enum EditRenderRequest: Sendable {
     /// The panel has a new target: open it, report its facts, and count the histogram of
     /// `recipe` — its saved edit — rendered.
     /// `videoTime` is the frame of a video to open, in seconds; nil for a still.
-    case open(id: MediaAssetID, sourceSize: Int64?, videoTime: Double?, recipe: EditRecipe, sequence: UInt64)
+    /// `defaultLook` is Settings' default look when the request was made (ADR 0073).
+    case open(id: MediaAssetID, sourceSize: Int64?, videoTime: Double?, recipe: EditRecipe, defaultLook: Bool, sequence: UInt64)
     case render(
         id: MediaAssetID,
         recipe: EditRecipe,
+        defaultLook: Bool,
         sourceSize: Int64?,
         videoTime: Double?,
         sequence: UInt64,
@@ -167,8 +169,9 @@ nonisolated enum EditLaneCommand: Sendable {
     /// The white balance picker was clicked at `point`, a fraction of the photo as shown
     /// (edited with `shown`) from its top-left corner.
     case pickNeutral(id: MediaAssetID, point: CGPoint, shown: EditRecipe, sourceSize: Int64?, videoTime: Double?)
-    /// Auto was chosen for the photo or video edited with `shown` (ADR 0068).
-    case auto(id: MediaAssetID, shown: EditRecipe, sourceSize: Int64?, isVideo: Bool)
+    /// Auto was chosen for the photo or video edited with `shown` (ADR 0068), drawn under
+    /// Settings' default look `defaultLook` (ADR 0073).
+    case auto(id: MediaAssetID, shown: EditRecipe, defaultLook: Bool, sourceSize: Int64?, isVideo: Bool)
 }
 
 /// What Auto straighten can do for the photo the panel edits.
@@ -259,6 +262,8 @@ final class EditSession {
         let forgetFullResolutionRequest: @MainActor (MediaAssetID) -> Void
         let publishUndoState: @MainActor () -> Void
         let revealUndoneChange: @MainActor ([MediaAssetID]) -> Void
+        /// Settings ▸ General's default look (ADR 0073), which a photo's own choice overrides.
+        let defaultLook: @MainActor () -> Bool
     }
 
     /// The one still photo the panel edits; nil disables its controls.
@@ -460,6 +465,28 @@ final class EditSession {
         ])
     }
 
+    /// A RAW's Default Look checkbox (ADR 0073): whether this photo is drawn with its default
+    /// look. Chosen as Settings has it, the photo follows Settings again (the recipe holds no
+    /// choice); otherwise the photo keeps its own. One step, `Default Look`.
+    func setDefaultLook(_ shown: Bool) {
+        guard canEdit, editPhotoFacts?.isRAW == true else { return }
+        let setting = window.defaultLook()
+        let choice: Bool? = shown == setting ? nil : shown
+        guard editDraft.defaultLook != choice else { return }
+        editDraft.defaultLook = choice
+        requestLiveEditRender()
+        commitEdit(actionName: "Default Look")
+        OtosLog.ui.noticeOperation("edit.defaultLook", phase: "chosen", fields: [
+            "shown": "\(shown)", "setting": "\(setting)", "choice": choice.map { "\($0)" } ?? "followsSettings",
+        ])
+    }
+
+    /// Whether the photo the panel edits is drawn with its default look: its own choice, else
+    /// Settings'.
+    var showsDefaultLook: Bool {
+        DefaultLook.isOn(editDraft, setting: window.defaultLook())
+    }
+
     /// The Optics section's Lens Correction checkbox.
     func setLensCorrection(_ enabled: Bool) {
         guard canEdit, editDraft.lensCorrection != enabled else { return }
@@ -509,7 +536,7 @@ final class EditSession {
         readingAuto = target.id
         submittedEditCommandCount += 1
         editCommandContinuation.yield(.auto(
-            id: target.id, shown: editDraft, sourceSize: target.sourceSize, isVideo: target.isVideo
+            id: target.id, shown: editDraft, defaultLook: window.defaultLook(), sourceSize: target.sourceSize, isVideo: target.isVideo
         ))
         OtosLog.ui.noticeOperation("edit.auto", phase: "requested", fields: [
             "id": target.id.relativePath.rawValue, "video": "\(target.isVideo)",
@@ -599,7 +626,8 @@ final class EditSession {
         editLivePreview = nil
         editHistogram = nil
         editRenderContinuation.yield(.open(
-            id: id, sourceSize: detail.byteSize, videoTime: videoFrameTime, recipe: saved, sequence: editRenderRequested
+            id: id, sourceSize: detail.byteSize, videoTime: videoFrameTime, recipe: saved,
+            defaultLook: window.defaultLook(), sequence: editRenderRequested
         ))
         if isCropping {
             requestLiveEditRender()
@@ -810,6 +838,7 @@ final class EditSession {
         editRenderContinuation.yield(.render(
             id: target.id,
             recipe: shownRecipe,
+            defaultLook: window.defaultLook(),
             sourceSize: target.sourceSize,
             videoTime: videoFrameTime,
             sequence: editRenderRequested,
@@ -818,14 +847,16 @@ final class EditSession {
         ))
     }
 
-    /// Renders the open photo without its edit, for Show Original.
+    /// Renders the open photo without its edit, for Show Original. Its own default look choice
+    /// stays, as a video's source does: it says how the recording is drawn (ADR 0073).
     func requestOriginalRender() {
         guard let target = editTarget else { return }
         drawVideoEdit()
         editRenderRequested &+= 1
         editRenderContinuation.yield(.render(
             id: target.id,
-            recipe: .neutral,
+            recipe: EditRecipe(defaultLook: editDraft.defaultLook),
+            defaultLook: window.defaultLook(),
             sourceSize: target.sourceSize,
             videoTime: videoFrameTime,
             sequence: editRenderRequested,
@@ -928,7 +959,7 @@ final class EditSession {
                 switch request {
                 case .close:
                     await pipeline.renderer.close()
-                case let .open(id, sourceSize, videoTime, recipe, sequence):
+                case let .open(id, sourceSize, videoTime, recipe, defaultLook, sequence):
                     let opened: OpenedEditPhoto
                     switch await pipeline.open(id, sourceSize: sourceSize, videoTime: videoTime) {
                     case let .success(photo):
@@ -938,14 +969,18 @@ final class EditSession {
                         continue
                     }
                     self?.publishOpenedPhoto(id: id, opened)
-                    let rendered = await pipeline.liveImage(id, recipe: recipe, sourceSize: sourceSize, videoTime: videoTime)
+                    let rendered = await pipeline.liveImage(
+                        id, recipe: recipe, defaultLook: defaultLook, sourceSize: sourceSize, videoTime: videoTime
+                    )
                     guard case let .success(live) = rendered else { continue }
                     let histogram = await EditHistogram.count(live.image.cgImage)
                     self?.publishHistogram(id: id, histogram, sequence: sequence)
-                case let .render(id, recipe, sourceSize, videoTime, sequence, purpose, requestedAt):
+                case let .render(id, recipe, defaultLook, sourceSize, videoTime, sequence, purpose, requestedAt):
                     let startedAt = ContinuousClock.now
                     let live: (image: DisplayImage, opened: OpenedEditPhoto)
-                    switch await pipeline.liveImage(id, recipe: recipe, sourceSize: sourceSize, videoTime: videoTime) {
+                    switch await pipeline.liveImage(
+                        id, recipe: recipe, defaultLook: defaultLook, sourceSize: sourceSize, videoTime: videoTime
+                    ) {
                     case let .success(rendered):
                         live = rendered
                     case let .failure(failure):
@@ -995,8 +1030,10 @@ final class EditSession {
                         self?.applyPickedWhiteBalance(id: id, whiteBalance)
                     }
                     continue
-                case let .auto(id, shown, sourceSize, isVideo):
-                    let reading = await pipeline.autoAdjustment(id, shown: shown, sourceSize: sourceSize, isVideo: isVideo)
+                case let .auto(id, shown, defaultLook, sourceSize, isVideo):
+                    let reading = await pipeline.autoAdjustment(
+                        id, shown: shown, defaultLook: defaultLook, sourceSize: sourceSize, isVideo: isVideo
+                    )
                     self?.applyAutoReading(id: id, shown: shown, reading)
                     continue
                 case let .save(save):
@@ -1254,6 +1291,7 @@ nonisolated struct EditPipeline: Sendable {
     func liveImage(
         _ id: MediaAssetID,
         recipe: EditRecipe,
+        defaultLook: Bool,
         sourceSize: Int64?,
         videoTime: Double?
     ) async -> Result<(image: DisplayImage, opened: OpenedEditPhoto), EditOpenFailure> {
@@ -1269,7 +1307,7 @@ nonisolated struct EditPipeline: Sendable {
             } else {
                 try await renderer.open(id.fileURL)
             }
-            let image = try await renderer.render(id.fileURL, recipe: recipe)
+            let image = try await renderer.render(id.fileURL, recipe: recipe, defaultLook: defaultLook)
             return .success((image, opened))
         } catch {
             OtosLog.rendering.errorOperation("render.liveEdit", phase: "failed", fields: [
@@ -1279,7 +1317,8 @@ nonisolated struct EditPipeline: Sendable {
         }
     }
 
-    /// Renders the saved recipe's products, unless a newer save has already replaced it.
+    /// Renders the saved recipe's products, unless a newer save has already replaced it, under
+    /// Settings' default look as the catalog holds it, which the products name (ADR 0073).
     /// A render that cannot happen hands the photo to enrichment.
     @concurrent
     func products(
@@ -1291,7 +1330,8 @@ nonisolated struct EditPipeline: Sendable {
             return nil
         }
         do {
-            guard try await store.windowReads.editRecipe(for: id)?.revision == saved.revision else {
+            let edit = try await store.windowReads.renderingEdit(for: id)
+            guard edit.stored?.revision == saved.revision else {
                 OtosLog.rendering.debugOperation("render.editProducts", phase: "superseded", fields: [
                     "id": id.relativePath.rawValue, "revision": "\(saved.revision)",
                 ])
@@ -1314,12 +1354,13 @@ nonisolated struct EditPipeline: Sendable {
                 }
                 image = shown
             } else {
-                image = try await renderer.render(id.fileURL, recipe: saved.recipe)
+                image = try await renderer.render(id.fileURL, recipe: saved.recipe, defaultLook: edit.defaultLook)
             }
             let rendered = try await RenderedEditImages.staging(image, id: id, directory: directory)
             return (rendered.image, RenderedEditProducts(
                 id: id,
                 revision: saved.revision,
+                defaultLook: edit.defaultLook,
                 sourceSize: result.sourceSize,
                 sourceMTimeSeconds: result.sourceMTimeSeconds,
                 thumbnail: rendered.thumbnail,
@@ -1365,7 +1406,13 @@ nonisolated struct EditPipeline: Sendable {
     /// Auto for the photo or video edited with `shown` (ADR 0068), or nil when it cannot be read:
     /// a video's 48 frames, or the open photo through the live renderer, which holds its RAW.
     @concurrent
-    func autoAdjustment(_ id: MediaAssetID, shown: EditRecipe, sourceSize: Int64?, isVideo: Bool) async -> AutoAdjustmentReading? {
+    func autoAdjustment(
+        _ id: MediaAssetID,
+        shown: EditRecipe,
+        defaultLook: Bool,
+        sourceSize: Int64?,
+        isVideo: Bool
+    ) async -> AutoAdjustmentReading? {
         guard await materialization.ensureLocal(.init(
             id: id, sourceSize: sourceSize, isVideo: isVideo, priority: .interactive
         )).isLocal else {
@@ -1374,7 +1421,7 @@ nonisolated struct EditPipeline: Sendable {
         do {
             let reading = isVideo
                 ? try await VideoAutoAdjustment.read(id.fileURL, recipe: shown)
-                : try await renderer.autoAdjustment(id.fileURL, recipe: shown)
+                : try await renderer.autoAdjustment(id.fileURL, recipe: shown, defaultLook: defaultLook)
             if reading == nil {
                 OtosLog.rendering.noticeOperation("edit.auto", phase: "skipped", fields: [
                     "id": id.relativePath.rawValue, "reason": "photoLeft",

@@ -147,7 +147,7 @@ nonisolated enum VideoAutoAdjustment {
                 mosaic,
                 toward: apple.applied(to:),
                 sliders: sliders,
-                start: AutoAdjustmentFit.start(apple, sliders),
+                start: fit.start(apple, sliders),
                 base: base,
                 longEdge: .infinity,
                 faces: apple

@@ -303,7 +303,7 @@ actor HandOffPreparer {
             switch item.handOffForm {
             case .renderedStill:
                 let rendered = try await ImageRenderer.interactive.render(
-                    item.id.fileURL, longEdge: nil, recipe: item.recipe
+                    item.id.fileURL, longEdge: nil, recipe: item.recipe, defaultLook: item.defaultLook
                 )
                 try Task.checkCancellation()
                 try await MediaFileWriter.writeImage(
@@ -406,7 +406,8 @@ actor HandOffPreparer {
     /// `<directory>/<digest of path and recipe>/<original name>.jpg` (or `.mov`): one file
     /// per photo and recipe, named as the original so the receiver sees a familiar name.
     nonisolated static func preparedURL(for item: EditedMediaItem, in directory: URL) throws -> URL {
-        let key = try item.id.fileURL.path(percentEncoded: false) + "\n" + CatalogStore.editRecipeJSON(item.recipe)
+        // Keyed by the recipe as drawn, so a RAW with and without its default look are two files.
+        let key = try item.id.fileURL.path(percentEncoded: false) + "\n" + CatalogStore.editRecipeJSON(item.drawnRecipe)
         let digest = SHA256.hash(data: Data(key.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
         return directory
             .appending(path: digest, directoryHint: .isDirectory)

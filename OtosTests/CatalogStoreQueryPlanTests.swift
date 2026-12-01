@@ -1587,7 +1587,7 @@ extension CatalogStoreQueryPlanTests {
             ("AssetRowSQL.restoredRowIsBackSQL", AssetRowSQL.restoredRowIsBackSQL),
             ("AssetRowSQL.mediaChoiceSQL", AssetRowSQL.mediaChoiceSQL),
             ("AssetRowSQL.changeMediaChoiceSQL", AssetRowSQL.changeMediaChoiceSQL),
-            ("AssetRowSQL.editRecipeSQL", AssetRowSQL.editRecipeSQL),
+            ("AssetRowSQL.renderingEditSQL", AssetRowSQL.renderingEditSQL),
             ("AssetRowSQL.editRecipeRowSQL", AssetRowSQL.editRecipeRowSQL),
             ("AssetEnrichmentSQL.renderedEditRowSQL", AssetEnrichmentSQL.renderedEditRowSQL),
             ("AssetEnrichmentSQL.writeRenderedEditProductsSQL", AssetEnrichmentSQL.writeRenderedEditProductsSQL),

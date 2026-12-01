@@ -116,8 +116,8 @@ struct CatalogStoreSchemaMigrationTests {
         let run = try CatalogStore.applyPendingMigrations(queue) { step, total in
             steps.record("\(step)/\(total)")
         }
-        #expect(steps.recorded == (1 ... 24).map { "\($0)/24" })
-        #expect(run.applied == 24)
+        #expect(steps.recorded == (1 ... 25).map { "\($0)/25" })
+        #expect(run.applied == 25)
         let applied = try await queue.read { db in try CatalogStore.migrator.appliedIdentifiers(db) }
         #expect(applied == Set(CatalogStore.knownMigrationIdentifiers))
 
@@ -151,8 +151,8 @@ struct CatalogStoreSchemaMigrationTests {
         let run = try CatalogStore.applyPendingMigrations(queue) { step, total in
             steps.record("\(step)/\(total)")
         }
-        #expect(steps.recorded == (1 ... 24).map { "\($0)/24" })
-        #expect(run.applied == 24)
+        #expect(steps.recorded == (1 ... 25).map { "\($0)/25" })
+        #expect(run.applied == 25)
     }
 
     private final class StepLog: Sendable {
@@ -372,6 +372,7 @@ struct CatalogStoreSchemaMigrationTests {
             CatalogSchema.sourceUnreadHiddenMigrationIdentifier,
             CatalogSchema.mirrorPairOnePhotoMigrationIdentifier,
             CatalogSchema.videoSourceMigrationIdentifier,
+            CatalogSchema.defaultLookMigrationIdentifier,
         ])
         #expect(columns.contains("file_identifier"))
         #expect(rows == 1)
@@ -953,6 +954,37 @@ struct CatalogStoreSchemaMigrationTests {
         #expect(try migrated["slog.MOV"] == CatalogStore.editRecipeJSON(EditRecipe(trimStart: 1.5, source: .log(sLog3))))
         #expect(migrated["plain.MOV"] == stored["plain.MOV"])
         #expect(migrated["unedited.MOV"] == .some(nil))
+    }
+
+    // Validates: APP-109
+    /// v87 (ADR 0073): the catalog holds Settings' default look, on, and every RAW Otos rendered
+    /// is released once so enrichment draws it with the look. Other rows are untouched.
+    @Test func theDefaultLookMigrationTurnsTheLookOnAndReleasesRenderedRAWs() async throws {
+        let databaseURL = try makeTestDirectory().appending(path: "db/catalog.sqlite")
+        try FileManager.default.createDirectory(at: databaseURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let queue = try makeTestDatabaseQueue(path: databaseURL.path(percentEncoded: false))
+        try CatalogStore.migrator.migrate(queue, upTo: CatalogSchema.videoSourceMigrationIdentifier)
+        try await queue.write { db in
+            try db.execute(sql: "INSERT INTO library_root (id, path, kind) VALUES (1, '/Pictures', 'library')")
+            for (path, kind, rendered) in [("a.ARW", "raw", true), ("b.ARW", "raw", false), ("c.JPG", "image", true)] {
+                try db.execute(sql: """
+                INSERT INTO media_asset (library_root_id, relative_path, name_sort_key, name, kind, byte_size,
+                                         rendered_source_size, rendered_source_mtime)
+                VALUES (1, ?, ?, ?, ?, 100, ?, ?)
+                """, arguments: [path, path.lowercased(), path, kind, rendered ? 100 : nil, rendered ? 1_600_000_000 : nil])
+            }
+        }
+        try CatalogStore.migrator.migrate(queue)
+
+        let (applies, rendered) = try await queue.read { db in
+            try (
+                Bool.fetchOne(db, sql: "SELECT applies FROM default_look"),
+                Row.fetchAll(db, sql: "SELECT relative_path, rendered_source_size FROM media_asset")
+                    .reduce(into: [String: Bool]()) { $0[$1["relative_path"]] = ($1["rendered_source_size"] as Int64?) != nil }
+            )
+        }
+        #expect(applies == true)
+        #expect(rendered == ["a.ARW": false, "b.ARW": false, "c.JPG": true])
     }
 
     /// A row a pair migration test writes before migrating.

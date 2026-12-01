@@ -763,5 +763,11 @@
   },
   {
     "migration": "v86_video_source_choice"
+  },
+  {
+    "migration": "v87_default_look",
+    "tables": {
+      "default_look": "CREATE TABLE default_look (applies INTEGER NOT NULL CHECK (applies IN (0, 1)))"
+    }
   }
 ]

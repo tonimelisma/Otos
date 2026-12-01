@@ -179,7 +179,7 @@ struct VideoFaceTests {
         let size = Int64(file.count)
 
         let stopped = await enricher.enrich(
-            id, .remoteRanges(Self.reader(serving: file, answering: 1), relativePath: id.relativePath), size, 1000, [.videoFaces], nil
+            id, .remoteRanges(Self.reader(serving: file, answering: 1), relativePath: id.relativePath), size, 1000, [.videoFaces], .noEdit
         )
         guard case .unanswered = stopped else {
             Issue.record("expected .unanswered, got \(stopped)")
@@ -187,7 +187,7 @@ struct VideoFaceTests {
         }
 
         let answered = await enricher.enrich(
-            id, .remoteRanges(Self.reader(serving: file), relativePath: id.relativePath), size, 1000, [.videoFaces], nil
+            id, .remoteRanges(Self.reader(serving: file), relativePath: id.relativePath), size, 1000, [.videoFaces], .noEdit
         )
         guard case let .complete(result) = answered else {
             Issue.record("expected .complete, got \(answered)")
@@ -274,7 +274,7 @@ struct VideoFaceTests {
         #expect(analysed.withLock { $0 } < VideoFaceReader.samples.count)
         let enricher = try MediaEnricher.live(thumbnailDirectory: makeTestDirectory(), analyzeFaces: { _ in Self.analysis([]) })
         let id = MediaAssetID(libraryRootPath: LibraryRootPath(rawValue: "/Account"), relativePath: MediaRelativePath(rawValue: "abc/clip.mov"))
-        let outcome = await enricher.enrich(id, .remoteRanges(reader, relativePath: id.relativePath), Int64(data.count), 1000, [.videoFaces], nil)
+        let outcome = await enricher.enrich(id, .remoteRanges(reader, relativePath: id.relativePath), Int64(data.count), 1000, [.videoFaces], .noEdit)
         guard case .unanswered = outcome else {
             Issue.record("expected .unanswered, got \(outcome)")
             return
@@ -505,7 +505,7 @@ extension VideoFaceTests {
                 readinessChecker: TestEnrichmentReadinessChecker(result: .materialized),
                 analyzeFaces: { _ in throw failure }
             )
-            let outcome = await enricher.enrich(id, .localFile(video), size, 1000, [.metadata, .rendering, .hash, .videoFaces], nil)
+            let outcome = await enricher.enrich(id, .localFile(video), size, 1000, [.metadata, .rendering, .hash, .videoFaces], .noEdit)
             guard case let .facesUnread(result, unread) = outcome else {
                 Issue.record("expected .facesUnread, got \(outcome)")
                 continue
@@ -634,7 +634,7 @@ extension VideoFaceTests {
         let video = URL(fileURLWithPath: fixture.rootPath.rawValue, isDirectory: true).appending(path: "clip.mov")
 
         let outcome = await enricher.enrich(
-            fixture.id, .localFile(video), asset.byteSize, MediaAsset.mtimeSeconds(asset.contentModifiedAt), [.videoFaces], nil
+            fixture.id, .localFile(video), asset.byteSize, MediaAsset.mtimeSeconds(asset.contentModifiedAt), [.videoFaces], .noEdit
         )
 
         guard case let .complete(result) = outcome else {
@@ -665,7 +665,7 @@ extension VideoFaceTests {
         )
         let id = MediaAssetID(libraryRootPath: LibraryRootPath(rawValue: directory.path), relativePath: MediaRelativePath(rawValue: "clip.mov"))
 
-        let outcome = await enricher.enrich(id, .localFile(video), 100, 1000, [.videoFaces], nil)
+        let outcome = await enricher.enrich(id, .localFile(video), 100, 1000, [.videoFaces], .noEdit)
 
         guard case let .complete(result) = outcome else {
             Issue.record("expected .complete, got \(outcome)")
@@ -744,9 +744,9 @@ extension VideoFaceTests {
         let account = MediaAssetID(libraryRootPath: LibraryRootPath(rawValue: "/Account"), relativePath: MediaRelativePath(rawValue: "abc/clip.mov"))
 
         let outcomes = await [
-            enricher.enrich(local, .localFile(video), Int64(file.count), 1000, [.videoFaces], nil),
+            enricher.enrich(local, .localFile(video), Int64(file.count), 1000, [.videoFaces], .noEdit),
             enricher.enrich(
-                account, .remoteRanges(Self.reader(serving: file), relativePath: account.relativePath), Int64(file.count), 1000, [.videoFaces], nil
+                account, .remoteRanges(Self.reader(serving: file), relativePath: account.relativePath), Int64(file.count), 1000, [.videoFaces], .noEdit
             ),
         ]
 

@@ -12,9 +12,9 @@ struct EditRenderingTests {
         let url = try makeTestDirectory().appending(path: "gradient.jpg")
         try writeGradientJPEG(to: url)
 
-        let neutral = try await ImageRenderer.interactive.render(url, longEdge: nil)
-        let brighter = try await ImageRenderer.interactive.render(url, longEdge: nil, recipe: EditRecipe(exposure: 1))
-        let darker = try await ImageRenderer.interactive.render(url, longEdge: nil, recipe: EditRecipe(exposure: -1))
+        let neutral = try await ImageRenderer.interactive.render(url, longEdge: nil, defaultLook: false)
+        let brighter = try await ImageRenderer.interactive.render(url, longEdge: nil, recipe: EditRecipe(exposure: 1), defaultLook: false)
+        let darker = try await ImageRenderer.interactive.render(url, longEdge: nil, recipe: EditRecipe(exposure: -1), defaultLook: false)
 
         let base = meanLuminance(neutral.image)
         #expect(meanLuminance(brighter.image) > base + 0.05)
@@ -30,9 +30,9 @@ struct EditRenderingTests {
         let directory = try makeTestDirectory()
         let gradient = directory.appending(path: "gradient.jpg")
         try writeGradientJPEG(to: gradient)
-        let neutral = try await ImageRenderer.interactive.render(gradient, longEdge: nil).image
-        let brighter = try await ImageRenderer.interactive.render(gradient, longEdge: nil, recipe: EditRecipe(brightness: 80)).image
-        let dimmer = try await ImageRenderer.interactive.render(gradient, longEdge: nil, recipe: EditRecipe(brightness: -80)).image
+        let neutral = try await ImageRenderer.interactive.render(gradient, longEdge: nil, defaultLook: false).image
+        let brighter = try await ImageRenderer.interactive.render(gradient, longEdge: nil, recipe: EditRecipe(brightness: 80), defaultLook: false).image
+        let dimmer = try await ImageRenderer.interactive.render(gradient, longEdge: nil, recipe: EditRecipe(brightness: -80), defaultLook: false).image
         let middle = CGRect(x: 41, y: 0, width: 14, height: 64)
         let base = try meanColor(neutral, in: middle).green
         #expect(try meanColor(brighter, in: middle).green > base + 0.05)
@@ -43,7 +43,8 @@ struct EditRenderingTests {
             let solid = directory.appending(path: "solid-\(Int(level)).jpg")
             try writeSolidJPEG(to: solid, red: level, green: level, blue: level)
             let bent = try await meanColor(ImageRenderer.interactive.render(
-                solid, longEdge: nil, recipe: EditRecipe(brightness: 80)
+                solid, longEdge: nil, recipe: EditRecipe(brightness: 80),
+                defaultLook: false
             ).image)
             #expect(abs(bent.green - level) < 0.02, "brightness moved \(level) to \(bent.green)")
         }
@@ -51,14 +52,16 @@ struct EditRenderingTests {
         // Black Point darkens a near-black and leaves white.
         let nearBlack = directory.appending(path: "near-black.jpg")
         try writeSolidJPEG(to: nearBlack, red: 0.12, green: 0.12, blue: 0.12)
-        let plain = try await meanColor(ImageRenderer.interactive.render(nearBlack, longEdge: nil).image)
+        let plain = try await meanColor(ImageRenderer.interactive.render(nearBlack, longEdge: nil, defaultLook: false).image)
         let deeper = try await meanColor(ImageRenderer.interactive.render(
-            nearBlack, longEdge: nil, recipe: EditRecipe(blackPoint: 100)
+            nearBlack, longEdge: nil, recipe: EditRecipe(blackPoint: 100),
+            defaultLook: false
         ).image)
         #expect(deeper.green < plain.green - 0.03)
         let white = directory.appending(path: "solid-1.jpg")
         let whiteDeeper = try await meanColor(ImageRenderer.interactive.render(
-            white, longEdge: nil, recipe: EditRecipe(blackPoint: 100)
+            white, longEdge: nil, recipe: EditRecipe(blackPoint: 100),
+            defaultLook: false
         ).image)
         #expect(whiteDeeper.green > 0.98)
     }
@@ -79,8 +82,8 @@ struct EditRenderingTests {
         let url = try makeTestDirectory().appending(path: "gradient.jpg")
         try writeGradientJPEG(to: url)
 
-        let neutral = try await ImageRenderer.interactive.render(url, longEdge: nil)
-        let contrasty = try await ImageRenderer.interactive.render(url, longEdge: nil, recipe: EditRecipe(contrast: 80))
+        let neutral = try await ImageRenderer.interactive.render(url, longEdge: nil, defaultLook: false)
+        let contrasty = try await ImageRenderer.interactive.render(url, longEdge: nil, recipe: EditRecipe(contrast: 80), defaultLook: false)
 
         #expect(toneSpread(contrasty.image) > toneSpread(neutral.image))
     }
@@ -92,9 +95,9 @@ struct EditRenderingTests {
         let url = try makeTestDirectory().appending(path: "gradient.jpg")
         try writeGradientJPEG(to: url)
 
-        let neutral = try await ImageRenderer.interactive.render(url, longEdge: nil).image
-        let lifted = try await ImageRenderer.interactive.render(url, longEdge: nil, recipe: EditRecipe(highlights: 100)).image
-        let lowered = try await ImageRenderer.interactive.render(url, longEdge: nil, recipe: EditRecipe(highlights: -100)).image
+        let neutral = try await ImageRenderer.interactive.render(url, longEdge: nil, defaultLook: false).image
+        let lifted = try await ImageRenderer.interactive.render(url, longEdge: nil, recipe: EditRecipe(highlights: 100), defaultLook: false).image
+        let lowered = try await ImageRenderer.interactive.render(url, longEdge: nil, recipe: EditRecipe(highlights: -100), defaultLook: false).image
 
         let bright = CGRect(x: 66, y: 0, width: 14, height: 64)
         let dark = CGRect(x: 0, y: 0, width: 14, height: 64)
@@ -110,8 +113,8 @@ struct EditRenderingTests {
         let url = try makeTestDirectory().appending(path: "gray.jpg")
         try writeSolidJPEG(to: url, red: 0.5, green: 0.5, blue: 0.5)
 
-        let warmer = try await ImageRenderer.interactive.render(url, longEdge: nil, recipe: EditRecipe(temperature: 50))
-        let magenta = try await ImageRenderer.interactive.render(url, longEdge: nil, recipe: EditRecipe(tint: 50))
+        let warmer = try await ImageRenderer.interactive.render(url, longEdge: nil, recipe: EditRecipe(temperature: 50), defaultLook: false)
+        let magenta = try await ImageRenderer.interactive.render(url, longEdge: nil, recipe: EditRecipe(tint: 50), defaultLook: false)
         let warm = meanColor(warmer.image)
         let tinted = meanColor(magenta.image)
         #expect(warm.red > warm.blue + 0.05)
@@ -119,9 +122,10 @@ struct EditRenderingTests {
 
         let colorURL = try makeTestDirectory().appending(path: "color.jpg")
         try writeSolidJPEG(to: colorURL, red: 0.7, green: 0.45, blue: 0.3)
-        let neutral = try await meanColor(ImageRenderer.interactive.render(colorURL, longEdge: nil).image)
+        let neutral = try await meanColor(ImageRenderer.interactive.render(colorURL, longEdge: nil, defaultLook: false).image)
         let desaturated = try await meanColor(ImageRenderer.interactive.render(
-            colorURL, longEdge: nil, recipe: EditRecipe(saturation: -100)
+            colorURL, longEdge: nil, recipe: EditRecipe(saturation: -100),
+            defaultLook: false
         ).image)
         #expect(abs(desaturated.red - desaturated.blue) < abs(neutral.red - neutral.blue) / 4)
     }
@@ -137,7 +141,8 @@ struct EditRenderingTests {
         let opened = try await renderer.open(url)
         let picked = try await renderer.neutralWhiteBalance(url, at: CGPoint(x: 0.5, y: 0.5), shown: .neutral)
         let corrected = try await renderer.render(
-            url, recipe: EditRecipe(temperature: picked.temperature, tint: picked.tint)
+            url, recipe: EditRecipe(temperature: picked.temperature, tint: picked.tint),
+            defaultLook: false
         )
         await renderer.close()
 
@@ -177,8 +182,8 @@ struct EditRenderingTests {
         let url = try makeTestDirectory().appending(path: "gray.jpg")
         try writeSolidJPEG(to: url, red: 0.5, green: 0.5, blue: 0.5)
 
-        let darker = try await ImageRenderer.interactive.render(url, longEdge: nil, recipe: EditRecipe(vignette: -80))
-        let lighter = try await ImageRenderer.interactive.render(url, longEdge: nil, recipe: EditRecipe(vignette: 80))
+        let darker = try await ImageRenderer.interactive.render(url, longEdge: nil, recipe: EditRecipe(vignette: -80), defaultLook: false)
+        let lighter = try await ImageRenderer.interactive.render(url, longEdge: nil, recipe: EditRecipe(vignette: 80), defaultLook: false)
         let center = CGRect(x: 30, y: 22, width: 4, height: 4)
         let corner = CGRect(x: 0, y: 0, width: 3, height: 3)
 
@@ -197,8 +202,8 @@ struct EditRenderingTests {
             right: CGColor(srgbRed: 0.65, green: 0.65, blue: 0.65, alpha: 1)
         )
 
-        let plain = try await ImageRenderer.interactive.render(url, longEdge: nil)
-        let sharpened = try await ImageRenderer.interactive.render(url, longEdge: nil, recipe: EditRecipe(sharpening: 100))
+        let plain = try await ImageRenderer.interactive.render(url, longEdge: nil, defaultLook: false)
+        let sharpened = try await ImageRenderer.interactive.render(url, longEdge: nil, recipe: EditRecipe(sharpening: 100), defaultLook: false)
         func edgeContrast(_ image: CGImage) throws -> Double {
             let leftOfEdge = try meanColor(image, in: CGRect(x: 46, y: 20, width: 1, height: 24)).green
             let rightOfEdge = try meanColor(image, in: CGRect(x: 49, y: 20, width: 1, height: 24)).green
@@ -215,10 +220,11 @@ struct EditRenderingTests {
         let recipe = EditRecipe(exposure: 0.5, shadows: 30)
         let renderer = LiveEditRenderer()
 
-        let live = try await renderer.render(url, recipe: recipe)
-        let again = try await renderer.render(url, recipe: recipe)
+        let live = try await renderer.render(url, recipe: recipe, defaultLook: false)
+        let again = try await renderer.render(url, recipe: recipe, defaultLook: false)
         let stored = try await ImageRenderer.interactive.render(
-            url, longEdge: ThumbnailStore.previewMaxPixelSize, recipe: recipe
+            url, longEdge: ThumbnailStore.previewMaxPixelSize, recipe: recipe,
+            defaultLook: false
         )
         let id = MediaAssetID(
             libraryRootPath: LibraryRootPath(rawValue: directory.path),
@@ -226,7 +232,7 @@ struct EditRenderingTests {
         )
         let staged = Date()
         let products = try await RenderedEditImages.staging(
-            renderer.render(url, recipe: recipe), id: id, directory: directory
+            renderer.render(url, recipe: recipe, defaultLook: false), id: id, directory: directory
         )
         await renderer.close()
         // The encode blocks its thread, so it runs on a queue of its own, never on the

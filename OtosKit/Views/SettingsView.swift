@@ -23,6 +23,8 @@ struct SettingsView: View {
     let setFindsDuplicatesAcrossLibraries: (Bool) -> Void
     let showsRawPairsAsOne: Bool
     let setShowsRawPairsAsOne: (Bool) -> Void
+    let defaultLook: Bool
+    let setDefaultLook: (Bool) -> Void
     let searchLanguages: [String]
     let searchLanguageChoices: [SearchLanguageChoice]
     let setSearchLanguages: ([String]) -> Void
@@ -52,6 +54,16 @@ struct SettingsView: View {
                         set: { value in setShowsRawPairsAsOne(value) }
                     )
                 )
+                // ADR 0073: Apple's Auto under a RAW's sliders, everywhere it shows; the Edit
+                // pane's Default Look checkbox turns it off or on for one photo.
+                Toggle(
+                    "Show RAW photos with a default look",
+                    isOn: Binding(
+                        get: { defaultLook },
+                        set: { value in setDefaultLook(value) }
+                    )
+                )
+                .help("Apple’s Auto, under the sliders. The Edit pane turns it off for one photo.")
                 Toggle(
                     "Find duplicates across libraries and accounts",
                     isOn: Binding(
@@ -66,7 +78,7 @@ struct SettingsView: View {
                 )
             }
             .formStyle(.grouped)
-            .frame(width: 520, height: 280)
+            .frame(width: 520, height: 310)
             .tabItem {
                 Label("General", systemImage: "gearshape")
             }
@@ -510,6 +522,8 @@ private struct LibrariesSettingsView: View {
         setFindsDuplicatesAcrossLibraries: { _ in },
         showsRawPairsAsOne: true,
         setShowsRawPairsAsOne: { _ in },
+        defaultLook: true,
+        setDefaultLook: { _ in },
         searchLanguages: ["fi", "en"],
         searchLanguageChoices: [
             SearchLanguageChoice(code: "en", name: "English"),

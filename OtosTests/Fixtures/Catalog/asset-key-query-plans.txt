@@ -170,14 +170,17 @@ SEARCH media_asset USING INDEX sqlite_autoindex_media_asset_1 (library_root_id=?
 == AssetRowSQL.changeMediaChoiceSQL
 SEARCH media_asset USING INDEX sqlite_autoindex_media_asset_1 (library_root_id=? AND relative_path=?)
 
-== AssetRowSQL.editRecipeSQL
-SEARCH media_asset USING INDEX sqlite_autoindex_media_asset_1 (library_root_id=? AND relative_path=?)
+== AssetRowSQL.renderingEditSQL
+SCAN d
+SEARCH m USING INDEX sqlite_autoindex_media_asset_1 (library_root_id=? AND relative_path=?) LEFT-JOIN
 
 == AssetRowSQL.editRecipeRowSQL
 SEARCH media_asset USING INDEX sqlite_autoindex_media_asset_1 (library_root_id=? AND relative_path=?)
 
 == AssetEnrichmentSQL.renderedEditRowSQL
 SEARCH media_asset USING INDEX sqlite_autoindex_media_asset_1 (library_root_id=? AND relative_path=?)
+SCALAR SUBQUERY 1
+  SCAN default_look
 
 == AssetEnrichmentSQL.writeRenderedEditProductsSQL
 SEARCH media_asset USING INDEX sqlite_autoindex_media_asset_1 (library_root_id=? AND relative_path=?)
@@ -587,6 +590,8 @@ SEARCH media_asset USING INDEX sqlite_autoindex_media_asset_1 (library_root_id=?
 
 == AssetEnrichmentSQL.enrichmentResultMatchesSQL(.rendering)
 SEARCH media_asset USING INDEX sqlite_autoindex_media_asset_1 (library_root_id=? AND relative_path=?)
+SCALAR SUBQUERY 1
+  SCAN default_look
 
 == AssetEnrichmentSQL.enrichmentResultMatchesSQL(.any)
 SEARCH media_asset USING INDEX sqlite_autoindex_media_asset_1 (library_root_id=? AND relative_path=?)

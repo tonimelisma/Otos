@@ -52,6 +52,7 @@ final class CatalogWindowViewModel {
         case acknowledgeIdentityRemaps([Int64])
         case setDuplicatesReach(DuplicatesReach)
         case setRawPairing(RawPairing)
+        case setDefaultLook(Bool)
     }
 
     /// What a finished mutation tells the user, when it tells them anything.
@@ -396,6 +397,14 @@ final class CatalogWindowViewModel {
     /// default, as Apple Photos and Lightroom Classic pair them; Settings ▸ General is its one
     /// editor.
     var showsRawPairsAsOne: Bool
+    /// Settings ▸ General's default look (ADR 0073): whether RAW photos are drawn with Apple's
+    /// Auto under their sliders. The catalog holds it, since every stored rendering is drawn
+    /// under it; the window reads it once at start and is its one editor.
+    var defaultLook = true
+    /// Times the person chose the default look this session: the value read at start applies
+    /// only while none came first.
+    @ObservationIgnored var defaultLookChoices = 0
+    @ObservationIgnored var defaultLookReadTask: Task<Void, Never>?
     /// The large-download question awaiting an answer; nil when none.
     var largeTrashDownloadPrompt: LargeTrashDownloadPrompt?
     /// Full-size decodes keyed by pane slot and bound to the asset they belong to.
@@ -1121,6 +1130,7 @@ final class CatalogWindowViewModel {
         handOffTask?.cancel()
         dragDetailsTask?.cancel()
         exportTask?.cancel()
+        defaultLookReadTask?.cancel()
         exportWork?.task.cancel()
         immichIntentTask?.cancel()
         immichStatusTask?.cancel()
@@ -1273,6 +1283,7 @@ extension CatalogWindowViewModel {
         editSession.startEditing(store: store)
         startHandOff(store: store)
         startExport()
+        readDefaultLook(store: store)
         searchLanguageChoicesTask = Task { [weak self] in
             let choices = await SearchLanguages.choices()
             self?.searchLanguageChoices = choices

@@ -123,7 +123,7 @@ struct LogFootageCompositionTests {
         let url = try await Self.sonyClip()
         let renderer = LiveEditRenderer()
         _ = try await renderer.openVideoFrame(url, at: 0)
-        let shown = try await renderer.render(url, recipe: .neutral).cgImage
+        let shown = try await renderer.render(url, recipe: .neutral, defaultLook: false).cgImage
         let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
         generator.requestedTimeToleranceBefore = .zero
         generator.requestedTimeToleranceAfter = .zero
