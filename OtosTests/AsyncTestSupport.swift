@@ -27,7 +27,8 @@ enum AsyncTestTimeoutError: Error, CustomStringConvertible {
     }
 }
 
-/// The one serial queue `DefaultLookTests` runs its blocking renders on. A queue per call gave
+/// The one serial queue the default look's suites (`DefaultLookTests`, `CameraRenderingTests`)
+/// run their blocking renders and plans on. A queue per call gave
 /// each concurrent test a thread of its own: three of them blocked in the RAW support wait and
 /// Vision, beside encodes on the pool, held every thread of GitHub's 3-core runner, and the work
 /// they waited for never ran (PR 60's CI). One queue holds at most one thread; the tests behind

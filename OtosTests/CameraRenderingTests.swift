@@ -180,10 +180,11 @@ struct CameraRenderingTests {
         }
     }
 
-    /// `work` on a queue of its own: the planner waits on the GPU and AVFoundation, as the app
+    /// `work` off the cooperative pool, on the default look's one blocking queue
+    /// (`defaultLookBlockingQueue`): the planner waits on the GPU and AVFoundation, as the app
     /// runs it on a queue of its own.
     static func offPool<Value: Sendable>(_ work: @escaping @Sendable () async throws -> Value) async throws -> Value {
-        try await withTaskExecutorPreference(DispatchSerialQueue(label: "net.melisma.Otos.tests.cameraRendering")) {
+        try await withTaskExecutorPreference(defaultLookBlockingQueue) {
             try await work()
         }
     }
