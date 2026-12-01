@@ -49,6 +49,9 @@ usage:
       check-trash, then detaches the volume (never forced), confirms it is gone and removes
       <dir>. Refuses a folder this script did not make; a volume an app still holds is
       reported and left mounted.
+  script/sandbox-library.sh self-test
+      Checks what a refused volume reports (the tool, its exit status and its stderr)
+      against a stand-in for the tool; runs anywhere, without hdiutil or a disk image.
 EOF
 }
 
@@ -77,6 +80,26 @@ account_home() {
 require_home() {
   [[ -n "$HOME_DIR" ]] || { echo "--home is required" >&2; usage >&2; exit 2; }
   case "$HOME_DIR" in /*) ;; *) HOME_DIR="$PWD/$HOME_DIR" ;; esac
+}
+
+# Runs one step of making the volume (`tool` names it in a report) and keeps its stderr. On
+# failure VOLUME_FAILURE says which tool refused, its exit status and what it wrote, on one
+# line, so a `reason=noVolume` names its cause: the runner once refused a second image 1.4 s
+# after detaching the first, and the report could not say why (issue #5).
+VOLUME_FAILURE=""
+volume_step() {
+  local tool="$1"
+  shift
+  local errors status=0
+  errors="$(/usr/bin/mktemp "${TMPDIR:-/tmp}/otos-volume-step.XXXXXX")"
+  "$@" 2> "$errors" || status=$?
+  if (( status != 0 )); then
+    local said
+    said="$(/usr/bin/tr '\n\t' '  ' < "$errors" | /usr/bin/tr -d '"' | /usr/bin/sed 's/  */ /g; s/^ //; s/ $//' | /usr/bin/cut -c1-400)"
+    VOLUME_FAILURE="tool=$tool status=$status stderr=\"$said\""
+  fi
+  rm -f "$errors"
+  return "$status"
 }
 
 mounted() {
@@ -119,9 +142,10 @@ create() {
   local size_mb=$(( COUNT * 2 + VIDEOS * 4 + 256 ))
   [[ "$MEDIA" == small ]] && size_mb=$(( COUNT / 50 + VIDEOS * 4 + 256 ))
   mkdir -p "$mount"
-  if ! /usr/bin/hdiutil create -quiet -type SPARSE -fs APFS -volname OtosTourLibrary -size "${size_mb}m" "$image" \
-    || ! /usr/sbin/diskutil image attach --mountOptions nobrowse --mountPoint "$mount" "$image" >/dev/null; then
-    echo "op=sandboxLibrary.create phase=refused reason=noVolume — hdiutil or diskutil could not make the library's volume (the agent sandbox cannot run them: run unsandboxed or as a person). Without a volume of its own no act step can keep its files out of the account's Trash." >&2
+  # Not `-quiet`: it silences hdiutil's error too, and the refusal reports what it said.
+  if ! volume_step hdiutil /usr/bin/hdiutil create -type SPARSE -fs APFS -volname OtosTourLibrary -size "${size_mb}m" "$image" >/dev/null \
+    || ! volume_step diskutil /usr/sbin/diskutil image attach --mountOptions nobrowse --mountPoint "$mount" "$image" >/dev/null; then
+    echo "op=sandboxLibrary.create phase=refused reason=noVolume $VOLUME_FAILURE — hdiutil or diskutil could not make the library's volume (the agent sandbox cannot run them: run unsandboxed or as a person). Without a volume of its own no act step can keep its files out of the account's Trash." >&2
     destroy_quietly
     exit 1
   fi
@@ -191,8 +215,30 @@ destroy() {
   exit "$trash_status"
 }
 
+# The refusal report against stand-ins for the tools: a failing one names itself, its status
+# and its stderr (quotes dropped, lines joined); a succeeding one leaves no report.
+self_test() {
+  local expected='tool=hdiutil status=3 stderr="hdiutil: create failed - Resource busy (second line)"'
+  VOLUME_FAILURE=""
+  if volume_step hdiutil /bin/sh -c 'printf "hdiutil: create failed - \"Resource busy\"\n(second line)\n" >&2; exit 3'; then
+    echo "op=sandboxLibrary.selfTest phase=fail reason=failureNotSeen" >&2
+    exit 1
+  fi
+  if [[ "$VOLUME_FAILURE" != "$expected" ]]; then
+    echo "op=sandboxLibrary.selfTest phase=fail reason=report got=$VOLUME_FAILURE expected=$expected" >&2
+    exit 1
+  fi
+  VOLUME_FAILURE=""
+  if ! volume_step diskutil /bin/sh -c 'echo attached; echo "noise" >&2' > /dev/null || [[ -n "$VOLUME_FAILURE" ]]; then
+    echo "op=sandboxLibrary.selfTest phase=fail reason=successReported got=$VOLUME_FAILURE" >&2
+    exit 1
+  fi
+  echo "op=sandboxLibrary.selfTest phase=pass cases=2"
+}
+
 case "$COMMAND" in
   create) create ;;
+  self-test) self_test ;;
   check-trash) check_trash ;;
   destroy) destroy ;;
   -h|--help|help) usage ;;
