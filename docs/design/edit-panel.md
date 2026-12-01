@@ -236,18 +236,22 @@ photo's turn, flip, straighten, crop and trim with no other adjustment, so press
 gives the same picture, and Detail, Effects and Optics go back to their defaults. The sliders
 then show what Auto chose, and moving one starts from there. A video whose source is Finished —
 HDR carrying Dolby Vision, as every iPhone HDR clip does, or marked Finished in the Source
-line — keeps its look: Auto leaves its adjustments at none. One marked Neutral HLG is fitted
-whatever it carries. Auto is the one way a photo gets Apple's look: nothing is drawn under the
-sliders (ADR 0075).
+line — keeps its look: Auto leaves its adjustments at none. A camera's HDR clip, and log footage
+(drawn as HLG), gets the camera look the owner chose in rounds 1–5 as slider values (ADR 0076):
+Exposure from the clip's planned exposure, Highlights and Shadows from its planned local contrast,
+and Contrast (about +60, the look's mid slope), Brightness, Black Point, Vibrance and Saturation
+fitted to the look; one marked Neutral HLG gets it whatever it carries. Auto is the one way a
+photo or clip gets a look: nothing is drawn under the sliders (ADR 0075).
 
 ### Auto applied by default
 
-Settings ▸ General ▸ `Apply Auto to unedited RAW photos` (on by default; tooltip `Set each
-unedited RAW photo’s sliders with Auto`) is Lightroom Classic's Raw Defaults with Auto Settings
-(ADR 0075): Otos applies the same Auto, in the background, to every RAW nobody has edited, so its
+Settings ▸ General ▸ `Apply Auto to unedited RAW photos and camera videos` (on by default;
+tooltip `Set the sliders of each unedited RAW photo and camera HDR or log video with Auto`) is
+Lightroom Classic's Raw Defaults with Auto Settings (ADR 0075, ADR 0076): Otos applies the same
+Auto, in the background, to every RAW and every camera HDR or log clip nobody has edited, so its
 sliders show Auto's values the first time the panel opens it, and the grid, the loupe and an
-export draw them. A RAW's thumbnail stays as it is until the photo drawn with Auto replaces it.
-If the panel already shows the RAW when Auto lands, and holds no change of its own, it takes
+export draw them. A phone's HDR and an SDR clip are left as they are. A thumbnail stays as it is
+until the item drawn with Auto replaces it. If the panel already shows the item when Auto lands, and holds no change of its own, it takes
 Auto's values. Revert to Original is the per-photo off: the sliders go back to zero and Auto is
 never applied to that photo again. Turning the setting off takes Auto back from every photo it
 applied to that nobody has changed since; a photo anyone edited keeps its edit. Auto applied by

@@ -43,7 +43,11 @@ struct EditedVideoExportTests {
         let decoded = try await DecodedDolbyVision.read(exported)
         #expect(decoded.frames == clip.frames)
         #expect(decoded.rpus.count == clip.frames)
-        #expect(try await meanLuma(exported, at: 0.5) > meanLuma(original, at: 0.5) + 0.05)
+        // Drawn through the edit: brighter. The ramp reaches the HLG peak, and HDR Exposure keeps
+        // the white on the peak (APP-111), so the frame brightens by less than the gain: 0.50 →
+        // 0.53 measured.
+        let (lumaBefore, lumaAfter) = try await (meanLuma(original, at: 0.5), meanLuma(exported, at: 0.5))
+        #expect(lumaAfter > lumaBefore + 0.02, "mean luma \(lumaBefore) → \(lumaAfter)")
     }
 
     // Validates: MED-006

@@ -3872,6 +3872,34 @@ nonisolated enum CatalogSchema {
         "ALTER TABLE media_asset ADD COLUMN default_auto_revision INTEGER",
     ]
 
+    /// v89 (ADR 0076): Auto covers a camera's HDR and log video, and its chain changed (Contrast
+    /// is a curve about mid grey, HDR Exposure keeps the white on the peak, Highlights and Shadows
+    /// act before Exposure). While Apply Auto is on, every recipe Auto wrote that nobody has saved
+    /// over is taken back under its next revision and its rendering released, so enrichment reads
+    /// Auto again on the current chain; and every rendered video no phone maker recorded that has
+    /// no recipe is released, so enrichment applies camera Auto to it (an SDR one is drawn again
+    /// as it was). Current images stay until the new rendering lands. ADR 0071's phone makers,
+    /// frozen here.
+    static let cameraAutoMigrationIdentifier = "v89_camera_auto"
+
+    static let cameraAutoStatements: [String] = [
+        """
+        UPDATE media_asset SET edit_recipe_json = NULL, edit_revision = edit_revision + 1,
+            default_auto_revision = NULL, rendered_source_size = NULL, rendered_source_mtime = NULL
+        WHERE default_auto_revision = edit_revision AND (SELECT applies FROM default_auto) = 1
+        """,
+        """
+        UPDATE media_asset SET rendered_source_size = NULL, rendered_source_mtime = NULL
+        WHERE best_kind = 'video' AND edit_recipe_json IS NULL AND rendered_source_size IS NOT NULL
+          AND (SELECT applies FROM default_auto) = 1
+          AND NOT EXISTS (
+            SELECT 1 FROM asset_metadata AS m
+            WHERE m.library_root_id = media_asset.library_root_id AND m.relative_path = media_asset.relative_path
+              AND lower(trim(m.camera_make)) IN ('apple', 'google', 'honor', 'huawei', 'motorola', 'oneplus', 'oppo',
+                                                 'samsung', 'vivo', 'xiaomi'))
+        """,
+    ]
+
     static func migrateToDefaultAuto(_ db: Database) throws {
         for statement in defaultAutoStatements {
             try db.execute(sql: statement)

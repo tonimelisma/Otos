@@ -6,6 +6,13 @@ here.
 
 ## Rules learned
 
+- Core Image decodes HLG to display light, BT.2100's OOTF applied (HLG 0.38 → 0.129, 0.75 →
+  1.00, 1.0 → 4.93 over reference white): a gain in scene light, as the camera look's, is the
+  gain to the power 1.2 in the light the sliders act on (ADR 0076).
+- Where a tone stage sits in the slider chain changes what a fit can reach: Highlights after the
+  tone curve darkened highlights the curve had already compressed, 10.7 ΔE_ITP from the camera
+  look on a high-contrast clip, 4.7 once it moved before Exposure
+  (`docs/research/2026-12-01-camera-video-auto.md`).
 - A long check is watched, never awaited: a verify run once hung for 9 h 40 m and nothing
   reported it. `script/check.sh` prints a heartbeat and detects a stalled test host itself
   (`long-checks` skill).

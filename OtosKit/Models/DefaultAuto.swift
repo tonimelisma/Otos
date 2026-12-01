@@ -1,13 +1,16 @@
 import Foundation
+import UniformTypeIdentifiers
 
-/// Default Auto guide (ADR 0075)
+/// Default Auto guide (ADR 0075, ADR 0076)
 ///
 /// Otos has one Auto, Lightroom's kind: it sets the visible sliders (ADR 0068), which the person
-/// sees and moves. While Settings ▸ General's `Apply Auto to unedited RAW photos` is on — Lightroom
-/// Classic's Raw Defaults with Auto Settings — Otos applies that same Auto to every RAW nobody has
-/// edited: enrichment reads it with the Edit pane's own reading (`LiveEditRenderer.autoAdjustment`),
-/// writes its values into the photo's recipe and draws the photo with them, so the grid, the
-/// loupe, the edit pane and an export show them like any edit. Nothing is drawn under the sliders.
+/// sees and moves. While Settings ▸ General's `Apply Auto to unedited RAW photos and camera
+/// videos` is on — Lightroom Classic's Raw Defaults with Auto Settings — Otos applies that same
+/// Auto to every RAW and every camera HDR or log video nobody has edited: enrichment reads it with
+/// the Edit pane's own reading (`LiveEditRenderer.autoAdjustment` for a RAW, `CameraAuto` through
+/// `VideoAutoAdjustment` for a video), writes its values into the item's recipe and draws the
+/// item with them, so the grid, the loupe, the edit pane and an export show them like any edit.
+/// Nothing is drawn under the sliders.
 ///
 /// The catalog holds the setting (`CatalogStore.setDefaultAuto`) and which recipes Auto wrote by
 /// default (`media_asset.default_auto_revision`, the edit revision it wrote; a recipe stays Auto's
@@ -17,20 +20,39 @@ import Foundation
 /// applies it to every unedited RAW. A recipe Auto wrote by default is not the person's work: it
 /// carries no edited mark and counts as no edit for Photo Info and Duplicates (`EditSQL`).
 nonisolated enum DefaultAuto {
-    /// Whether Auto is applied by default to the item at `url`: a RAW photo. Camera video joins
-    /// it once Auto reads it (issue #37).
+    /// Whether Auto may be applied by default to the item at `url`: a RAW photo, or a video. Which
+    /// videos it is applied to only their track says — a camera's neutral HDR or log
+    /// (`VideoAutoAdjustment.defaultAutoReading`, ADR 0076) — so the reading decides for each, and
+    /// a phone's HDR or an SDR clip keeps no recipe.
     static func covers(_ url: URL) -> Bool {
-        ImageRenderer.isRAW(url)
+        ImageRenderer.isRAW(url) || UTType(filenameExtension: url.pathExtension)?.conforms(to: .movie) == true
     }
 
-    /// The rows `covers` names, as SQL over `media_asset` (`alias` with its dot, or empty).
+    /// Whether the item the Edit pane shows, with `facts`, is one Auto may be applied to by default.
+    static func covers(_ facts: EditPhotoFacts) -> Bool {
+        facts.isRAW || facts.isVideo
+    }
+
+    /// The rows Auto may apply to, as SQL over `media_asset` (`alias` with its dot, or empty): RAWs,
+    /// and videos no phone maker recorded (`VideoSource.phoneMakers`, whose HDR is finished, ADR
+    /// 0071). The catalog does not hold a video's transfer function, so an SDR camera video is
+    /// among them: its reading applies nothing.
     static func coveredSQL(_ alias: String = "") -> String {
-        "\(alias)best_kind = 'raw'"
+        let phoneMakers = VideoSource.phoneMakers.sorted().map { "'\($0)'" }.joined(separator: ", ")
+        return """
+        (\(alias)best_kind = 'raw' OR (\(alias)best_kind = 'video' AND NOT EXISTS (
+            SELECT 1 FROM asset_metadata AS dam
+            WHERE dam.library_root_id = \(alias.isEmpty ? "media_asset." : alias)library_root_id
+              AND dam.relative_path = \(alias.isEmpty ? "media_asset." : alias)relative_path
+              AND lower(trim(dam.camera_make)) IN (\(phoneMakers)))))
+        """
     }
 }
 
-/// Reads Auto for the RAW at a URL as Apply Auto applies it (`LiveEditRenderer.defaultAutoReading`).
-typealias DefaultAutoReader = @Sendable (URL) async throws -> AutoAdjustmentReading
+/// Reads Auto for the item at a URL as Apply Auto applies it: a RAW's
+/// (`LiveEditRenderer.defaultAutoReading`), or a video's (`VideoAutoAdjustment.defaultAutoReading`),
+/// nil for a video Auto is not applied to by default.
+typealias DefaultAutoReader = @Sendable (URL) async throws -> AutoAdjustmentReading?
 
 /// An item's saved edit as enrichment draws it: the recipe, nil when it has none (never edited,
 /// or Auto taken back by Settings), the row's edit revision, which a rendering names (ADR 0036)

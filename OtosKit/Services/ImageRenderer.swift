@@ -553,9 +553,10 @@ final nonisolated class ImageRenderer: Sendable {
     }
 
     /// Applies the recipe with the Core Image filters macOS provides (ADR 0036): white
-    /// balance and exposure first, for a still that is not a RAW (a RAW's are applied in
-    /// its pipeline), then brightness and black point, contrast and saturation, highlights
-    /// and shadows (`LocalContrast`), and vibrance.
+    /// balance first, for a still that is not a RAW (a RAW's is applied in its pipeline), then
+    /// highlights and shadows (`LocalContrast`) on the picture's own light, then exposure for a
+    /// still that is not a RAW (an HDR picture's keeps its white on its peak, `LuminanceCurve`),
+    /// then brightness and black point, contrast (`LuminanceCurve`) and saturation, and vibrance.
     /// A neutral value applies no filter.
     static func applying(_ recipe: EditRecipe, toDevelopedRAW isRAW: Bool, _ image: CIImage) -> CIImage {
         let peak = LocalContrast.peak(of: image)
@@ -563,11 +564,20 @@ final nonisolated class ImageRenderer: Sendable {
         if !isRAW, recipe.temperature != nil || recipe.tint != nil {
             output = relativeWhiteBalance(temperature: recipe.temperature ?? 0, tint: recipe.tint ?? 0, output)
         }
+        // Highlights and Shadows are one local tone mapper (ADR 0072) on the picture's own light,
+        // before Exposure and the tone controls bend it, as the camera look's local contrast acts
+        // on scene light before its curve (ADR 0076); its lift never takes a pixel above the peak.
+        output = LocalContrast.applied(shadows: recipe.shadows, highlights: recipe.highlights, peak: peak, to: output)
         if !isRAW, recipe.exposure != 0 {
-            let exposure = CIFilter.exposureAdjust()
-            exposure.inputImage = output
-            exposure.ev = Float(recipe.exposure)
-            output = exposure.outputImage ?? output
+            if peak > 1 {
+                // HDR: the gain keeps the picture's white on its peak (`LuminanceCurve`, ADR 0076).
+                output = LuminanceCurve.applied(gainStops: recipe.exposure, slope: 1, peak: peak, to: output)
+            } else {
+                let exposure = CIFilter.exposureAdjust()
+                exposure.inputImage = output
+                exposure.ev = Float(recipe.exposure)
+                output = exposure.outputImage ?? output
+            }
         }
         if !isRAW, let noise = recipe.noiseReduction, noise > 0 {
             // Noise reduction alone: its own sharpening is left to the Sharpening control.
@@ -584,16 +594,14 @@ final nonisolated class ImageRenderer: Sendable {
             output = sharpen.outputImage ?? output
         }
         output = applyingTones(recipe, output)
-        if recipe.contrast != 0 || recipe.saturation != 0 {
+        // Contrast is a slope about mid grey that keeps black and white (`LuminanceCurve`, #15).
+        output = LuminanceCurve.applied(gainStops: 0, slope: LuminanceCurve.slope(contrast: recipe.contrast), peak: peak, to: output)
+        if recipe.saturation != 0 {
             let controls = CIFilter.colorControls()
             controls.inputImage = output
-            controls.contrast = Float(1 + recipe.contrast / 200)
             controls.saturation = Float(1 + recipe.saturation / 100)
             output = controls.outputImage ?? output
         }
-        // Highlights and Shadows are one local tone mapper (ADR 0072), whose lift never takes a
-        // pixel above the source's peak, read before exposure scales the picture.
-        output = LocalContrast.applied(shadows: recipe.shadows, highlights: recipe.highlights, peak: peak, to: output)
         if recipe.vibrance != 0 {
             let vibrance = CIFilter.vibrance()
             vibrance.inputImage = output

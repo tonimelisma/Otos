@@ -677,6 +677,11 @@ extension CatalogStore {
         register(CatalogSchema.defaultAutoMigrationIdentifier) { db in
             try CatalogSchema.migrateToDefaultAuto(db)
         }
+        register(CatalogSchema.cameraAutoMigrationIdentifier) { db in
+            for statement in CatalogSchema.cameraAutoStatements {
+                try db.execute(sql: statement)
+            }
+        }
         return migrator
     }
 

@@ -54,16 +54,16 @@ struct SettingsView: View {
                         set: { value in setShowsRawPairsAsOne(value) }
                     )
                 )
-                // ADR 0075: Lightroom Classic's Raw Defaults with Auto Settings. Revert to Original
-                // turns it off for one photo.
+                // ADR 0075, ADR 0076: Lightroom Classic's Raw Defaults with Auto Settings. Revert to
+                // Original turns it off for one item.
                 Toggle(
-                    "Apply Auto to unedited RAW photos",
+                    "Apply Auto to unedited RAW photos and camera videos",
                     isOn: Binding(
                         get: { appliesDefaultAuto },
                         set: { value in setAppliesDefaultAuto(value) }
                     )
                 )
-                .help("Set each unedited RAW photo’s sliders with Auto")
+                .help("Set the sliders of each unedited RAW photo and camera HDR or log video with Auto")
                 Toggle(
                     "Find duplicates across libraries and accounts",
                     isOn: Binding(

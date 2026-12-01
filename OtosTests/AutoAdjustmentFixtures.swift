@@ -4,13 +4,13 @@ import Foundation
 @testable import OtosKit
 
 /// Generated pictures and clips for Auto's tests: a smooth scene whose luminance has chosen
-/// values at `HDRMatch.percentiles`, with gently varying color, so a test can say exactly how
+/// values at `LuminanceProfile.percentiles`, with gently varying color, so a test can say exactly how
 /// dark or bright its subject is.
 nonisolated enum AutoAdjustmentFixtures {
     static let linear = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!
 
     /// A scene in linear extended sRGB (1.0 at reference white) whose luminance, in stops, is
-    /// `stops` at `HDRMatch.percentiles`; `seed` moves its pattern, as a clip's frames move.
+    /// `stops` at `LuminanceProfile.percentiles`; `seed` moves its pattern, as a clip's frames move.
     static func scene(stops: [Double], width: Int = 320, height: Int = 200, seed: Double = 0) -> CIImage {
         var field = [Double](repeating: 0, count: width * height)
         for y in 0 ..< height {
@@ -25,7 +25,7 @@ nonisolated enum AutoAdjustmentFixtures {
             }
         }
         let order = field.indices.sorted { field[$0] < field[$1] }
-        let ranks = [0.0] + HDRMatch.percentiles + [1.0]
+        let ranks = [0.0] + LuminanceProfile.percentiles + [1.0]
         let levels = [stops[0] - 1] + stops + [stops[stops.count - 1] + 0.1]
         var pixels = [Float](repeating: 1, count: width * height * 4)
         for (rank, index) in order.enumerated() {

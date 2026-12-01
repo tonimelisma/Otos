@@ -12,10 +12,12 @@ import MediaMetadata
 /// decodes as neutral.
 nonisolated struct EditRecipe: Codable, Equatable, Hashable, Sendable {
     /// Light
-    /// Exposure in stops. A RAW applies it in the RAW pipeline (`CIRAWFilter.exposure`);
-    /// any other still through `CIExposureAdjust`.
+    /// Exposure in stops. A RAW applies it in the RAW pipeline (`CIRAWFilter.exposure`); an HDR
+    /// picture or frame as a gain that keeps its white on its peak (`LuminanceCurve`); any other
+    /// still through `CIExposureAdjust`.
     var exposure: Double = 0
-    /// −100…100, applied through `CIColorControls` contrast.
+    /// −100…100: the slope at mid grey, 1 + contrast/200, on luminance in stops, black kept at
+    /// black and the white on the peak (`LuminanceCurve`).
     var contrast: Double = 0
     /// −100…100 through `LocalContrast` (ADR 0072): negative darkens regions brighter than
     /// their surroundings, positive brightens them, never above the source's peak.

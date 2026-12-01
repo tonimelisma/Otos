@@ -100,7 +100,6 @@ struct AutoAdjustmentTests {
         let plain = AutoAdjustmentFit.sliders(for: AppleAuto(vibrance: 0.1))
         #expect(!plain.contains(.temperature))
         #expect(plain.contains(.brightness) && plain.contains(.blackPoint))
-        #expect(HDRMatch.sliders == [.exposure, .brightness, .blackPoint])
         let faced = AppleAuto(faceBalance: .init(origI: 0.1, origQ: 0, strength: 1, warmth: 0.5))
         #expect(AutoAdjustmentFit.sliders(for: faced).contains(.temperature))
         #expect(AutoAdjustmentFit.sliders(for: faced).contains(.tint))
@@ -146,37 +145,11 @@ struct AutoAdjustmentTests {
     }
 
     // Validates: APP-105
-    /// HDR: a camera's daylight clip is matched to iPhone video's profile in full, while a night
-    /// street is lifted only as far as its brightest one percent needs plus a stop, so it stays a
-    /// night. The matched curve rises and never passes HLG's peak.
-    @Test func theHDRMatchKeepsANightANight() {
-        let daylight = HDRMatch.matched(AutoAdjustmentFixtures.cameraDaylightStops)
-        for (matched, target) in zip(daylight, HDRMatch.targetStops) {
-            #expect(abs(matched - target) < 1e-9)
-        }
-        let night = AutoAdjustmentFixtures.nightStreetStops
-        let lifted = HDRMatch.matched(night)
-        let anchor = HDRMatch.targetStops[HDRMatch.anchorIndex] - night[HDRMatch.anchorIndex]
-        #expect(lifted[3] - night[3] <= anchor + HDRMatch.keyLimit + 1e-9)
-        #expect(lifted[3] < HDRMatch.targetStops[3] - 2, "the night's median stays well below daylight's")
-
-        let curve = HDRMatch.curve(night)
-        var previous = -Double.infinity
-        for stops in stride(from: -16.0, through: 4, by: 0.25) {
-            let out = curve(stops)
-            #expect(out >= previous)
-            #expect(out <= HDRMatch.peakStops + 1e-9)
-            previous = out
-        }
-    }
-
-    // Validates: APP-105
-    /// An HLG clip from a camera that exposes 2.6 stops under iPhone video: Auto reads 48 frames
-    /// of its trimmed range (one frame each, 60 frames trimmed to 54) and lifts it by about the
-    /// camera's offset, by Exposure with Brightness and Black Point, with the local contrast a
-    /// neutral camera HDR clip is rendered with (Shadows +100, Highlights −30, ADR 0072) and no
-    /// Contrast.
-    @Test func anHLGClipIsLiftedByExposure() async throws {
+    /// A camera's neutral HLG clip that exposes 2.6 stops under iPhone video gets camera Auto
+    /// (ADR 0076): four frames of its trimmed range planned, the plan's gain as Exposure — a lift,
+    /// by the bounded lift since the clip records no EV100 — and Highlights and Shadows as the
+    /// plan's strengths, with the trim kept.
+    @Test func aCameraHLGClipGetsCameraAuto() async throws {
         let url = FileManager.default.temporaryDirectory.appending(path: "auto-hlg-\(UUID().uuidString).mov")
         defer { try? FileManager.default.removeItem(at: url) }
         try await AutoAdjustmentFixtures.writeClip(to: url, stops: AutoAdjustmentFixtures.cameraDaylightStops, hlg: true, frames: 60)
@@ -184,17 +157,20 @@ struct AutoAdjustmentTests {
         let reading = try await VideoAutoAdjustment.read(url, recipe: EditRecipe(trimEnd: 4.5))
 
         #expect(reading.apple == nil)
-        #expect(reading.frames == 48)
-        #expect(abs(reading.recipe.exposure - 2.6) < 0.4, "exposure \(reading.recipe.exposure)")
-        #expect(reading.recipe.contrast == 0)
-        #expect(reading.recipe.shadows == 100 && reading.recipe.highlights == -30)
+        let camera = try #require(reading.camera)
+        #expect(camera.plan.rule == .boundedLift)
+        #expect(reading.frames == 4)
+        let planned = CameraAuto.sliders(for: camera.plan)
+        #expect(reading.recipe.exposure == (planned.exposure * 100).rounded() / 100)
+        #expect(reading.recipe.exposure > 1, "exposure \(reading.recipe.exposure)")
+        #expect(reading.recipe.highlights == planned.highlights.rounded() && reading.recipe.shadows == planned.shadows.rounded())
         #expect(reading.recipe.trimEnd == 4.5)
     }
 
     // Validates: APP-105
     /// A finished clip — Dolby Vision, as every iPhone HDR clip is — keeps its look: Auto makes
     /// no tone change and keeps the clip's framing. The same clip without Dolby Vision is a
-    /// camera's neutral HLG and gets the HDR match.
+    /// camera's neutral HLG and gets camera Auto.
     @Test func aFinishedClipIsLeftAsItIs() async throws {
         let directory = try makeTestDirectory()
         let graded = directory.appending(path: "graded.mp4")
@@ -208,12 +184,13 @@ struct AutoAdjustmentTests {
 
         #expect(reading.leftFinished)
         #expect(reading.recipe == EditRecipe(quarterTurns: 1))
-        #expect(try await !VideoAutoAdjustment.read(camera, recipe: .neutral).leftFinished)
+        let unfinished = try await VideoAutoAdjustment.read(camera, recipe: .neutral)
+        #expect(!unfinished.leftFinished && unfinished.camera != nil)
     }
 
     // Validates: APP-105
     /// The source override decides both ways: a Dolby Vision clip overridden as Neutral HLG gets
-    /// the HDR match, and a camera's HLG overridden as Finished gets no tone change.
+    /// camera Auto, and a camera's HLG overridden as Finished gets no tone change.
     @Test func autoFollowsTheSourceOverride() async throws {
         let directory = try makeTestDirectory()
         let graded = directory.appending(path: "graded.mp4")
@@ -225,7 +202,7 @@ struct AutoAdjustmentTests {
 
         let neutral = try await VideoAutoAdjustment.read(graded, recipe: EditRecipe(source: .neutral))
         #expect(!neutral.leftFinished)
-        #expect(neutral.apple == nil, "read as HDR")
+        #expect(neutral.apple == nil && neutral.camera != nil, "camera Auto")
         #expect(neutral.recipe.source == .neutral)
 
         let finished = try await VideoAutoAdjustment.read(camera, recipe: EditRecipe(exposure: 1, quarterTurns: 1, source: .finished))
@@ -234,15 +211,15 @@ struct AutoAdjustmentTests {
     }
 
     // Validates: APP-105
-    /// A camera log clip is read as it is drawn: converted to HLG (ADR 0066), so Auto takes the HDR
-    /// match rather than Apple's SDR Auto of the flat recording.
+    /// A camera log clip is read as it is drawn: converted to HLG (ADR 0066), so it gets camera
+    /// Auto rather than Apple's SDR Auto of the flat recording.
     @Test func aLogClipIsReadConvertedAsHDR() async throws {
         let url = try await LogFootageCompositionTests.sonyClip()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
 
         let reading = try await VideoAutoAdjustment.read(url, recipe: .neutral)
 
-        #expect(reading.apple == nil, "the HDR match, not Apple's SDR Auto")
+        #expect(reading.apple == nil && reading.camera != nil, "camera Auto, not Apple's SDR Auto")
         #expect(reading.frames >= 1)
     }
 

@@ -332,7 +332,7 @@ final class EditSession {
     @ObservationIgnored var editTargetRequestedID: MediaAssetID?
     /// Waits for the original of a target whose open failed (`watchOriginal`).
     @ObservationIgnored var editOriginalWatchTask: Task<Void, Never>?
-    /// Reads whether Auto applied by default landed on the unedited RAW shown (`adoptDefaultAuto`);
+    /// Reads whether Auto applied by default landed on the unedited item shown (`adoptDefaultAuto`);
     /// a newer read replaces it.
     @ObservationIgnored var editDefaultAutoTask: Task<Void, Never>?
     /// The saved recipe is the catalog's default — no recipe, or Auto applied by default and
@@ -628,14 +628,15 @@ final class EditSession {
         refreshEditTarget()
     }
 
-    /// Auto applied by default (ADR 0075) can land on the unedited RAW the panel shows, and
+    /// Auto applied by default (ADR 0075, ADR 0076) can land on the unedited RAW or camera video the
+    /// panel shows, and
     /// turning the setting off can take it back: while the panel's saved recipe is the
     /// catalog's default rather than the person's (`editSavedFollowsCatalog`) and it holds
     /// nothing of its own (no change, no save in flight, no Auto reading), it takes the
     /// catalog's recipe again, so it shows and edits what the grid draws and never saves over
     /// Auto from zero, nor over no recipe from Auto's values.
     private func adoptDefaultAuto() {
-        guard let target = editTarget, editPhotoFacts?.isRAW == true, editSavedFollowsCatalog,
+        guard let target = editTarget, editPhotoFacts.map(DefaultAuto.covers) == true, editSavedFollowsCatalog,
               editDraft == editSavedRecipe, hasSettledEdits, readingAuto == nil
         else { return }
         let id = target.id

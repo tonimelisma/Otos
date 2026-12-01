@@ -5,8 +5,9 @@ import GRDB
 import Synchronization
 import Testing
 
-/// One Auto, Lightroom's kind (ADR 0075): while Settings ▸ General's Apply Auto is on, enrichment
-/// writes Auto's slider values into every unedited RAW's recipe and draws the photo with them;
+/// One Auto, Lightroom's kind (ADR 0075, ADR 0076): while Settings ▸ General's Apply Auto is on,
+/// enrichment writes Auto's slider values into every unedited RAW's and camera HDR video's recipe
+/// and draws the item with them;
 /// Revert to Original keeps a photo from getting it again; turning the setting off takes back
 /// only what Auto applied that nobody changed since. RAWs are linear DNGs the test writes
 /// (`RAWFixtures`).
@@ -194,6 +195,78 @@ struct DefaultAutoTests {
             #expect(try await library.store.windowReads.editRecipe(for: id)?.recipe == .neutral)
             #expect(model.undoMenuState.undoTitle == "Undo Revert to Original")
             #expect(try await !library.store.backgroundReads.renderingEdit(for: id).appliesAuto(to: id.fileURL))
+        }
+    }
+
+    // Validates: APP-108
+    /// An unedited camera HLG clip enriched while Apply Auto is on gets camera Auto — exactly the
+    /// values the Edit pane's Auto reads for it — as its recipe, and its poster is drawn with them
+    /// in the same write; it carries no edited mark.
+    @Test func anUneditedCameraVideoGetsCameraAutoAsItsRecipe() async throws {
+        let clip = try makeTestDirectory().appending(path: "camera.mov")
+        try await AutoAdjustmentFixtures.writeClip(to: clip, stops: AutoAdjustmentFixtures.cameraDaylightStops, hlg: true)
+        try await withEditableLibrary(fileCount: 1, fileExtension: "mov", write: { try FileManager.default.copyItem(at: clip, to: $0) }) { library in
+            let id = library.ids[0]
+            let reading = try await VideoAutoAdjustment.read(id.fileURL, recipe: .neutral)
+            #expect(reading.camera != nil && reading.recipe.exposure > 0, "\(reading.recipe)")
+
+            let edit = try await library.store.backgroundReads.renderingEdit(for: id)
+            #expect(edit.appliesAuto(to: id.fileURL))
+            let result = try await Self.enrich(id, edit: edit, in: library)
+            #expect(result.defaultAuto == true && result.rendering != nil)
+            #expect(result.defaultAutoRecipe == reading.recipe)
+
+            #expect(await library.store.applyEnrichmentBatch([result]) == .applied(count: 1))
+            let detail = try #require(try await library.store.windowReads.mediaTileDetails(for: [id])[id])
+            #expect(detail.editRecipe == reading.recipe && detail.renderedRevision == 1 && detail.editIsDefaultAuto)
+            #expect(!MediaAssetTilePresentation.isEdited(detail))
+        }
+    }
+
+    // Validates: APP-108
+    /// Apply Auto reads only a camera's neutral HDR video: a clip carrying Dolby Vision (a phone's,
+    /// finished) and an SDR clip get no reading and keep no recipe. The Edit pane follows Auto for
+    /// a RAW and a video, never for another still.
+    @Test func autoIsAppliedByDefaultOnlyToACamerasHDRVideo() async throws {
+        let directory = try makeTestDirectory()
+        let camera = directory.appending(path: "camera.mov")
+        try await AutoAdjustmentFixtures.writeClip(to: camera, stops: AutoAdjustmentFixtures.cameraDaylightStops, hlg: true)
+        let phone = directory.appending(path: "phone.mp4")
+        var withDolbyVision = GeneratedVideoClip()
+        withDolbyVision.picture = .hlgWithDolbyVision
+        try await withDolbyVision.write(to: phone)
+        let sdr = directory.appending(path: "sdr.mov")
+        try await AutoAdjustmentFixtures.writeClip(to: sdr, stops: AutoAdjustmentFixtures.underexposedStops, hlg: false)
+
+        #expect(try await VideoAutoAdjustment.defaultAutoReading(camera)?.camera != nil)
+        #expect(try await VideoAutoAdjustment.defaultAutoReading(phone) == nil)
+        #expect(try await VideoAutoAdjustment.defaultAutoReading(sdr) == nil)
+        #expect(DefaultAuto.covers(camera) && DefaultAuto.covers(phone))
+        #expect(DefaultAuto.covers(EditPhotoFacts(isRAW: true, asShotTemperature: nil, asShotTint: nil)))
+        var video = EditPhotoFacts.still
+        video.isVideo = true
+        #expect(DefaultAuto.covers(video) && !DefaultAuto.covers(EditPhotoFacts.still))
+    }
+
+    // Validates: APP-109
+    /// Turning Apply Auto on releases a rendered unedited video no phone maker recorded, so
+    /// enrichment applies camera Auto to it, and leaves a phone's video and an edited one alone.
+    @Test func turningTheSettingOnReleasesCameraVideos() async throws {
+        try await withEditableLibrary(fileCount: 3, fileExtension: "mov", write: { try Data("v".utf8).write(to: $0) }) { library in
+            let (camera, phone, edited) = (library.ids[0], library.ids[1], library.ids[2])
+            try await library.store.setDefaultAuto(false)
+            _ = try await library.store.setEditRecipe(EditRecipe(exposure: 1), for: edited)
+            let queue = try makeTestDatabaseQueue(path: library.databaseURL.path(percentEncoded: false))
+            try await queue.write { db in
+                try db.execute(sql: "UPDATE media_asset SET rendered_source_size = 1, rendered_source_mtime = 1")
+                try db.execute(sql: """
+                INSERT INTO asset_metadata (library_root_id, relative_path, camera_make)
+                SELECT library_root_id, relative_path, CASE relative_path WHEN ? THEN 'Apple' ELSE 'Sony' END FROM media_asset
+                """, arguments: [phone.relativePath.rawValue])
+            }
+            try await library.store.setDefaultAuto(true)
+            let rendered = try await Self.rendered(library)
+            #expect(rendered == [camera: false, phone: true, edited: true])
         }
     }
 
