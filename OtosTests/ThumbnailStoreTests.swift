@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -7,6 +8,60 @@ import UniformTypeIdentifiers
 
 @Suite(.testScope)
 struct ThumbnailStoreTests {
+    // Validates: ENR-016
+    /// An encode blocks its thread until VideoToolbox's work for it comes back, so a caller on
+    /// the cooperative pool encodes on a queue of its own: a source's products, a video's face
+    /// frames and an edited video's poster. On the pool, such encodes held every thread of a
+    /// 3-core runner while the encoder's work waited for one (PR 60).
+    @Test func encodesFromThePoolRunOnTheirOwnQueue() async throws {
+        let directory = try makeTestDirectory()
+        let thumbnails = directory.appending(path: "Thumbnails", directoryHint: .isDirectory)
+        let started = Date()
+        let id = MediaAssetID(
+            libraryRootPath: LibraryRootPath(rawValue: directory.path(percentEncoded: false)),
+            relativePath: MediaRelativePath(rawValue: "source.jpg")
+        )
+        let image = try #require(gradientImage(width: 64, height: 48))
+        _ = try await SourceProducts.stage(image, for: id, kind: .image, byteSize: 1, contentModifiedAtSeconds: 1, in: thumbnails)
+
+        let frames = "\(UUID().uuidString).faces.heic"
+        _ = try await VideoFaceReader.read(
+            AVURLAsset(url: VideoFaceTests.fixture),
+            analyzeFaces: { _ in VideoFaceTests.analysis([VideoFaceTests.face(person: 1, quality: 0.5)]) },
+            framesRelativeName: frames,
+            in: thumbnails
+        )
+
+        let video = directory.appending(path: "clip.mov")
+        try FileManager.default.copyItem(at: VideoFaceTests.fixture, to: video)
+        let videoID = MediaAssetID(
+            libraryRootPath: LibraryRootPath(rawValue: directory.path(percentEncoded: false)),
+            relativePath: MediaRelativePath(rawValue: "clip.mov")
+        )
+        let size = try #require(try FileManager.default.attributesOfItem(atPath: video.path)[.size] as? Int64)
+        let edited = RenderingEdit(stored: StoredEditRecipe(recipe: EditRecipe(exposure: 0.5), revision: 1), defaultLook: false)
+        let enricher = MediaEnricher.live(
+            thumbnailDirectory: thumbnails, readinessChecker: TestEnrichmentReadinessChecker(result: .materialized)
+        )
+        let outcome = await enricher.enrich(
+            videoID, .localFile(video), size, 1, [.rendering], edited
+        )
+        guard case .complete = outcome else {
+            Issue.record("expected .complete, got \(outcome)")
+            return
+        }
+
+        for name in [
+            ThumbnailStore.previewRelativeName(for: id), ThumbnailStore.relativeName(for: id), frames,
+            ThumbnailStore.previewRelativeName(for: videoID),
+        ] {
+            let line = try #require(try LoggedLines.read(
+                .thumbnails, since: started, prefix: "op=thumbnail.stage phase=finished", naming: name
+            ).last, "\(name) was not staged")
+            #expect(LoggedLines.fields(of: line)["queue"] == ThumbnailStore.encodeQueueLabel, "\(line)")
+        }
+    }
+
     // Validates: ENR-016
     /// ADR 0035: the preview is an 8-bit Display P3 HEIC under the asset's `.heic` name, and
     /// `scaled` never enlarges.

@@ -57,7 +57,10 @@ struct ScreenImagesTests {
     /// left to wait for the queued download, it would have neither an image nor the screen's
     /// download priority.
     @Test func aRowWhoseDownloadIsQueuedIsStillAskedOfItsProvider() async throws {
-        let library = try await Library(names: ["queued.jpg"])
+        // The download is held in flight until the screen has asked: a transfer that ended at
+        // once left the row with no transfer to see before the wait for one began.
+        let transfers = ArrivalGate()
+        let library = try await Library(names: ["queued.jpg"], transfers: transfers)
         let provider = ScriptedProvider()
         let screen = library.screenImages(provider: provider, files: FileStates(dataless: ["queued.jpg"]))
         let queued = Task {
@@ -65,13 +68,15 @@ struct ScreenImagesTests {
                 id: library.id("queued.jpg"), sourceSize: 1, isVideo: false, priority: .background
             ))
         }
-        try await waitUntil { await library.materializer.hasTransfer(for: library.id("queued.jpg")) }
+        await transfers.waitForArrivals(1)
+        #expect(await library.materializer.hasTransfer(for: library.id("queued.jpg")))
         await screen.start()
 
         screen.showVisible([library.id("queued.jpg")])
         try await waitUntil { try await library.thumbnailPath("queued.jpg") != nil }
         #expect(await provider.askedNames() == ["queued.jpg"])
         await screen.shutdown()
+        await transfers.open()
         queued.cancel()
         _ = await queued.value
         await library.shutdown()
@@ -180,7 +185,8 @@ private struct Library: Sendable {
     let root: LibraryRootPath
     let materializer: MaterializationCoordinator
 
-    init(names: [String]) async throws {
+    /// `transfers`, when given, holds each download in flight until the test opens it.
+    init(names: [String], transfers: ArrivalGate? = nil) async throws {
         let temp = try makeTestDirectory()
         let folder = temp.appending(path: "Library", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -194,7 +200,10 @@ private struct Library: Sendable {
         root = try #require(state.testAssets.first).id.libraryRootPath
         materializer = MaterializationCoordinator(
             store: store,
-            executor: { _, _ in MaterializationResult(outcome: .cancelled, rerequestCount: 0, elapsedMs: 0) },
+            executor: { _, _ in
+                await transfers?.arrive()
+                return MaterializationResult(outcome: .cancelled, rerequestCount: 0, elapsedMs: 0)
+            },
             volumeCapacity: ampleVolumeCapacity
         )
     }

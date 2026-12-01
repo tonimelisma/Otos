@@ -329,7 +329,7 @@ actor ScreenImages: QuiescentOwner {
             let fetchingAfter = await materializer.hasTransfer(for: candidate.id)
             let providerDownloaded = localNow && !fetchingBefore && !fetchingAfter
             do {
-                let result = try SourceProducts.stage(
+                let result = try await SourceProducts.stage(
                     image,
                     for: candidate.id,
                     kind: candidate.kind,

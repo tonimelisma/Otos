@@ -195,11 +195,11 @@ struct DefaultLookTests {
             #expect(await library.store.applyEnrichmentBatch([enriched(under: true)]) == .applied(count: 0))
             #expect(await library.store.applyEnrichmentBatch([enriched(under: false)]) == .applied(count: 1))
 
-            let stale = try stagedProducts(
+            let stale = try await stagedProducts(
                 for: id, revision: revision, result: saved, in: library.thumbnailDirectory, defaultLook: true
             )
             #expect(await library.store.applyRenderedEditProducts(stale) == false)
-            let current = try stagedProducts(
+            let current = try await stagedProducts(
                 for: id, revision: revision, result: saved, in: library.thumbnailDirectory, defaultLook: false
             )
             #expect(await library.store.applyRenderedEditProducts(current))
@@ -254,12 +254,12 @@ struct DefaultLookTests {
         let rendered: Bool
     }
 
-    /// `work` on a queue of its own, as the app runs it on a render lane's: opening a RAW blocks
+    /// `work` off the cooperative pool, on the suite's one blocking queue
+    /// (`defaultLookBlockingQueue`), as the app runs it on a render lane's: opening a RAW blocks
     /// its thread until Apple's support for its camera is reported present
-    /// (`ImageRenderer.fetchResources`), and Apple's Auto blocks on Vision's face detection. Three
-    /// such tests on the cooperative pool's three threads on a runner starved both and the run.
+    /// (`ImageRenderer.fetchResources`), and Apple's Auto blocks on Vision's face detection.
     static func offPool<Value: Sendable>(_ work: @escaping @Sendable () throws -> Value) async throws -> Value {
-        try await withTaskExecutorPreference(DispatchSerialQueue(label: "net.melisma.Otos.tests.defaultLook")) {
+        try await withTaskExecutorPreference(defaultLookBlockingQueue) {
             try work()
         }
     }

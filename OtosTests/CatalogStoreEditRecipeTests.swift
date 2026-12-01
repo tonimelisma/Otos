@@ -99,7 +99,7 @@ struct CatalogStoreEditRecipeTests {
             let id = library.ids[0]
             let first = try await library.store.setEditRecipe(EditRecipe(exposure: 1), for: id)
             _ = try await library.store.setEditRecipe(EditRecipe(exposure: 2), for: id)
-            let stale = try stagedProducts(for: id, revision: 1, result: first, in: library.thumbnailDirectory)
+            let stale = try await stagedProducts(for: id, revision: 1, result: first, in: library.thumbnailDirectory)
 
             let applied = await library.store.applyRenderedEditProducts(stale)
 
@@ -249,17 +249,22 @@ func stagedProducts(
     result: EditRecipeMutationResult,
     in directory: URL,
     defaultLook: Bool = true
-) throws -> RenderedEditProducts {
+) async throws -> RenderedEditProducts {
     let image = try #require(gradientImage(width: 48, height: 32))
-    return try RenderedEditProducts(
+    // Encoded off the pool, as production stages (`ThumbnailStore.offThePool`).
+    let (thumbnail, preview) = try await ThumbnailStore.offThePool {
+        try (
+            ThumbnailStore.stage(image, finalRelativeName: ThumbnailStore.relativeName(for: id), in: directory),
+            ThumbnailStore.stagePreview(image, finalRelativeName: ThumbnailStore.previewRelativeName(for: id), in: directory)
+        )
+    }
+    return RenderedEditProducts(
         id: id,
         revision: revision,
         defaultLook: defaultLook,
         sourceSize: result.sourceSize,
         sourceMTimeSeconds: result.sourceMTimeSeconds,
-        thumbnail: ThumbnailStore.stage(image, finalRelativeName: ThumbnailStore.relativeName(for: id), in: directory),
-        preview: ThumbnailStore.stagePreview(
-            image, finalRelativeName: ThumbnailStore.previewRelativeName(for: id), in: directory
-        )
+        thumbnail: thumbnail,
+        preview: preview
     )
 }

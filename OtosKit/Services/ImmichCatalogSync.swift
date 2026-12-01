@@ -1309,7 +1309,7 @@ actor ImmichCatalogSync: QuiescentOwner {
             return nil
         }
         do {
-            return try SourceProducts.stage(
+            return try await SourceProducts.stage(
                 image,
                 for: candidate.id,
                 kind: candidate.kind,

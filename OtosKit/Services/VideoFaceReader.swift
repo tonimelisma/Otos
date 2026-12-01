@@ -184,9 +184,10 @@ nonisolated enum VideoFaceReader {
             return .noneFound
         }
         let keptFrames = Array(Set(kept.map(\.frame))).sorted()
-        let staged = try ThumbnailStore.stageFaceFrames(
-            keptFrames.map { shown[$0]! }, finalRelativeName: framesRelativeName, in: directory
-        )
+        let keptImages = keptFrames.map { shown[$0]! }
+        let staged = try await ThumbnailStore.offThePool {
+            try ThumbnailStore.stageFaceFrames(keptImages, finalRelativeName: framesRelativeName, in: directory)
+        }
         return EnrichedVideoFaces(
             faces: kept.map { pick in
                 EnrichedVideoFaces.Face(face: faces[pick.frame][pick.face], frameIndex: keptFrames.firstIndex(of: pick.frame)!)

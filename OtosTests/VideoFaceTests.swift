@@ -9,7 +9,10 @@ import Testing
 
 /// A library video's faces (ADR 0047): read by enrichment from six frames, one face per
 /// person, stored with the frame each was read in, and shown and counted as a video's.
-@Suite(.testScope)
+/// Serialized: its reads encode face frames as HEVC and write test videos, which block their
+/// threads inside VideoToolbox; two at once beside other blocked tests held every thread of a
+/// 3-core runner (PR 60's CI).
+@Suite(.testScope, .serialized)
 struct VideoFaceTests {
     // MARK: - One face per person
 

@@ -138,6 +138,21 @@ nonisolated enum ThumbnailStore {
         )
     }
 
+    static let encodeQueueLabel = "net.melisma.Otos.thumbnails.encode"
+
+    /// `encode` — any of this type's stage calls — on a serial queue of its own, for a caller on
+    /// the cooperative pool (ADR 0032 rule 6). An Image I/O encode blocks its thread until
+    /// VideoToolbox's work for it, on a queue of the system's, comes back: on a 3-core runner the
+    /// pool's threads, held by enrichment, Immich sync and face-frame encodes, left that work no
+    /// thread, and the shard deadlocked (PR 60's CI). A caller already on a queue of its own (a
+    /// render lane, `RenderedEditImages.staging`) stages directly.
+    @concurrent
+    static func offThePool<Value: Sendable>(_ encode: @Sendable () throws -> Value) async throws -> Value {
+        try await withTaskExecutorPreference(DispatchQueue(label: encodeQueueLabel)) {
+            try encode()
+        }
+    }
+
     /// `image` scaled so its long edge is at most `longEdge`, for the thumbnail drawn
     /// from a rendered preview.
     static func scaled(_ image: CGImage, toLongEdge longEdge: Int) throws -> CGImage {
@@ -198,16 +213,16 @@ nonisolated enum ThumbnailStore {
         }
 
         let writeMs = DiagnosticsTiming.milliseconds(since: writeStart)
-        OtosLog.thumbnails.info(
-            """
-            Thumbnail stage finished name=\(finalRelativeName, privacy: .public) \
-            format=\(type.preferredFilenameExtension ?? type.identifier, privacy: .public) \
-            images=\(normalized.count, privacy: .public) \
-            width=\(normalized.first?.width ?? 0, privacy: .public) \
-            height=\(normalized.first?.height ?? 0, privacy: .public) \
-            writeMs=\(writeMs, privacy: .public)
-            """
-        )
+        OtosLog.thumbnails.noticeOperation("thumbnail.stage", phase: "finished", fields: [
+            "name": finalRelativeName,
+            "format": type.preferredFilenameExtension ?? type.identifier,
+            "images": "\(normalized.count)",
+            "width": "\(normalized.first?.width ?? 0)",
+            "height": "\(normalized.first?.height ?? 0)",
+            "writeMs": "\(writeMs)",
+            // The encode blocks its thread: which queue it held (`offThePool`).
+            "queue": String(cString: __dispatch_queue_get_label(nil)),
+        ])
         return StagedDerivedImage(
             finalRelativePath: finalRelativeName,
             stagedRelativePath: stagedRelativeName
