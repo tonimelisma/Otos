@@ -73,8 +73,12 @@ struct CameraAutoTests {
         #expect(abs(sliders.shadows + 25) < 1e-4)
         let none = CameraAuto.sliders(for: CameraAutoPlan(rule: .sceneKey, gain: 1, betaDarken: 1, betaLift: 1, shadows: 1, highlights: 0))
         #expect(none == CameraAuto.PlannedSliders(exposure: 0, highlights: 0, shadows: 0))
+        // Issue #71: a plan asking +4.54 stops, as the reference set's high-contrast clip does, gets
+        // them on Exposure's −5…+5; one asking more gets the slider's end.
+        let bright = CameraAuto.sliders(for: CameraAutoPlan(rule: .sceneKey, gain: pow(2, 4.54 / 1.2), betaDarken: 1, betaLift: 1, shadows: 1, highlights: 0))
+        #expect(abs(bright.exposure - 4.54) < 1e-6, "\(bright)")
         let strong = CameraAuto.sliders(for: CameraAutoPlan(rule: .boundedLift, gain: 64, betaDarken: 0.15, betaLift: 0.15, shadows: 1, highlights: 1))
-        #expect(strong == CameraAuto.PlannedSliders(exposure: 4, highlights: -100, shadows: 100))
+        #expect(strong == CameraAuto.PlannedSliders(exposure: 5, highlights: -100, shadows: 100))
     }
 
     // Validates: APP-110

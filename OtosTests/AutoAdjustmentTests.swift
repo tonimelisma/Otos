@@ -28,6 +28,22 @@ struct AutoAdjustmentTests {
     }
 
     // Validates: APP-105
+    /// The fit searches Exposure over the slider's whole −5…+5 (issue #71): a very dark scene made
+    /// with Exposure +4.6 is found at +4.6, not held at +4.
+    @Test func theFitSearchesExposureToFiveStops() {
+        let scene = AutoAdjustmentFixtures.scene(stops: AutoAdjustmentFixtures.underexposedStops.map { $0 - 4 })
+        let made = EditRecipe(exposure: 4.6)
+        let result = AutoAdjustmentFit(context: context).fit(
+            scene,
+            toward: { ImageRenderer.applying(made, toDevelopedRAW: false, $0) },
+            sliders: [.exposure],
+            start: [0]
+        )
+        #expect(abs(result.recipe.exposure - 4.6) < 0.1, "\(result.recipe.exposure)")
+        #expect(result.deltaE < 0.5, "ΔE \(result.deltaE)")
+    }
+
+    // Validates: APP-105
     /// A dark photo: Apple's Auto brightens it, and the sliders reproduce Apple's result within a
     /// just-visible difference, with a raised exposure and no white balance (Apple balances color
     /// only through a face). The fit's renders are bounded: it is a button's work. Shadows and

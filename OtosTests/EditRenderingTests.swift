@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreImage
 import Foundation
 @testable import OtosKit
 import Testing
@@ -21,6 +22,53 @@ struct EditRenderingTests {
         #expect(meanLuminance(darker.image) < base - 0.05)
         #expect(brighter.image.width == neutral.image.width)
         #expect(brighter.image.height == neutral.image.height)
+    }
+
+    // Validates: APP-046
+    /// Exposure keeps its meaning in stops to the ends of its −5…+5 range (issue #71): +5 draws a
+    /// dark tone a stop brighter than +4, and −5 a light tone a stop darker than −4, on an SDR
+    /// still, an HDR frame and a RAW developed in its own pipeline.
+    @Test func exposureIsInStopsToFiveEitherWay() throws {
+        let linear = try #require(CGColorSpace(name: CGColorSpace.extendedLinearSRGB))
+        let context = CIContext(options: [.workingColorSpace: linear, .cacheIntermediates: false])
+        func mean(_ image: CIImage) -> Double {
+            let bounds = CGRect(x: image.extent.midX.rounded() - 8, y: image.extent.midY.rounded() - 8, width: 16, height: 16)
+            var pixels = [Float](repeating: 0, count: 16 * 16 * 4)
+            context.render(image, toBitmap: &pixels, rowBytes: 16 * 16, bounds: bounds, format: .RGBAf, colorSpace: linear)
+            return Double(stride(from: 1, to: pixels.count, by: 4).map { pixels[$0] }.reduce(0, +)) / 256
+        }
+        func flat(_ value: CGFloat, headroom: Float) -> CIImage {
+            let image = CIImage(color: CIColor(red: value, green: value, blue: value, colorSpace: linear)!)
+                .cropped(to: CGRect(x: 0, y: 0, width: 32, height: 32))
+            return headroom > 1 ? image.settingContentHeadroom(headroom) : image
+        }
+        func stops(_ brighter: Double, over darker: Double) -> Double {
+            log2(brighter / darker)
+        }
+        for headroom: Float in [1, 1000 / 203] {
+            let dark = flat(0.002, headroom: headroom), light = flat(0.5, headroom: headroom)
+            func drawn(_ exposure: Double, _ image: CIImage) -> Double {
+                mean(ImageRenderer.applying(EditRecipe(exposure: exposure), toDevelopedRAW: false, image))
+            }
+            #expect(abs(stops(drawn(5, dark), over: drawn(4, dark)) - 1) < 0.02, "headroom \(headroom): +5 over +4")
+            #expect(abs(stops(drawn(-4, light), over: drawn(-5, light)) - 1) < 0.02, "headroom \(headroom): −4 over −5")
+        }
+
+        // A RAW's exposure acts in its pipeline, which shapes the tones around it (a toe and a
+        // highlight roll-off: on a flat 0.01 scene +3, +4 and +5 draw 0.057, 0.161 and 0.409), so
+        // past ±4 it is held to how it acts inside: the step from 4 to 5 stops is the step from 3
+        // to 4 within a quarter stop, on a dark scene brightened and a light one darkened.
+        let directory = try makeTestDirectory()
+        func steps(_ value: Double, _ exposures: [Double]) throws -> (outer: Double, inner: Double, drawn: [Double]) {
+            let url = directory.appending(path: "flat-\(value).dng")
+            try RAWFixtures.linearDNG(width: 300, height: 200) { _, _ in SIMD3(repeating: value) }.write(to: url)
+            let filter = try ImageRenderer.openRAW(.read(url), outputLongEdge: nil, recipe: .neutral).filter
+            let drawn = try exposures.map { try mean(ImageRenderer.developed(filter, recipe: EditRecipe(exposure: $0))) }
+            return (abs(stops(drawn[2], over: drawn[1])), abs(stops(drawn[1], over: drawn[0])), drawn)
+        }
+        let plus = try steps(0.01, [3, 4, 5]), minus = try steps(0.4, [-3, -4, -5])
+        #expect(plus.outer > 0.5 && abs(plus.outer - plus.inner) < 0.25, "RAW on 0.01 at +3, +4, +5: \(plus)")
+        #expect(minus.outer > 0.5 && abs(minus.outer - minus.inner) < 0.25, "RAW on 0.4 at −3, −4, −5: \(minus)")
     }
 
     // Validates: APP-101

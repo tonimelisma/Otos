@@ -17,13 +17,19 @@ import Testing
 @Suite(.testScope, .serialized)
 struct CatalogMigrationCostTests {
     /// The newest migration, and the statements that put a catalog it migrated back to the
-    /// schema before it: v89 changes no schema, so only its record goes, with Apply Auto on and
-    /// every rendering stamped as the generator wrote it, which v89 releases for videos.
-    static let newest = CatalogSchema.cameraAutoMigrationIdentifier
+    /// schema before it: v90 changes no schema, so only its record goes, with Apply Auto on and
+    /// Auto's values written into every RAW and video with no recipe, a tenth of them at Exposure
+    /// +4, the old range's end, which v90 takes back.
+    static let newest = CatalogSchema.exposureRangeMigrationIdentifier
 
     static func schemaBeforeNewest() throws -> [String] {
         [
             "UPDATE default_auto SET applies = 1",
+            """
+            UPDATE media_asset SET edit_revision = edit_revision + 1, default_auto_revision = edit_revision + 1,
+                edit_recipe_json = CASE WHEN byte_size % 10 = 0 THEN '{"exposure":4}' ELSE '{"exposure":0.5}' END
+            WHERE best_kind IN ('raw', 'video') AND edit_recipe_json IS NULL
+            """,
             "DELETE FROM grdb_migrations WHERE identifier = '\(newest)'",
         ]
     }

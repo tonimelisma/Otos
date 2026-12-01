@@ -118,6 +118,7 @@ Reversal plan).
 | [0074](adr/0074-a-camera-videos-default-look-is-a-planned-rendering-stage.md) | A camera video's default look is a rendering stage planned once per clip (superseded by 0076 before it shipped) |
 | [0075](adr/0075-one-auto-lightroom-style.md) | One Auto, Lightroom style: Auto's slider values applied to unedited RAWs by default (extended to camera video by 0076) |
 | [0076](adr/0076-camera-video-auto-sets-the-sliders.md) | Camera video Auto sets the sliders from a per-clip plan; Contrast and HDR Exposure keep black and white |
+| [0077](adr/0077-exposure-runs-five-stops-either-way.md) | Exposure runs −5…+5 stops, Lightroom's range |
 
 ## Research
 

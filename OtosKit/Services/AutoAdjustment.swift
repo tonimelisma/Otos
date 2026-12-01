@@ -290,7 +290,7 @@ nonisolated struct AutoAdjustmentFit {
 
         var range: ClosedRange<Double> {
             switch self {
-            case .exposure: -4 ... 4
+            case .exposure: EditControl.exposureRange
             case .blackPoint: 0 ... 100
             default: -100 ... 100
             }
