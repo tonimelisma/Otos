@@ -69,6 +69,52 @@ with a prototype kept outside the repository (NumPy on scene-linear BT.2020, a S
   placeholder: each was copied, read, the copy deleted, and the original evicted and confirmed
   dataless again.
 
+
+### EV100 per clip
+
+The EV100 that rounds 2–4 used (S5 and S6 read it).
+- **rtmd clips.** For the 23 clips read from rtmd, EV100 is the median over every sample in the
+  clip's whole original, computed per sample as log2(N²/t) − log2(S/100). rtmd carries one sample
+  per frame: clip 13's 5.0 s original has 300. The range is the minimum and maximum over the same
+  samples. The setting shown is the middle sample's (by sample time).
+- **Clips without EV100: 06, 11, 18, 19, 25 and 26.** Round 2 read only clips whose camera
+  rendering had a median under about 30 cd/m² in round 1; the camera median of each unread clip
+  is shown. Without EV100, S5 treats a clip as daylight (median target 117.5, E_eff 2000 lux),
+  and the scene key (S6) uses L̄ = 2000.
+
+| Clip | Scene kind | EV100 | Range | Source |
+|---|---|---|---|---|
+| 01 | night | −1.10 | −1.44 … +1.56 | exposure-reader pass: the original's opening frame (f/1.4, 1/30 s, ISO 12800), not a median; that pass measured the median over all frames as −0.94 |
+| 02 | night | 8.56 | 7.21 … 9.59 | rtmd, all samples of a 10.0 s original; middle sample f/4.0, 1/120 s, ISO 250 |
+| 03 | underexposed | 0.88 | 0.56 … 4.45 | rtmd, all samples of 19.0 s; f/2.8, 1/30 s, ISO 16000 |
+| 04 | underexposed | 6.56 | 4.61 … 7.56 | rtmd, all samples of 15.0 s; f/2.8, 1/120 s, ISO 1000 |
+| 06 | overexposed | none | — | not read: camera median 304 cd/m² |
+| 08 | high contrast | 13.46 | 11.23 … 14.48 | rtmd, all samples of 12.0 s; f/11, 1/146 s, ISO 125 |
+| 09 | backlit | 9.21 | 8.21 … 10.23 | rtmd, all samples of 15.5 s; f/3.5, 1/120 s, ISO 250 |
+| 10 | backlit | 10.23 | 8.92 … 11.23 | rtmd, all samples of 30.0 s; f/5.0, 1/60 s, ISO 125 |
+| 11 | flat | none | — | not read: camera median 36.2 cd/m² |
+| 12 | flat | 14.00 | 13.85 … 14.23 | rtmd, all samples of 15.0 s; f/11, 1/152 s, ISO 125 |
+| 13 | portrait | 11.92 | 10.59 … 12.23 | rtmd, all samples of 5.0 s (300 samples); f/9.0, 1/60 s, ISO 125 |
+| 14 | portrait | 8.21 | 7.21 … 9.21 | rtmd, all samples of 14.5 s; f/2.8, 1/60 s, ISO 160 |
+| 15 | indoor lamp light | 0.56 | 0.56 … 3.88 | rtmd, all samples of 30.5 s; f/2.8, 1/30 s, ISO 16000 |
+| 17 | warm light | 12.83 | 12.23 … 13.71 | rtmd, all samples of 20.0 s; f/11, 1/120 s, ISO 250 |
+| 18 | warm light | none | — | not read: camera median 39.0 cd/m² |
+| 19 | cool light | none | — | not read: camera median 58.3 cd/m² |
+| 20 | cool light | 10.56 | 9.92 … 10.56 | rtmd, all samples of 13.0 s; f/5.0, 1/120 s, ISO 250 |
+| 21 | muted colour | 13.58 | 13.15 … 14.08 | rtmd, all samples of 19.5 s; f/11, 1/173 s, ISO 125 |
+| 22 | muted colour | 14.55 | 14.23 … 15.28 | rtmd, all samples of 14.0 s; f/11, 1/248 s, ISO 125 |
+| 23 | vivid colour | 6.88 | 5.24 … 7.88 | rtmd, all samples of 39.5 s; f/2.8, 1/60 s, ISO 320 |
+| 24 | vivid colour | 6.21 | 4.88 … 7.59 | rtmd, all samples of 30.5 s; f/1.4, 1/120 s, ISO 250 |
+| 25 | bright, pale | none | — | not read: camera median 85.2 cd/m² |
+| 26 | bright, pale | none | — | not read: camera median 45.4 cd/m² |
+| 27 | green, foliage | 7.56 | 6.88 … 8.94 | rtmd, all samples of 11.5 s; f/2.8, 1/120 s, ISO 400 |
+| 28 | green, foliage | 10.90 | 9.56 … 12.25 | rtmd, all samples of 19.0 s; f/6.3, 1/60 s, ISO 125 |
+| 29 | ordinary daylight | 14.34 | 14.09 … 15.74 | rtmd, all samples of 50.0 s; f/11, 1/269 s, ISO 125 |
+| 30 | ordinary daylight | 12.51 | 12.23 … 12.83 | rtmd, all samples of 15.5 s; f/11, 1/120 s, ISO 250 |
+| 31 | overexposed | 12.51 | 11.53 … 13.51 | rtmd, all samples of 11.5 s; f/11, 1/120 s, ISO 250 |
+| 32 | high contrast | 8.94 | 7.56 … 10.21 | rtmd, all samples of 32.5 s; f/3.2, 1/60 s, ISO 125 |
+| 33 | indoor lamp light | 0.56 | 0.56 … 0.56 | rtmd, all samples of 7.0 s; f/2.8, 1/30 s, ISO 16000 |
+
 ## Round 1: the starting recipe, grey anchored
 
 Three mid slopes, 1.2, 1.3 and 1.4; nothing else differs.
