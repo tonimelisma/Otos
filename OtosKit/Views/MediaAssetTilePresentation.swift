@@ -381,9 +381,10 @@ nonisolated enum MediaAssetTilePresentation {
         contentRect(imagePixelSize: imagePixelSize, bounds: bounds)
     }
 
-    /// A photo or video with a saved edit carries the edited mark (DES-099).
+    /// A photo or video with a saved edit carries the edited mark (DES-099); Auto applied by
+    /// default is Otos's, not the person's edit (ADR 0075), and carries none.
     static func isEdited(_ detail: MediaTileDetail) -> Bool {
-        detail.editRecipe.map { !$0.isNeutral } ?? false
+        !detail.editIsDefaultAuto && (detail.editRecipe.map { !$0.isNeutral } ?? false)
     }
 
     /// Thumbnail path plus rendering stamp; badge updates do not change image identity.

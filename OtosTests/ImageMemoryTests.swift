@@ -133,7 +133,7 @@ nonisolated struct StoredPreviewLoader: PreviewLoading {
     let details: [MediaAssetID: MediaTileDetail]
 
     func preview(for request: PreviewImageLoader.Request) async -> PreviewImageLoader.Outcome {
-        await loader.preview(for: .init(id: request.id, detail: details[request.id], targetLongEdge: request.targetLongEdge, defaultLook: false))
+        await loader.preview(for: .init(id: request.id, detail: details[request.id], targetLongEdge: request.targetLongEdge))
     }
 
     func quiesce(under root: LibraryRootPath) async {
@@ -276,7 +276,7 @@ extension AppKitWindowTests {
                     libraryRootPath: root, relativePath: id.relativePath, previewPath: previews[index],
                     nativePixelWidth: 6000, nativePixelHeight: 4500, bestKind: .image
                 )
-                guard case let .image(image, _) = await loader.preview(for: .init(id: id, detail: detail, targetLongEdge: 2560, defaultLook: false)) else {
+                guard case let .image(image, _) = await loader.preview(for: .init(id: id, detail: detail, targetLongEdge: 2560)) else {
                     throw ImageMemoryError.noImage
                 }
                 // Painting reads every pixel, as the pane's layer does.

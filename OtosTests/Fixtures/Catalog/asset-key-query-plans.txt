@@ -179,8 +179,6 @@ SEARCH media_asset USING INDEX sqlite_autoindex_media_asset_1 (library_root_id=?
 
 == AssetEnrichmentSQL.renderedEditRowSQL
 SEARCH media_asset USING INDEX sqlite_autoindex_media_asset_1 (library_root_id=? AND relative_path=?)
-SCALAR SUBQUERY 1
-  SCAN default_look
 
 == AssetEnrichmentSQL.writeRenderedEditProductsSQL
 SEARCH media_asset USING INDEX sqlite_autoindex_media_asset_1 (library_root_id=? AND relative_path=?)
@@ -591,7 +589,7 @@ SEARCH media_asset USING INDEX sqlite_autoindex_media_asset_1 (library_root_id=?
 == AssetEnrichmentSQL.enrichmentResultMatchesSQL(.rendering)
 SEARCH media_asset USING INDEX sqlite_autoindex_media_asset_1 (library_root_id=? AND relative_path=?)
 SCALAR SUBQUERY 1
-  SCAN default_look
+  SCAN default_auto
 
 == AssetEnrichmentSQL.enrichmentResultMatchesSQL(.any)
 SEARCH media_asset USING INDEX sqlite_autoindex_media_asset_1 (library_root_id=? AND relative_path=?)

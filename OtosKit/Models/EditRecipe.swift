@@ -91,11 +91,6 @@ nonisolated struct EditRecipe: Codable, Equatable, Hashable, Sendable {
     /// export without other edits still copies the original.
     var source: VideoSourceChoice?
 
-    /// Whether this item is drawn with its default look (ADR 0073), over Settings ▸ General's
-    /// choice; nil follows Settings. Below every slider, as the source is: Auto and Show
-    /// Original keep it, and Revert to Original removes it with the rest of the edit.
-    var defaultLook: Bool?
-
     static let neutral = EditRecipe()
 
     var isNeutral: Bool {
@@ -129,8 +124,7 @@ nonisolated struct EditRecipe: Codable, Equatable, Hashable, Sendable {
         crop: EditCrop? = nil,
         trimStart: Double? = nil,
         trimEnd: Double? = nil,
-        source: VideoSourceChoice? = nil,
-        defaultLook: Bool? = nil
+        source: VideoSourceChoice? = nil
     ) {
         self.exposure = exposure
         self.contrast = contrast
@@ -159,7 +153,6 @@ nonisolated struct EditRecipe: Codable, Equatable, Hashable, Sendable {
         self.trimStart = trimStart
         self.trimEnd = trimEnd
         self.source = source
-        self.defaultLook = defaultLook
     }
 
     init(from decoder: any Decoder) throws {
@@ -191,7 +184,6 @@ nonisolated struct EditRecipe: Codable, Equatable, Hashable, Sendable {
         trimStart = try container.decodeIfPresent(Double.self, forKey: .trimStart)
         trimEnd = try container.decodeIfPresent(Double.self, forKey: .trimEnd)
         source = try container.decodeIfPresent(VideoSourceChoice.self, forKey: .source)
-        defaultLook = try container.decodeIfPresent(Bool.self, forKey: .defaultLook)
     }
 }
 
@@ -563,27 +555,17 @@ nonisolated struct EditedMediaItem: Equatable, Sendable {
     /// The saved edit; neutral when it was never edited.
     let recipe: EditRecipe
     let sourceSize: Int64?
-    /// Settings' default look (ADR 0073) when the item was chosen: a RAW is written as it is
-    /// shown, with its look unless it or Settings turns it off.
-    let defaultLook: Bool
-
-    /// The recipe as the file is drawn: the item's default look decided.
-    var drawnRecipe: EditRecipe {
-        DefaultLook.resolved(recipe, setting: defaultLook, hasLook: !isVideo && ImageRenderer.isRAW(id.fileURL))
-    }
 }
 
 extension EditedMediaItem {
-    /// The item as its catalog row describes it, under Settings' `defaultLook`. A target with
-    /// no row (gone since it was chosen) is its path as it is, unedited, which is what Finder
-    /// would hand over.
-    nonisolated init(id: MediaAssetID, detail: MediaTileDetail?, defaultLook: Bool) {
+    /// The item as its catalog row describes it. A target with no row (gone since it was
+    /// chosen) is its path as it is, unedited, which is what Finder would hand over.
+    nonisolated init(id: MediaAssetID, detail: MediaTileDetail?) {
         self.init(
             id: id,
             isVideo: detail?.bestKind == .video,
             recipe: detail?.editRecipe ?? .neutral,
-            sourceSize: detail?.byteSize,
-            defaultLook: defaultLook
+            sourceSize: detail?.byteSize
         )
     }
 }
@@ -617,8 +599,6 @@ nonisolated struct EditRecipeMutationResult: Equatable, Sendable {
 nonisolated struct RenderedEditProducts: Equatable, Sendable {
     let id: MediaAssetID
     let revision: Int64
-    /// Settings' default look they were drawn under (ADR 0073): applied only while it holds.
-    let defaultLook: Bool
     let sourceSize: Int64?
     let sourceMTimeSeconds: Int?
     let thumbnail: StagedDerivedImage

@@ -54,10 +54,6 @@ struct EditPanelView: View {
     var trim: @MainActor () -> Void = {}
     /// A video's Source line: what its recording is (ADR 0071). Nil is Automatic.
     var setSource: @MainActor (VideoSourceChoice?) -> Void = { _ in }
-    /// A RAW's Default Look checkbox (ADR 0073): whether the photo is drawn with its default
-    /// look, and the intent that turns it on or off for this photo.
-    var showsDefaultLook = false
-    var setDefaultLook: @MainActor (Bool) -> Void = { _ in }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -78,9 +74,6 @@ struct EditPanelView: View {
                         headerRow
                         if facts?.isVideo == true {
                             sourceRow
-                        }
-                        if facts?.isRAW == true {
-                            defaultLookRow
                         }
                     }
                     // A section the photo has nothing to adjust in is left out (ADR 0036): Optics
@@ -169,17 +162,6 @@ struct EditPanelView: View {
             .disabled(unavailableHelp != nil)
             .help(unavailableHelp ?? "What the recording is: log is converted to HDR, and Auto keeps a finished video’s tones")
         }
-    }
-
-    /// A RAW's Default Look (ADR 0073): Apple's Auto under the sliders, which Settings ▸ General
-    /// turns on for every RAW and this checkbox for this photo. It sits with the edit as a whole,
-    /// as the Source line does, because the look is below every adjustment, not one of them.
-    private var defaultLookRow: some View {
-        Toggle("Default Look", isOn: Binding(get: { showsDefaultLook }, set: { setDefaultLook($0) }))
-            .toggleStyle(.checkbox)
-            .font(.body)
-            .disabled(unavailableHelp != nil)
-            .help(unavailableHelp ?? "Show this RAW photo with Apple’s Auto under the sliders")
     }
 
     private var autoHelp: String {

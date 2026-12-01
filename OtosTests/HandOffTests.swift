@@ -19,7 +19,7 @@ struct HandOffTests {
     @Test func eachPhotoIsHandedOverInTheFormItsEditCalls() {
         func form(_ name: String, video: Bool = false, _ recipe: EditRecipe = .neutral) -> HandOffForm {
             let id = MediaAssetID(libraryRootPath: LibraryRootPath(rawValue: "/P"), relativePath: MediaRelativePath(rawValue: name))
-            return EditedMediaItem(id: id, isVideo: video, recipe: recipe, sourceSize: nil, defaultLook: false).handOffForm
+            return EditedMediaItem(id: id, isVideo: video, recipe: recipe, sourceSize: nil).handOffForm
         }
         #expect(form("a.jpg") == .original)
         #expect(form("a.jpg", EditRecipe(exposure: 1)) == .renderedStill)
@@ -125,7 +125,7 @@ struct HandOffTests {
             return MaterializationResult(outcome: answer, rerequestCount: 0, elapsedMs: 0)
         }
         let preparer = HandOffPreparer(directory: directory.appending(path: "HandOff"), materialization: source)
-        let item = EditedMediaItem(id: id, isVideo: false, recipe: .neutral, sourceSize: 4, defaultLook: false)
+        let item = EditedMediaItem(id: id, isVideo: false, recipe: .neutral, sourceSize: 4)
         #expect(item.handOffForm == .original)
         #expect(preparer.readyURL(for: item, as: .handOffFile) == nil)
         #expect(preparer.readyURL(for: item, as: .draggedFile) == nil)
@@ -185,7 +185,7 @@ struct HandOffTests {
         let preparer = HandOffPreparer(
             directory: directory.appending(path: "HandOff"), materialization: source, status: status
         )
-        let item = EditedMediaItem(id: id, isVideo: false, recipe: .neutral, sourceSize: 4, defaultLook: false)
+        let item = EditedMediaItem(id: id, isVideo: false, recipe: .neutral, sourceSize: 4)
 
         #expect(preparer.readyURL(for: item, as: .handOffFile) == nil)
         #expect(preparer.readyURL(for: item, as: .draggedFile) == id.fileURL)
@@ -229,7 +229,7 @@ struct HandOffTests {
         }
         let handOff = directory.appending(path: "HandOff")
         let preparer = HandOffPreparer(directory: handOff, materialization: source)
-        let item = EditedMediaItem(id: id, isVideo: false, recipe: EditRecipe(exposure: 1), sourceSize: nil, defaultLook: false)
+        let item = EditedMediaItem(id: id, isVideo: false, recipe: EditRecipe(exposure: 1), sourceSize: nil)
         #expect(item.handOffForm == .renderedStill)
         #expect(preparer.readyURL(for: item, as: .original) == nil)
 
@@ -256,7 +256,7 @@ struct HandOffTests {
         func item(_ name: String, _ recipe: EditRecipe = .neutral) -> EditedMediaItem {
             EditedMediaItem(
                 id: MediaAssetID(libraryRootPath: root, relativePath: MediaRelativePath(rawValue: name)),
-                isVideo: false, recipe: recipe, sourceSize: nil, defaultLook: false
+                isVideo: false, recipe: recipe, sourceSize: nil
             )
         }
         let preparer = HandOffPreparer(directory: directory.appending(path: "HandOff"), materialization: localOriginals)
@@ -284,7 +284,7 @@ struct HandOffTests {
             relativePath: MediaRelativePath(rawValue: "photo.jpg")
         )
         let preparer = HandOffPreparer(directory: directory.appending(path: "HandOff"), materialization: localOriginals)
-        let item = EditedMediaItem(id: id, isVideo: false, recipe: EditRecipe(exposure: 0.5), sourceSize: nil, defaultLook: false)
+        let item = EditedMediaItem(id: id, isVideo: false, recipe: EditRecipe(exposure: 0.5), sourceSize: nil)
 
         async let first = preparer.prepare(item)
         async let second = preparer.prepare(item)
@@ -310,7 +310,7 @@ struct HandOffTests {
         let preparer = HandOffPreparer(
             directory: directory.appending(path: "HandOff"), materialization: gate.requester, status: gate.status
         )
-        let item = EditedMediaItem(id: id, isVideo: false, recipe: EditRecipe(exposure: 0.5), sourceSize: nil, defaultLook: false)
+        let item = EditedMediaItem(id: id, isVideo: false, recipe: EditRecipe(exposure: 0.5), sourceSize: nil)
 
         let cancelled = Task { try await preparer.prepare(item) }
         let kept = Task { try await preparer.prepare(item) }
@@ -414,7 +414,7 @@ struct HandOffTests {
         let promise = HandOffPromise(.pending(pending), preparer: preparer)
         #expect(promise.fileType == UTType.image.identifier)
 
-        pending.resolve(.success(EditedMediaItem(id: id, isVideo: false, recipe: EditRecipe(exposure: 1), sourceSize: nil, defaultLook: false)))
+        pending.resolve(.success(EditedMediaItem(id: id, isVideo: false, recipe: EditRecipe(exposure: 1), sourceSize: nil)))
         #expect(promise.filePromiseProvider(promise, fileNameForType: UTType.image.identifier) == "IMG_1.jpg")
 
         let unread = PendingHandOffItem(id: id)
@@ -485,7 +485,7 @@ struct HandOffTests {
             relativePath: MediaRelativePath(rawValue: "photo.jpg")
         )
         let preparer = HandOffPreparer(directory: directory.appending(path: "HandOff"), materialization: localOriginals)
-        let item = EditedMediaItem(id: id, isVideo: false, recipe: EditRecipe(exposure: 0.5), sourceSize: nil, defaultLook: false)
+        let item = EditedMediaItem(id: id, isVideo: false, recipe: EditRecipe(exposure: 0.5), sourceSize: nil)
 
         #expect(preparer.readyURL(for: item, as: .handOffFile) == nil)
         let first = try await preparer.prepare(item)

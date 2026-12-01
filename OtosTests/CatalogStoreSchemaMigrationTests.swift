@@ -116,8 +116,8 @@ struct CatalogStoreSchemaMigrationTests {
         let run = try CatalogStore.applyPendingMigrations(queue) { step, total in
             steps.record("\(step)/\(total)")
         }
-        #expect(steps.recorded == (1 ... 25).map { "\($0)/25" })
-        #expect(run.applied == 25)
+        #expect(steps.recorded == (1 ... 26).map { "\($0)/26" })
+        #expect(run.applied == 26)
         let applied = try await queue.read { db in try CatalogStore.migrator.appliedIdentifiers(db) }
         #expect(applied == Set(CatalogStore.knownMigrationIdentifiers))
 
@@ -151,8 +151,8 @@ struct CatalogStoreSchemaMigrationTests {
         let run = try CatalogStore.applyPendingMigrations(queue) { step, total in
             steps.record("\(step)/\(total)")
         }
-        #expect(steps.recorded == (1 ... 25).map { "\($0)/25" })
-        #expect(run.applied == 25)
+        #expect(steps.recorded == (1 ... 26).map { "\($0)/26" })
+        #expect(run.applied == 26)
     }
 
     private final class StepLog: Sendable {
@@ -373,6 +373,7 @@ struct CatalogStoreSchemaMigrationTests {
             CatalogSchema.mirrorPairOnePhotoMigrationIdentifier,
             CatalogSchema.videoSourceMigrationIdentifier,
             CatalogSchema.defaultLookMigrationIdentifier,
+            CatalogSchema.defaultAutoMigrationIdentifier,
         ])
         #expect(columns.contains("file_identifier"))
         #expect(rows == 1)
@@ -956,9 +957,9 @@ struct CatalogStoreSchemaMigrationTests {
         #expect(migrated["unedited.MOV"] == .some(nil))
     }
 
-    // Validates: APP-109
     /// v87 (ADR 0073): the catalog holds Settings' default look, on, and every RAW Otos rendered
-    /// is released once so enrichment draws it with the look. Other rows are untouched.
+    /// is released once so enrichment draws it with the look. Other rows are untouched. v88
+    /// replaces the look (ADR 0075).
     @Test func theDefaultLookMigrationTurnsTheLookOnAndReleasesRenderedRAWs() async throws {
         let databaseURL = try makeTestDirectory().appending(path: "db/catalog.sqlite")
         try FileManager.default.createDirectory(at: databaseURL.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -974,7 +975,7 @@ struct CatalogStoreSchemaMigrationTests {
                 """, arguments: [path, path.lowercased(), path, kind, rendered ? 100 : nil, rendered ? 1_600_000_000 : nil])
             }
         }
-        try CatalogStore.migrator.migrate(queue)
+        try CatalogStore.migrator.migrate(queue, upTo: CatalogSchema.defaultLookMigrationIdentifier)
 
         let (applies, rendered) = try await queue.read { db in
             try (
@@ -985,6 +986,85 @@ struct CatalogStoreSchemaMigrationTests {
         }
         #expect(applies == true)
         #expect(rendered == ["a.ARW": false, "b.ARW": false, "c.JPG": true])
+    }
+
+    // Validates: APP-109
+    /// v88 (ADR 0075): the default look is gone. Settings' row becomes Apply Auto's, its value
+    /// kept. Every RAW drawn with the look is released: one with no recipe gets Auto, one with
+    /// its own edit is drawn without the look. A recipe that named a look loses the member:
+    /// turned off, the photo stays reverted and its rendering stands; turned on alone, the photo
+    /// has no recipe again under its next revision; turned on with other edits, they stay and the
+    /// photo is drawn again. A still that is not a RAW is untouched.
+    @Test(arguments: [true, false])
+    func theDefaultAutoMigrationReplacesTheLook(lookWasOn: Bool) async throws {
+        let databaseURL = try makeTestDirectory().appending(path: "db/catalog.sqlite")
+        try FileManager.default.createDirectory(at: databaseURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let queue = try makeTestDatabaseQueue(path: databaseURL.path(percentEncoded: false))
+        try CatalogStore.migrator.migrate(queue, upTo: CatalogSchema.defaultLookMigrationIdentifier)
+        let (lookOff, lookOnly, lookAndExposure, edit) = (V88Recipes.lookOff, V88Recipes.lookOnly, V88Recipes.lookAndExposure, V88Recipes.edit)
+        let seeds: [(path: String, kind: String, recipe: String?)] = [
+            ("unedited.ARW", "raw", nil), ("edited.ARW", "raw", edit), ("off.ARW", "raw", lookOff),
+            ("only.ARW", "raw", lookOnly), ("exposed.ARW", "raw", lookAndExposure), ("still.JPG", "image", nil),
+        ]
+        try await queue.write { db in
+            try db.execute(sql: "UPDATE default_look SET applies = ?", arguments: [lookWasOn])
+            try db.execute(sql: "INSERT INTO library_root (id, path, kind) VALUES (1, '/Pictures', 'library')")
+            for seed in seeds {
+                try db.execute(sql: """
+                INSERT INTO media_asset (library_root_id, relative_path, name_sort_key, name, kind, byte_size,
+                                         rendered_source_size, rendered_source_mtime, edit_recipe_json, edit_revision, rendered_revision)
+                VALUES (1, ?, ?, ?, ?, 100, 100, 1600000000, ?, ?, ?)
+                """, arguments: [seed.path, seed.path.lowercased(), seed.path, seed.kind, seed.recipe,
+                                 seed.recipe == nil ? 0 : 3, seed.recipe == nil ? 0 : 3])
+            }
+        }
+        try CatalogStore.migrator.migrate(queue)
+
+        let (applies, autoWritten, rows) = try await queue.read { db in
+            try (
+                Bool.fetchOne(db, sql: "SELECT applies FROM default_auto"),
+                Int.fetchOne(db, sql: "SELECT COUNT(*) FROM media_asset WHERE default_auto_revision IS NOT NULL"),
+                Row.fetchAll(db, sql: """
+                SELECT relative_path, edit_recipe_json, edit_revision, rendered_source_size FROM media_asset
+                """).reduce(into: [String: MigratedEdit]()) {
+                    $0[$1["relative_path"]] = MigratedEdit(
+                        recipe: $1["edit_recipe_json"], revision: $1["edit_revision"],
+                        rendered: ($1["rendered_source_size"] as Int64?) != nil
+                    )
+                }
+            )
+        }
+        #expect(applies == lookWasOn)
+        #expect(autoWritten == 0)
+        #expect(rows["unedited.ARW"] == MigratedEdit(recipe: nil, revision: 0, rendered: !lookWasOn))
+        #expect(rows["edited.ARW"] == MigratedEdit(recipe: edit, revision: 3, rendered: !lookWasOn))
+        #expect(rows["off.ARW"] == MigratedEdit(recipe: V88Recipes.lookOffWithoutLook, revision: 3, rendered: true))
+        #expect(rows["only.ARW"] == MigratedEdit(recipe: nil, revision: 4, rendered: false))
+        #expect(rows["exposed.ARW"] == MigratedEdit(recipe: edit, revision: 4, rendered: false))
+        #expect(rows["still.JPG"] == MigratedEdit(recipe: nil, revision: 0, rendered: true))
+        let decoded = try #require(try CatalogStore.editRecipe(json: rows["exposed.ARW"]?.recipe))
+        #expect(decoded == EditRecipe(exposure: 0.5))
+    }
+
+    /// Recipes as v87's Store wrote them (sorted keys, the encoder's own numbers), kept out of
+    /// the test's body so their braces stay in strings of their own.
+    private enum V88Recipes {
+        static let neutral = [
+            #""flipHorizontal":false,"flipVertical":false,"highlights":0,"quarterTurns":0,"saturation":0,"#,
+            #""shadows":0,"straighten":0,"vibrance":0,"vignette":0,"vignetteFeather":50,"vignetteMidpoint":50}"#,
+        ].joined()
+        static let lookOff = #"{"blackPoint":0,"brightness":0,"contrast":20,"defaultLook":false,"exposure":0,"# + neutral
+        static let lookOnly = #"{"blackPoint":0,"brightness":0,"contrast":0,"defaultLook":true,"exposure":0,"# + neutral
+        static let lookAndExposure = #"{"blackPoint":0,"brightness":0,"contrast":0,"defaultLook":true,"exposure":0.5,"# + neutral
+        static let edit = #"{"blackPoint":0,"brightness":0,"contrast":0,"exposure":0.5,"# + neutral
+        static let lookOffWithoutLook = lookOff.replacingOccurrences(of: #""defaultLook":false,"#, with: "")
+    }
+
+    /// A row's edit and rendering after v88.
+    private struct MigratedEdit: Equatable {
+        let recipe: String?
+        let revision: Int64
+        let rendered: Bool
     }
 
     /// A row a pair migration test writes before migrating.

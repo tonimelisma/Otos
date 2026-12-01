@@ -9,7 +9,7 @@ import GRDB
 /// the text. What enrichment writes on the same row is `AssetEnrichmentSQL`'s.
 nonisolated enum AssetRowSQL {
     static let photoInfoAssetSQL = """
-    SELECT import_batch_unix_ms, edit_recipe_json IS NOT NULL AS edited,
+    SELECT import_batch_unix_ms, \(EditSQL.isAuthored()) AS edited,
            (\(ContentDigestSQL.isCurrent("media_asset"))) AS has_digest,
            \(PhotoCopySQL.isCopy("media_asset")) AS is_copy
     FROM media_asset WHERE \(AssetKey.exactText())
@@ -77,24 +77,42 @@ nonisolated enum AssetRowSQL {
     WHERE \(AssetKey.exactText()) AND media_choice <> ?
     """
 
-    /// An item's saved edit and Settings' default look, read together (`RenderingEdit`): one
-    /// row whether or not the item exists, its recipe columns NULL when it does not.
+    /// An item's saved edit and Settings' Apply Auto, read together (`RenderingEdit`): one row
+    /// whether or not the item exists, its recipe columns NULL when it does not.
     static let renderingEditSQL = """
-    SELECT d.applies AS default_look, m.edit_recipe_json, m.edit_revision
-    FROM default_look AS d LEFT JOIN media_asset AS m ON \(AssetKey.exactText("m"))
+    SELECT d.applies AS default_auto, m.edit_recipe_json, m.edit_revision
+    FROM default_auto AS d LEFT JOIN media_asset AS m ON \(AssetKey.exactText("m"))
     """
 
-    static let defaultLookSQL = "SELECT applies FROM default_look"
+    static let defaultAutoSQL = "SELECT applies FROM default_auto"
 
-    static let writeDefaultLookSQL = "UPDATE default_look SET applies = ? WHERE applies <> ?"
+    static let writeDefaultAutoSQL = "UPDATE default_auto SET applies = ? WHERE applies <> ?"
 
-    /// The renderings Settings' default look is drawn into (ADR 0073): every RAW Otos rendered
-    /// whose recipe does not name a look of its own. Released, enrichment draws each again;
-    /// its current images stay until that rendering lands.
-    static let releaseDefaultLookRenderingsSQL = """
+    /// Turning Apply Auto on (ADR 0075): every item it covers with no recipe saved that Otos has
+    /// rendered is released, so enrichment applies Auto and draws it again; its current images
+    /// stay until that rendering lands. One Otos has not rendered gets Auto when it renders it.
+    static let releaseUnautomatedRenderingsSQL = """
     UPDATE media_asset SET rendered_source_size = NULL, rendered_source_mtime = NULL
-    WHERE best_kind = 'raw' AND rendered_source_size IS NOT NULL
-      AND (edit_recipe_json IS NULL OR json_extract(edit_recipe_json, '$.defaultLook') IS NULL)
+    WHERE \(DefaultAuto.coveredSQL()) AND edit_recipe_json IS NULL AND rendered_source_size IS NOT NULL
+    """
+
+    /// Turning Apply Auto off (ADR 0075): every recipe Auto wrote by default that nobody has
+    /// saved over since is taken back — the photo has no recipe again, under its next revision —
+    /// and its rendering released, so enrichment draws it as shot; its current images stay until
+    /// then. A photo anyone edited, reverted included, keeps its recipe.
+    static let takeBackDefaultAutoSQL = """
+    UPDATE media_asset SET edit_recipe_json = NULL, edit_revision = edit_revision + 1,
+        default_auto_revision = NULL, rendered_source_size = NULL, rendered_source_mtime = NULL
+    WHERE default_auto_revision = edit_revision
+    """
+
+    /// Auto's values written by default into an item with no recipe, under its next revision,
+    /// which `default_auto_revision` names (ADR 0075). Run only after the rendering drawn with
+    /// them matched the row (`CatalogStore.EnrichmentResultEdit.autoApplied`).
+    static let writeDefaultAutoRecipeSQL = """
+    UPDATE media_asset SET edit_recipe_json = ?, edit_revision = edit_revision + 1,
+        default_auto_revision = edit_revision + 1
+    WHERE \(AssetKey.exactText()) AND edit_recipe_json IS NULL
     """
 
     static let editRecipeRowSQL = """

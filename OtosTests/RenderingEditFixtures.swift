@@ -1,7 +1,7 @@
 @testable import OtosKit
 
 extension RenderingEdit {
-    /// An item never edited, drawn with no default look: what a test that is not about the look
-    /// hands the enricher.
-    static let noEdit = RenderingEdit(stored: nil, defaultLook: false)
+    /// An item never edited, with Apply Auto off: what a test that is not about Auto hands the
+    /// enricher.
+    static let noEdit = RenderingEdit(saved: nil, revision: 0, defaultAuto: false)
 }

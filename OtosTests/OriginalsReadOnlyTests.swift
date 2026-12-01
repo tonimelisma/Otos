@@ -127,7 +127,7 @@ struct OriginalsReadOnlyTests {
             status: { _ in .materialized },
             materializationRequester: ClosureMaterializationRequester(status: { _ in .materialized }) { _ in .testMaterialized }
         )
-        _ = await loader.preview(for: .init(id: id, detail: nil, targetLongEdge: 256, defaultLook: false))
+        _ = await loader.preview(for: .init(id: id, detail: nil, targetLongEdge: 256))
         try assertUnchanged(before, root: root)
     }
 

@@ -77,8 +77,6 @@ actor PreviewImageLoader: PreviewLoading {
         let id: MediaAssetID
         let detail: MediaTileDetail?
         let targetLongEdge: Int
-        /// Settings' default look (ADR 0073), which a RAW's original is rendered under.
-        let defaultLook: Bool
     }
 
     /// The photos whose screen-sized decode is held: both Compare panes and the photo just
@@ -91,8 +89,6 @@ actor PreviewImageLoader: PreviewLoading {
         let nativePixelSize: CGSize?
         /// The rendered edit revision the image shows (ADR 0036); a newer one misses.
         let revision: Int64
-        /// Settings' default look it was asked under (ADR 0073); the other one misses.
-        let defaultLook: Bool
     }
 
     private let materializationRequester: any MaterializationRequesting
@@ -118,7 +114,6 @@ actor PreviewImageLoader: PreviewLoading {
     private struct InFlightDecode {
         let longEdge: Int
         let revision: Int64
-        let defaultLook: Bool
         let task: Task<Outcome, Never>
         let waiters: DecodeWaiters
     }
@@ -190,11 +185,11 @@ actor PreviewImageLoader: PreviewLoading {
         }
         let revision = request.detail?.renderedRevision ?? 0
         let visit = held.withLock { $0.visit }
-        if let cached = heldEntry(request.id, longEdge: request.targetLongEdge, revision: revision, defaultLook: request.defaultLook) {
+        if let cached = heldEntry(request.id, longEdge: request.targetLongEdge, revision: revision) {
             return .image(cached.image, nativePixelSize: cached.nativePixelSize)
         }
         if let existing = inFlight[request.id], existing.longEdge >= request.targetLongEdge,
-           existing.revision == revision, existing.defaultLook == request.defaultLook, existing.waiters.join()
+           existing.revision == revision, existing.waiters.join()
         {
             return await Self.wait(for: existing.task, among: existing.waiters)
         }
@@ -206,7 +201,7 @@ actor PreviewImageLoader: PreviewLoading {
         // A larger request replaces a smaller decode's entry; the smaller one finishes for
         // its own caller, and each caller removes only the entry it owns.
         inFlight[request.id] = InFlightDecode(
-            longEdge: request.targetLongEdge, revision: revision, defaultLook: request.defaultLook, task: task, waiters: waiters
+            longEdge: request.targetLongEdge, revision: revision, task: task, waiters: waiters
         )
         let outcome = await Self.wait(for: task, among: waiters)
         if inFlight[request.id]?.task == task {
@@ -227,7 +222,7 @@ actor PreviewImageLoader: PreviewLoading {
         } else if case let .image(image, nativePixelSize) = outcome {
             insert(
                 image, for: request.id, longEdge: request.targetLongEdge,
-                nativePixelSize: nativePixelSize, revision: revision, defaultLook: request.defaultLook, visit: visit
+                nativePixelSize: nativePixelSize, revision: revision, visit: visit
             )
         }
         return outcome
@@ -389,13 +384,11 @@ actor PreviewImageLoader: PreviewLoading {
             ? request.targetLongEdge
             : min(request.targetLongEdge, ThumbnailStore.previewMaxPixelSize)
         let recipe = request.detail?.editRecipe ?? .neutral
-        let defaultLook = request.defaultLook
         let decoded = await Self.offActor { () async -> DecodedImage? in
             if isVideo {
                 return await Self.decodeVideoPoster(url: url, targetLongEdge: target).map(DecodedImage.init)
             }
-            return await Self.render(url: url, targetLongEdge: target, recipe: recipe, defaultLook: defaultLook)
-                .map(DecodedImage.init)
+            return await Self.render(url: url, targetLongEdge: target, recipe: recipe).map(DecodedImage.init)
         }.map { ($0.image, $0.source, $0.nativePixelSize) }
         guard !Task.isCancelled else {
             return .unavailable
@@ -446,13 +439,10 @@ actor PreviewImageLoader: PreviewLoading {
     private nonisolated static func render(
         url: URL,
         targetLongEdge: Int,
-        recipe: EditRecipe,
-        defaultLook: Bool
+        recipe: EditRecipe
     ) async -> (DisplayImage, String, CGSize?)? {
         let longEdge = targetLongEdge == fullResolution ? nil : targetLongEdge
-        guard let rendered = try? await ImageRenderer.interactive.render(
-            url, longEdge: longEdge, recipe: recipe, defaultLook: defaultLook
-        ) else {
+        guard let rendered = try? await ImageRenderer.interactive.render(url, longEdge: longEdge, recipe: recipe) else {
             return nil
         }
         // A rendering its decode drew as a `DisplayImage` is shown as it is; any other is drawn
@@ -489,7 +479,6 @@ actor PreviewImageLoader: PreviewLoading {
         longEdge: Int,
         nativePixelSize: CGSize?,
         revision: Int64,
-        defaultLook: Bool,
         visit: Int
     ) {
         // A smaller decode that finishes after a larger one must not replace it — unless
@@ -498,15 +487,11 @@ actor PreviewImageLoader: PreviewLoading {
             guard held.visit == visit else {
                 return []
             }
-            if let existing = held.entries[id], existing.longEdge >= longEdge, existing.revision >= revision,
-               existing.defaultLook == defaultLook
-            {
+            if let existing = held.entries[id], existing.longEdge >= longEdge, existing.revision >= revision {
                 Self.touch(id, in: &held)
                 return []
             }
-            held.entries[id] = CacheEntry(
-                image: image, longEdge: longEdge, nativePixelSize: nativePixelSize, revision: revision, defaultLook: defaultLook
-            )
+            held.entries[id] = CacheEntry(image: image, longEdge: longEdge, nativePixelSize: nativePixelSize, revision: revision)
             Self.touch(id, in: &held)
             var evicted: [CacheEntry] = []
             while held.order.count > Self.retainedPhotos {
@@ -520,13 +505,11 @@ actor PreviewImageLoader: PreviewLoading {
         _ = evicted
     }
 
-    /// The held decode of `id` when it is at least `longEdge` and shows `revision` under
-    /// `defaultLook`, made the most recently asked for.
-    private func heldEntry(_ id: MediaAssetID, longEdge: Int, revision: Int64, defaultLook: Bool) -> CacheEntry? {
+    /// The held decode of `id` when it is at least `longEdge` and shows `revision`, made the
+    /// most recently asked for.
+    private func heldEntry(_ id: MediaAssetID, longEdge: Int, revision: Int64) -> CacheEntry? {
         held.withLock { held in
-            guard let entry = held.entries[id], entry.longEdge >= longEdge, entry.revision == revision,
-                  entry.defaultLook == defaultLook
-            else {
+            guard let entry = held.entries[id], entry.longEdge >= longEdge, entry.revision == revision else {
                 return nil
             }
             Self.touch(id, in: &held)

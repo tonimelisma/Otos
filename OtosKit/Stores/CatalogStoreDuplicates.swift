@@ -118,7 +118,7 @@ nonisolated enum DuplicatesGateway {
         )
         return """
         SELECT a.library_root_id, a.relative_path, a.content_sha1, a.best_kind, a.best_capture_local,
-               a.byte_size, a.created_at_unix, a.media_choice, a.edit_recipe_json IS NOT NULL AS edited,
+               a.byte_size, a.created_at_unix, a.media_choice, \(EditSQL.isAuthored("a.")) AS edited,
                m.pixel_width, m.pixel_height, m.orientation,
                EXISTS(
                    SELECT 1 FROM media_companion c
@@ -405,7 +405,7 @@ nonisolated enum SamePhotoSQL {
     /// The copy a group lists for one still. Binds the root and the path.
     static let copySQL = """
     SELECT a.best_kind, a.best_capture_local, a.byte_size, a.created_at_unix, a.media_choice,
-           a.edit_recipe_json IS NOT NULL AS edited,
+           \(EditSQL.isAuthored("a.")) AS edited,
            m.pixel_width, m.pixel_height, m.orientation,
            EXISTS(
                SELECT 1 FROM media_companion c

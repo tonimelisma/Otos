@@ -132,11 +132,11 @@ extension CatalogWindowViewModel {
         case let .setRawPairing(pairing):
             await store.setRawPairing(pairing)
             return nil
-        case let .setDefaultLook(applies):
+        case let .setDefaultAuto(applies):
             do {
-                try await store.setDefaultLook(applies)
+                try await store.setDefaultAuto(applies)
             } catch {
-                OtosLog.catalog.errorOperation("catalog.defaultLook", phase: "failed", fields: [
+                OtosLog.catalog.errorOperation("catalog.defaultAuto", phase: "failed", fields: [
                     "applies": "\(applies)", "error": String(describing: error),
                 ])
             }

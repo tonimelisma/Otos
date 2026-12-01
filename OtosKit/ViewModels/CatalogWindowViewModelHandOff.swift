@@ -212,7 +212,6 @@ extension CatalogWindowViewModel {
         }
         let preparer = handOffPreparer
         let reader = tileDetailReader
-        let defaultLook = defaultLook
         let task = Task { [weak self, preparer, reader] () -> HandOffOutcome in
             let details: [MediaAssetID: MediaTileDetail]
             do {
@@ -221,7 +220,7 @@ extension CatalogWindowViewModel {
                 // The reader logged it; nothing is handed over for an unread target.
                 return Task.isCancelled ? .cancelled : .failed(.detailsUnread)
             }
-            let items = request.ids.map { EditedMediaItem(id: $0, detail: details[$0], defaultLook: defaultLook) }
+            let items = request.ids.map { EditedMediaItem(id: $0, detail: details[$0]) }
             let wanted = request.action.wanted
             // Asked once, before progress shows, so the status bar counts only photos that
             // take work: a file to download, render or export.
@@ -387,7 +386,6 @@ extension CatalogWindowViewModel {
     func dragWriters(for ids: [MediaAssetID]) -> [NSPasteboardWriting] {
         guard showsSelectedScope else { return [] }
         let preparer = handOffPreparer
-        let defaultLook = defaultLook
         var pending: [PendingHandOffItem] = []
         let writers = ids.map { id -> NSPasteboardWriting in
             guard let detail = tileContentStore.content(for: id)?.detail else {
@@ -395,7 +393,7 @@ extension CatalogWindowViewModel {
                 pending.append(item)
                 return HandOffPromise(.pending(item), preparer: preparer)
             }
-            let item = EditedMediaItem(id: id, detail: detail, defaultLook: defaultLook)
+            let item = EditedMediaItem(id: id, detail: detail)
             if let ready = preparer.readyURL(for: item, as: .draggedFile) {
                 return MediaGridClipboard.pasteboardItem(for: ready)
             }
@@ -412,12 +410,11 @@ extension CatalogWindowViewModel {
     /// answer on the main thread (`PendingHandOffItem.wait()`).
     private func readDragDetails(_ pending: [PendingHandOffItem]) {
         let reader = tileDetailReader
-        let defaultLook = defaultLook
         dragDetailsTask = Task.detached(priority: .userInitiated) {
             do {
                 let details = try await reader.details(for: pending.map(\.id))
                 for item in pending {
-                    item.resolve(.success(EditedMediaItem(id: item.id, detail: details[item.id], defaultLook: defaultLook)))
+                    item.resolve(.success(EditedMediaItem(id: item.id, detail: details[item.id])))
                 }
             } catch {
                 // The reader logged it; each promise fails with the read's error.

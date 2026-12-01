@@ -674,6 +674,9 @@ extension CatalogStore {
                 try db.execute(sql: statement)
             }
         }
+        register(CatalogSchema.defaultAutoMigrationIdentifier) { db in
+            try CatalogSchema.migrateToDefaultAuto(db)
+        }
         return migrator
     }
 
@@ -1179,8 +1182,9 @@ extension CatalogStore {
     nonisolated enum EnrichmentResultEdit: CaseIterable {
         /// The source's own products: the row still shows them.
         case sourceProducts
-        /// A rendering by Otos: of the edit revision it was drawn for, and under the default
-        /// look Settings held when it was drawn (ADR 0073), when it was drawn under one.
+        /// A rendering by Otos: of the edit revision it was drawn for, and, for an item Auto
+        /// covers with no recipe saved, under the Apply Auto Settings held when it was decided
+        /// (ADR 0075), the item still without a recipe.
         case rendering
         /// No image: any edit.
         case any
@@ -1188,7 +1192,8 @@ extension CatalogStore {
         var conditionSQL: String {
             switch self {
             case .sourceProducts: AssetEnrichmentSQL.showsSourceProductsSQL
-            case .rendering: "edit_revision = ? AND (? IS NULL OR (SELECT applies FROM default_look) = ?)"
+            case .rendering:
+                "edit_revision = ? AND (? IS NULL OR (edit_recipe_json IS NULL AND (SELECT applies FROM default_auto) = ?))"
             case .any: "1"
             }
         }
@@ -1206,7 +1211,7 @@ extension CatalogStore {
             edit = .sourceProducts
         } else if result.rendering != nil || result.provisionalThumbnail != nil {
             edit = .rendering
-            editArguments = [result.editRevision, result.defaultLook, result.defaultLook]
+            editArguments = [result.editRevision, result.defaultAuto, result.defaultAuto]
         } else {
             edit = .any
         }
@@ -1234,10 +1239,21 @@ extension CatalogStore {
                 db: db
             )
         } else if let rendering = result.rendering {
+            // Auto applied by default (ADR 0075): its values become the item's recipe under the
+            // next revision, which the rendering drawn with them names.
+            var renderedRevision = result.editRevision
+            if let recipe = result.defaultAutoRecipe {
+                try db.execute(
+                    sql: AssetRowSQL.writeDefaultAutoRecipeSQL,
+                    arguments: [CatalogStore.editRecipeJSON(recipe)]
+                        + AssetKey(rootID: libraryRootID, path: result.id.relativePath).arguments
+                )
+                renderedRevision += 1
+            }
             try writeRendering(
                 thumbnailPath: rendering.thumbnailPath,
                 previewPath: rendering.previewPath,
-                renderedRevision: result.editRevision,
+                renderedRevision: renderedRevision,
                 stamp: (result.sourceSize, result.sourceMTimeSeconds),
                 row: row,
                 db: db

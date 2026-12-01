@@ -797,9 +797,9 @@ extension EnrichmentCoordinator {
                     let access = await byteAccess(for: work)
                     group.addTask {
                         // The photo's edit is rendered into its thumbnail and preview, and
-                        // the result names the revision it applied (ADR 0036) and Settings'
-                        // default look it was drawn under (ADR 0073). An edit that cannot be
-                        // read is not guessed at: the work is retried.
+                        // the result names the revision it applied (ADR 0036) and, for an
+                        // unedited RAW, Settings' Apply Auto it was decided under (ADR 0075).
+                        // An edit that cannot be read is not guessed at: the work is retried.
                         let edit: RenderingEdit
                         do {
                             edit = try await store.backgroundReads.renderingEdit(for: work.id)

@@ -1481,6 +1481,9 @@ nonisolated struct MediaTileDetail: Identifiable, Hashable {
     let nativePixelHeight: Int?
     /// The photo's saved edit (ADR 0036); nil when never edited.
     let editRecipe: EditRecipe?
+    /// Whether `editRecipe` is the one Auto wrote by default, unchanged since (ADR 0075): Otos's
+    /// default, not the person's edit, so the tile carries no edited mark for it.
+    let editIsDefaultAuto: Bool
     /// The edit revision the stored thumbnail and preview were rendered from. It changes
     /// with every rendered edit, so it keys every cached image of them.
     let renderedRevision: Int64
@@ -1509,6 +1512,7 @@ nonisolated struct MediaTileDetail: Identifiable, Hashable {
             nativePixelWidth: nativePixelWidth,
             nativePixelHeight: nativePixelHeight,
             editRecipe: editRecipe,
+            editIsDefaultAuto: editIsDefaultAuto,
             renderedRevision: renderedRevision,
             bestKind: bestKind,
             durationSeconds: durationSeconds,
@@ -1528,6 +1532,7 @@ nonisolated struct MediaTileDetail: Identifiable, Hashable {
         nativePixelWidth: Int? = nil,
         nativePixelHeight: Int? = nil,
         editRecipe: EditRecipe? = nil,
+        editIsDefaultAuto: Bool = false,
         renderedRevision: Int64 = 0,
         bestKind: MediaKind? = nil,
         durationSeconds: Double? = nil,
@@ -1544,6 +1549,7 @@ nonisolated struct MediaTileDetail: Identifiable, Hashable {
         self.nativePixelWidth = nativePixelWidth
         self.nativePixelHeight = nativePixelHeight
         self.editRecipe = editRecipe
+        self.editIsDefaultAuto = editIsDefaultAuto
         self.renderedRevision = renderedRevision
         self.bestKind = bestKind
         self.durationSeconds = durationSeconds
@@ -2767,8 +2773,8 @@ nonisolated enum CatalogStoreError: LocalizedError, Equatable {
     /// A stored person whose birthday is neither `YYYY` nor `YYYY-MM-DD`, which no write
     /// produces.
     case malformedPersonRow(PersonID)
-    /// The catalog holds no default look row, which v87 writes and nothing deletes.
-    case defaultLookMissing
+    /// The catalog holds no Apply Auto row, which v87 writes, v88 renames and nothing deletes.
+    case defaultAutoMissing
 
     var errorDescription: String? {
         switch self {
@@ -2797,8 +2803,8 @@ nonisolated enum CatalogStoreError: LocalizedError, Equatable {
             "A face stored in the catalog could not be read."
         case .malformedPersonRow:
             "A person stored in the catalog could not be read."
-        case .defaultLookMissing:
-            "The catalog’s default look setting could not be read."
+        case .defaultAutoMissing:
+            "The catalog’s Apply Auto setting could not be read."
         }
     }
 }
