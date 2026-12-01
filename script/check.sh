@@ -249,6 +249,11 @@ if ! "$ROOT_DIR/script/release-test.sh"; then
   echo "op=check.stage phase=fail stage=fast-gates reason=releaseRules" >&2
   fast_failed=1
 fi
+# What a sandbox library's refused volume reports: the tool, its exit status and its stderr.
+if ! "$ROOT_DIR/script/sandbox-library.sh" self-test; then
+  echo "op=check.stage phase=fail stage=fast-gates reason=sandboxLibraryRules" >&2
+  fast_failed=1
+fi
 # When CI may skip the shards for a tree an earlier run already passed (ADR 0070).
 if ! "$ROOT_DIR/script/ci-tested-tree" self-test; then
   echo "op=check.stage phase=fail stage=fast-gates reason=testedTreeRules" >&2

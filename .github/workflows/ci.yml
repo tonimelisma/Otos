@@ -65,6 +65,7 @@ jobs:
           /usr/bin/python3 -I script/lib/test-shards.py self-test
           script/release-test.sh
           script/ci-tested-tree self-test
+          script/sandbox-library.sh self-test
           script/requirements-authority-check.sh self-test
 
   text-hygiene:
