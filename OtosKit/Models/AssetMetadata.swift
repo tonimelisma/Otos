@@ -610,9 +610,13 @@ nonisolated struct EnrichmentResult: Equatable {
     /// The edit recipe revision the rendering was made with (0: unedited). The store
     /// applies a rendering only while that revision is still current (ADR 0036).
     let editRevision: Int64
-    /// Settings' default look the rendering was drawn under (ADR 0073); nil when nothing was
-    /// drawn with the edit. The store applies a rendering only while Settings still says it.
-    let defaultLook: Bool?
+    /// Settings' Apply Auto the rendering was decided under (ADR 0075), for an item Auto covers
+    /// with no recipe saved; nil for any other. The store applies such a rendering only while
+    /// Settings still says it and the item still has no recipe.
+    let defaultAuto: Bool?
+    /// Auto's values the rendering was drawn with, when it applied Auto by default (ADR 0075):
+    /// the store writes them as the item's recipe, in the write that applies the rendering.
+    let defaultAutoRecipe: EditRecipe?
     let sourceSize: Int64?
     let sourceMTimeSeconds: Int?
     /// Absent when the scope did not cover the digest. The store then leaves the row's
@@ -635,7 +639,8 @@ nonisolated struct EnrichmentResult: Equatable {
         sourceMTimeSeconds: Int?,
         contentHash: ContentDigest?,
         editRevision: Int64 = 0,
-        defaultLook: Bool? = nil,
+        defaultAuto: Bool? = nil,
+        defaultAutoRecipe: EditRecipe? = nil,
         decodeVerdict: DecodeVerdict? = nil,
         videoFaces: EnrichedVideoFaces? = nil
     ) {
@@ -644,7 +649,8 @@ nonisolated struct EnrichmentResult: Equatable {
         self.rendering = rendering
         self.provisionalThumbnail = rendering == nil ? provisionalThumbnail : nil
         self.editRevision = editRevision
-        self.defaultLook = defaultLook
+        self.defaultAuto = defaultAuto
+        self.defaultAutoRecipe = defaultAutoRecipe
         self.sourceSize = sourceSize
         self.sourceMTimeSeconds = sourceMTimeSeconds
         self.contentHash = contentHash

@@ -55,13 +55,16 @@ nonisolated struct MediaEnricher {
     /// `.removableVolume` source performs no full-file read — the digest read is the
     /// only byte source that reads a whole file. `analyzeFaces` reads a video's frames for
     /// faces; the app shares its one analyzer, and a test stands in for the model.
+    /// `readDefaultAuto` reads Auto for an unedited RAW while Apply Auto is on (ADR 0075): the
+    /// Edit pane's own reading, on a renderer of its own.
     static func live(
         thumbnailDirectory: URL,
         readinessChecker: any EnrichmentReadinessChecking = LiveEnrichmentReadinessChecker(),
         contentHasher: @escaping @Sendable (URL) -> ContentHasher.Outcome = { url in
             ContentHasher().hashMaterializedFile(at: url)
         },
-        analyzeFaces: @escaping FaceAnalysisReader = FaceAnalyzer.bundledAnalysis()
+        analyzeFaces: @escaping FaceAnalysisReader = FaceAnalyzer.bundledAnalysis(),
+        readDefaultAuto: @escaping DefaultAutoReader = { url in try await LiveEditRenderer.defaultAuto.defaultAutoReading(url) }
     ) -> MediaEnricher {
         MediaEnricher { id, access, sourceSize, sourceMTimeSeconds, scope, edit in
             // A camera row has no local file, so the readiness checker — which asks the
@@ -158,7 +161,8 @@ nonisolated struct MediaEnricher {
                 contentHash: contentHash,
                 thumbnailDirectory: thumbnailDirectory,
                 readinessChecker: readinessChecker,
-                analyzeFaces: analyzeFaces
+                analyzeFaces: analyzeFaces,
+                readDefaultAuto: readDefaultAuto
             )
         }
     }
@@ -426,7 +430,7 @@ nonisolated struct MediaEnricher {
     }
 
     /// One local file's enrichment: which row, which file at which facts, the products the
-    /// claim covers, and the edit its rendering shows with Settings' default look.
+    /// claim covers, and the edit its rendering shows, with Settings' Apply Auto.
     private struct LocalRead {
         let id: MediaAssetID
         let url: URL
@@ -444,7 +448,8 @@ nonisolated struct MediaEnricher {
         contentHash: ContentDigest?,
         thumbnailDirectory: URL,
         readinessChecker: any EnrichmentReadinessChecking,
-        analyzeFaces: @escaping FaceAnalysisReader
+        analyzeFaces: @escaping FaceAnalysisReader,
+        readDefaultAuto: @escaping DefaultAutoReader
     ) async -> EnrichmentOutcome {
         let (id, url, scope, edit) = (read.id, read.url, read.scope, read.edit)
         var metadata: EnrichedMetadata?
@@ -492,10 +497,13 @@ nonisolated struct MediaEnricher {
         var rendering: EnrichedRendering?
         var provisionalThumbnail: StagedDerivedImage?
         var verdict: DecodeVerdict?
+        var defaultAutoRecipe: EditRecipe?
         if scope.contains(.rendering) {
             let still: StillRendering
             do {
-                still = try await Self.renderStill(id: id, url: url, edit: edit, directory: thumbnailDirectory)
+                still = try await Self.renderStill(
+                    id: id, url: url, edit: edit, directory: thumbnailDirectory, readDefaultAuto: readDefaultAuto
+                )
             } catch {
                 switch error {
                 case .unreadable: return .transient
@@ -508,7 +516,8 @@ nonisolated struct MediaEnricher {
             }
             if let rendered = still.rendering {
                 rendering = EnrichedRendering(generatedThumbnail: rendered.thumbnail, generatedPreview: rendered.preview)
-                products.append("rendered")
+                defaultAutoRecipe = still.defaultAutoRecipe
+                products.append(still.defaultAutoRecipe == nil ? "rendered" : "rendered+defaultAuto")
             } else {
                 rendering = await EnrichedRendering(
                     generatedThumbnail: Self.generateThumbnail(id: id, url: url, directory: thumbnailDirectory)
@@ -540,7 +549,8 @@ nonisolated struct MediaEnricher {
             sourceMTimeSeconds: read.sourceMTimeSeconds ?? -1,
             contentHash: contentHash,
             editRevision: edit.revision,
-            defaultLook: edit.defaultLook,
+            defaultAuto: rendering == nil ? nil : edit.decidingSetting(for: url),
+            defaultAutoRecipe: defaultAutoRecipe,
             // A still's verdict is its renderer's and a video's its frame reader's; no file
             // has both.
             decodeVerdict: verdict ?? facesVerdict,
@@ -646,6 +656,8 @@ nonisolated struct MediaEnricher {
         let rendering: (thumbnail: StagedDerivedImage, preview: StagedDerivedImage)?
         /// nil when the file was not handed to the renderer (a video).
         let verdict: DecodeVerdict?
+        /// Auto's values the rendering was drawn with, when it applied Auto by default.
+        var defaultAutoRecipe: EditRecipe?
     }
 
     /// Renders a still once (ADR 0009) as its loupe preview and the grid thumbnail drawn from
@@ -660,9 +672,10 @@ nonisolated struct MediaEnricher {
         id: MediaAssetID,
         url: URL,
         edit: RenderingEdit,
-        directory: URL
+        directory: URL,
+        readDefaultAuto: @escaping DefaultAutoReader
     ) async throws(StillNotRendered) -> StillRendering {
-        let recipe = edit.recipe
+        var recipe = edit.recipe
         let type = UTType(filenameExtension: url.pathExtension)
         if type?.conforms(to: .movie) == true {
             // A composed video's products are its poster frame (`VideoEditComposition`): an
@@ -696,11 +709,18 @@ nonisolated struct MediaEnricher {
         guard type?.conforms(to: .image) == true else {
             return StillRendering(rendering: nil, verdict: nil)
         }
+        let defaultAuto: EditRecipe?
+        if edit.appliesAuto(to: url) {
+            defaultAuto = try await Self.readDefaultAuto(id: id, url: url, read: readDefaultAuto)
+            recipe = defaultAuto ?? recipe
+        } else {
+            defaultAuto = nil
+        }
         // Staged on the lane while its pixels are held: the encodes are bounded with the decodes.
         let staged: (thumbnail: StagedDerivedImage, preview: StagedDerivedImage)?
         do {
             staged = try await ImageRenderer.background.render(
-                url, longEdge: ThumbnailStore.previewMaxPixelSize, recipe: recipe, defaultLook: edit.defaultLook
+                url, longEdge: ThumbnailStore.previewMaxPixelSize, recipe: recipe
             ) { rendered in
                 StagedRendering(Self.stage(rendered.image, decoder: rendered.decoder.rawValue, id: id, directory: directory))
             }.value
@@ -719,7 +739,35 @@ nonisolated struct MediaEnricher {
             ])
             throw .unreadable
         }
-        return StillRendering(rendering: staged, verdict: .decoded)
+        return StillRendering(rendering: staged, verdict: .decoded, defaultAutoRecipe: staged == nil ? nil : defaultAuto)
+    }
+
+    /// Auto for an unedited RAW while Apply Auto is on (ADR 0075), read as the Edit pane reads
+    /// it. Nil when it cannot be read from a photo the renderer may still draw: the photo is then
+    /// drawn as shot and keeps no recipe, and the failure is logged. Apple's support for the
+    /// camera not on the Mac throws, as for the rendering, so the row is paced and tried again.
+    private static func readDefaultAuto(
+        id: MediaAssetID,
+        url: URL,
+        read: DefaultAutoReader
+    ) async throws(StillNotRendered) -> EditRecipe? {
+        do {
+            let reading = try await read(url)
+            OtosLog.rendering.noticeOperation("enrichment.defaultAuto", phase: "read", fields: reading.logFields.merging([
+                "rootPath": id.libraryRootPath.rawValue,
+                "relativePath": id.relativePath.rawValue,
+            ]) { $1 })
+            return reading.recipe
+        } catch is ImageRenderer.RAWResourcesUnavailable {
+            throw .rawResourcesUnavailable
+        } catch {
+            OtosLog.rendering.errorOperation("enrichment.defaultAuto", phase: "failed", fields: [
+                "rootPath": id.libraryRootPath.rawValue,
+                "relativePath": id.relativePath.rawValue,
+                "error": String(describing: error),
+            ])
+            return nil
+        }
     }
 
     /// A staged rendering as the render lane hands it back (a tuple is not `Sendable`).

@@ -23,8 +23,7 @@ nonisolated enum AssetEnrichmentSQL {
     """
 
     static let renderedEditRowSQL = """
-    SELECT edit_revision, byte_size, content_modified_at_unix, thumbnail_path, preview_path,
-        (SELECT applies FROM default_look) AS default_look
+    SELECT edit_revision, byte_size, content_modified_at_unix, thumbnail_path, preview_path
     FROM media_asset WHERE \(AssetKey.exactText())
     """
 

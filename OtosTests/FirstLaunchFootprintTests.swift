@@ -103,8 +103,7 @@ struct FirstLaunchFootprintTests {
                     group.addTask {
                         // Staged on the lane, as `MediaEnricher` stages a still.
                         let staged = try await ImageRenderer.background.render(
-                            url, longEdge: ThumbnailStore.previewMaxPixelSize,
-                            defaultLook: false
+                            url, longEdge: ThumbnailStore.previewMaxPixelSize
                         ) { rendered in
                             (try? ThumbnailStore.stagePreview(rendered.image, finalRelativeName: "\(index).heic", in: staging)) != nil
                                 && (try? ThumbnailStore.stage(
@@ -130,7 +129,7 @@ struct FirstLaunchFootprintTests {
             let url = directory.appending(path: "alone-\(index).\(camera.ext)")
             try Self.writePhoto(to: url, width: camera.width, height: camera.height, type: camera.type, seed: index)
             let peak = try await Self.peakMB {
-                _ = try await ImageRenderer.background.render(url, longEdge: ThumbnailStore.previewMaxPixelSize, defaultLook: false)
+                _ = try await ImageRenderer.background.render(url, longEdge: ThumbnailStore.previewMaxPixelSize)
             }
             ImageMemoryFixture.record(
                 "op=footprint step=stillRenderAlone camera=\(camera.width)x\(camera.height).\(camera.ext) peakAboveStartMB=\(peak)"

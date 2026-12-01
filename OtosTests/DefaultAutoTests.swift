@@ -1,0 +1,262 @@
+import CoreImage
+import Foundation
+import GRDB
+@testable import OtosKit
+import Synchronization
+import Testing
+
+/// One Auto, Lightroom's kind (ADR 0075): while Settings ▸ General's Apply Auto is on, enrichment
+/// writes Auto's slider values into every unedited RAW's recipe and draws the photo with them;
+/// Revert to Original keeps a photo from getting it again; turning the setting off takes back
+/// only what Auto applied that nobody changed since. RAWs are linear DNGs the test writes
+/// (`RAWFixtures`).
+@Suite(.testScope)
+struct DefaultAutoTests {
+    // Validates: APP-108
+    /// An unedited RAW enriched while Apply Auto is on gets exactly the values the Edit pane's
+    /// Auto reads for it, as its recipe, in the write that applies the rendering drawn with them;
+    /// it is then a photo with a recipe, which Otos does not count as the person's edit.
+    @Test func anUneditedRAWGetsTheEditPanesAutoAsItsRecipe() async throws {
+        try await withEditableLibrary(fileCount: 1, fileExtension: "dng", write: RAWFixtures.writeDarkScene) { library in
+            let id = library.ids[0]
+            let pane = LiveEditRenderer()
+            _ = try await pane.open(id.fileURL)
+            let reading = try #require(try await pane.autoAdjustment(id.fileURL, recipe: .neutral))
+            let expected = reading.recipe
+            #expect(expected.exposure > 0, "Auto brightens the dark scene: \(expected)")
+            // The deterministic twin of Auto's cost per RAW (ADR 0075): one reading, of at most 20
+            // small developments (ADR 0068 measured a median 14 on reference RAWs).
+            #expect(reading.result.developments <= 20, "\(reading.result.developments) developments")
+
+            let edit = try await library.store.backgroundReads.renderingEdit(for: id)
+            #expect(edit.appliesAuto(to: id.fileURL))
+            let result = try await Self.enrich(id, edit: edit, in: library)
+            #expect(result.defaultAuto == true)
+            #expect(result.defaultAutoRecipe == expected)
+
+            #expect(await library.store.applyEnrichmentBatch([result]) == .applied(count: 1))
+            let stored = try await library.store.windowReads.editRecipe(for: id)
+            #expect(stored == StoredEditRecipe(recipe: expected, revision: 1))
+            let detail = try #require(try await library.store.windowReads.mediaTileDetails(for: [id])[id])
+            #expect(detail.editRecipe == expected && detail.renderedRevision == 1 && detail.editIsDefaultAuto)
+            #expect(!MediaAssetTilePresentation.isEdited(detail))
+            #expect(try await library.store.windowReads.photoInfoOverlay(for: id)?.isEdited == false)
+        }
+    }
+
+    // Validates: APP-108, APP-109
+    /// Auto is read only for a RAW with no recipe while the setting is on: never with the setting
+    /// off, for a RAW with a recipe (a reverted one's included) or for a still that is not a RAW.
+    @Test func autoIsReadOnlyForAnUneditedRAWWhileTheSettingIsOn() async throws {
+        let directory = try makeTestDirectory()
+        let raw = directory.appending(path: "dark.dng")
+        try RAWFixtures.writeDarkScene(to: raw)
+        let still = directory.appending(path: "gradient.jpg")
+        try writeGradientJPEG(to: still)
+        let reads = Mutex(0)
+        let enricher = try MediaEnricher.live(
+            thumbnailDirectory: makeTestDirectory(),
+            readinessChecker: TestEnrichmentReadinessChecker(result: .materialized),
+            readDefaultAuto: { _ in
+                reads.withLock { $0 += 1 }
+                throw ImageRenderer.RenderError.unreadable
+            }
+        )
+        func enriched(_ url: URL, _ edit: RenderingEdit) async throws -> EnrichmentResult {
+            let id = MediaAssetID(libraryRootPath: LibraryRootPath(rawValue: directory.path(percentEncoded: false)),
+                                  relativePath: MediaRelativePath(rawValue: url.lastPathComponent))
+            guard case let .complete(result) = await enricher.enrich(id, .localFile(url), 100, 1000, [.rendering], edit) else {
+                throw ImageRenderer.RenderError.renderFailed
+            }
+            return result
+        }
+
+        let off = try await enriched(raw, RenderingEdit(saved: nil, revision: 0, defaultAuto: false))
+        #expect(off.defaultAuto == false && off.defaultAutoRecipe == nil)
+        let reverted = try await enriched(raw, RenderingEdit(saved: .neutral, revision: 2, defaultAuto: true))
+        #expect(reverted.defaultAuto == nil && reverted.defaultAutoRecipe == nil && reverted.editRevision == 2)
+        let jpeg = try await enriched(still, RenderingEdit(saved: nil, revision: 0, defaultAuto: true))
+        #expect(jpeg.defaultAuto == nil && jpeg.defaultAutoRecipe == nil)
+        #expect(reads.withLock { $0 } == 0)
+
+        // A reading that fails leaves the photo drawn as shot, with no recipe for the catalog.
+        let failed = try await enriched(raw, RenderingEdit(saved: nil, revision: 0, defaultAuto: true))
+        #expect(reads.withLock { $0 } == 1)
+        #expect(failed.defaultAuto == true && failed.defaultAutoRecipe == nil && failed.rendering != nil)
+    }
+
+    // Validates: APP-109
+    /// A rendering decided under the setting before it changed is refused when it lands, and so
+    /// is Auto landing on a photo someone edited meanwhile; one decided under the current setting
+    /// applies.
+    @Test func aRenderingDecidedUnderTheOldSettingIsRefused() async throws {
+        try await withEditableLibrary(fileCount: 2, fileExtension: "dng", write: RAWFixtures.writeDarkScene) { library in
+            let (auto, plain) = (library.ids[0], library.ids[1])
+            let values = EditRecipe(exposure: 0.8, shadows: 30)
+            try await library.store.setDefaultAuto(false)
+            #expect(try await library.store.applyEnrichmentBatch([Self.result(auto, recipe: values, library)]) == .applied(count: 0))
+            #expect(try await library.store.applyEnrichmentBatch([Self.result(plain, decidedUnder: true, library)]) == .applied(count: 0))
+            #expect(try await library.store.applyEnrichmentBatch([Self.result(plain, decidedUnder: false, library)]) == .applied(count: 1))
+
+            try await library.store.setDefaultAuto(true)
+            _ = try await library.store.setEditRecipe(EditRecipe(contrast: 10), for: auto)
+            #expect(try await library.store.applyEnrichmentBatch([Self.result(auto, recipe: values, library)]) == .applied(count: 0))
+            #expect(try await library.store.windowReads.editRecipe(for: auto)?.recipe == EditRecipe(contrast: 10))
+        }
+    }
+
+    // Validates: APP-108, APP-109
+    /// Turning the setting off takes Auto back from every photo it applied to that nobody changed
+    /// since — no recipe, its next revision, drawn again — and leaves a photo someone edited after
+    /// Auto, or reverted to its original, as it is. Turning it on releases the unedited RAWs Otos
+    /// rendered, so Auto is applied to them, and never one reverted. The value it already holds
+    /// changes nothing.
+    @Test func turningTheSettingOffTakesBackOnlyTheAutoNobodyChanged() async throws {
+        try await withEditableLibrary(fileCount: 3, fileExtension: "dng", write: RAWFixtures.writeDarkScene) { library in
+            let (kept, edited, reverted) = (library.ids[0], library.ids[1], library.ids[2])
+            let values = EditRecipe(exposure: 0.8, shadows: 30)
+            for id in library.ids {
+                #expect(try await library.store.applyEnrichmentBatch([Self.result(id, recipe: values, library)]) == .applied(count: 1))
+            }
+            _ = try await library.store.setEditRecipe(EditRecipe(exposure: 1.1, shadows: 30), for: edited)
+            _ = try await library.store.setEditRecipe(.neutral, for: reverted)
+            let editedDetail = try #require(try await library.store.windowReads.mediaTileDetails(for: [edited])[edited])
+            #expect(MediaAssetTilePresentation.isEdited(editedDetail))
+
+            try await library.store.setDefaultAuto(false)
+            try await library.store.setDefaultAuto(false)
+            #expect(try await library.store.windowReads.defaultAuto() == false)
+            let takenBack = try await library.store.backgroundReads.renderingEdit(for: kept)
+            #expect(takenBack.saved == nil && takenBack.revision == 2 && !takenBack.appliesAuto(to: kept.fileURL))
+            #expect(try await library.store.windowReads.editRecipe(for: edited)?.recipe == EditRecipe(exposure: 1.1, shadows: 30))
+            #expect(try await library.store.windowReads.editRecipe(for: reverted)?.recipe == .neutral)
+            #expect(try await Self.rendered(library) == [kept: false, edited: true, reverted: true])
+
+            // The photo taken back is drawn again as shot, at its new revision.
+            #expect(try await library.store.applyEnrichmentBatch([
+                Self.result(kept, decidedUnder: false, revision: takenBack.revision, library),
+            ]) == .applied(count: 1))
+            try await library.store.setDefaultAuto(true)
+            #expect(try await Self.rendered(library) == [kept: false, edited: true, reverted: true])
+            #expect(try await library.store.backgroundReads.renderingEdit(for: kept).appliesAuto(to: kept.fileURL))
+            #expect(try await !library.store.backgroundReads.renderingEdit(for: reverted).appliesAuto(to: reverted.fileURL))
+        }
+    }
+
+    // Validates: APP-108, APP-109
+    /// The Edit pane showing an unedited RAW takes Auto's values when they land, and gives them
+    /// up when the setting takes them back, so it shows and edits what the grid draws; Revert
+    /// to Original then sets the sliders back to zero as one step, and the photo keeps that
+    /// recipe, so Auto is not applied to it again.
+    @MainActor
+    @Test func thePaneFollowsAutoByDefaultAndRevertKeepsItOff() async throws {
+        try await withEditableLibrary(fileCount: 1, fileExtension: "dng", write: RAWFixtures.writeDarkScene) { library in
+            let id = library.ids[0]
+            let model = library.makeEditModel()
+            model.toggleInspector(.edit)
+            model.selectAll()
+            try await waitUntil { model.editSession.editTarget?.id == id && model.editSession.canEdit }
+            try await waitUntil { model.editSession.editPhotoFacts?.isRAW == true }
+            #expect(model.editSession.editDraft == .neutral)
+            var generation: UInt64 = 0
+            @MainActor func catalogChanged() {
+                generation += 1
+                model.applyState(CatalogWindowState(
+                    title: "Edit", libraries: [], removableSources: [],
+                    mediaGrid: CatalogMediaGridState(
+                        scope: .allMedia, orderedAssetIDs: library.ids, detailRefreshGeneration: generation
+                    ),
+                    filterOptions: .empty, resolvedSidebarSelection: .allMedia, mediaEmptyState: .noMedia,
+                    deviceConnectionBanner: nil
+                ))
+            }
+
+            let values = EditRecipe(exposure: 0.8, shadows: 30)
+            #expect(try await library.store.applyEnrichmentBatch([Self.result(id, recipe: values, library)]) == .applied(count: 1))
+            catalogChanged()
+            try await waitUntil { model.editSession.editDraft == values }
+
+            try await library.store.setDefaultAuto(false)
+            catalogChanged()
+            try await waitUntil { model.editSession.editDraft == .neutral }
+
+            try await library.store.setDefaultAuto(true)
+            let again = try await library.store.backgroundReads.renderingEdit(for: id)
+            #expect(try await library.store.applyEnrichmentBatch([
+                Self.result(id, decidedUnder: true, revision: again.revision, autoRecipe: values, library),
+            ]) == .applied(count: 1))
+            catalogChanged()
+            try await waitUntil { model.editSession.editDraft == values }
+            #expect(model.editSession.canRevertToOriginal)
+
+            model.editSession.revertToOriginal()
+            try await waitUntil { model.editSession.hasSettledEdits }
+            #expect(try await library.store.windowReads.editRecipe(for: id)?.recipe == .neutral)
+            #expect(model.undoMenuState.undoTitle == "Undo Revert to Original")
+            #expect(try await !library.store.backgroundReads.renderingEdit(for: id).appliesAuto(to: id.fileURL))
+        }
+    }
+
+    /// The rendering of `id` enriched as the coordinator enriches it, with `edit`.
+    private static func enrich(_ id: MediaAssetID, edit: RenderingEdit, in library: EditableLibrary) async throws -> EnrichmentResult {
+        let enricher = MediaEnricher.live(
+            thumbnailDirectory: library.thumbnailDirectory,
+            readinessChecker: TestEnrichmentReadinessChecker(result: .materialized)
+        )
+        let facts = try sourceFacts(id)
+        let outcome = await enricher.enrich(id, .localFile(id.fileURL), facts.size, facts.mtime, [.rendering], edit)
+        guard case let .complete(result) = outcome else {
+            Issue.record("expected .complete, got \(outcome)")
+            throw ImageRenderer.RenderError.renderFailed
+        }
+        return result
+    }
+
+    /// A rendering of `id` as enrichment reports one that applied Auto's `recipe`.
+    private static func result(_ id: MediaAssetID, recipe: EditRecipe, _ library: EditableLibrary) throws -> EnrichmentResult {
+        try result(id, decidedUnder: true, autoRecipe: recipe, library)
+    }
+
+    /// A rendering of `id` at `revision`, decided under the setting `decidedUnder`.
+    private static func result(
+        _ id: MediaAssetID,
+        decidedUnder setting: Bool,
+        revision: Int64 = 0,
+        autoRecipe: EditRecipe? = nil,
+        _: EditableLibrary
+    ) throws -> EnrichmentResult {
+        let facts = try sourceFacts(id)
+        return EnrichmentResult(
+            id: id,
+            metadata: nil,
+            rendering: EnrichedRendering(thumbnailPath: nil),
+            sourceSize: facts.size,
+            sourceMTimeSeconds: facts.mtime,
+            contentHash: nil,
+            editRevision: revision,
+            defaultAuto: setting,
+            defaultAutoRecipe: autoRecipe
+        )
+    }
+
+    /// The size and modification second the catalog holds for `id`'s file.
+    private static func sourceFacts(_ id: MediaAssetID) throws -> (size: Int64, mtime: Int) {
+        let attributes = try FileManager.default.attributesOfItem(atPath: id.fileURL.path(percentEncoded: false))
+        let size = try #require(attributes[.size] as? NSNumber).int64Value
+        let modified = try #require(attributes[.modificationDate] as? Date)
+        return (size, Int(modified.timeIntervalSince1970.rounded(.down)))
+    }
+
+    /// Which of the library's rows hold a rendering.
+    private static func rendered(_ library: EditableLibrary) async throws -> [MediaAssetID: Bool] {
+        let queue = try makeTestDatabaseQueue(path: library.databaseURL.path(percentEncoded: false))
+        let rows = try await queue.read { db in
+            try Row.fetchAll(db, sql: "SELECT relative_path, rendered_source_size FROM media_asset").map {
+                ($0["relative_path"] as String, ($0["rendered_source_size"] as Int64?) != nil)
+            }
+        }
+        return Dictionary(uniqueKeysWithValues: rows.compactMap { path, rendered in
+            library.ids.first { $0.relativePath.rawValue == path }.map { ($0, rendered) }
+        })
+    }
+}

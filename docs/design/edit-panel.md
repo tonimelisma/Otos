@@ -35,7 +35,6 @@ and compare panes follow a drag live; a grid tile updates when the drag ends.
 | Histogram | a picture, no text (DES-100) |
 | `Auto`, `Revert to Original`, the Show Original toggle's tooltip | L2 (`body`, small control) |
 | A video's `Source` and its pop-up's title (`Sony S-Log3 / S-Gamut3.Cine`, `Neutral HLG`) | L2 (`body`; the pop-up a small control, DES-051) |
-| A RAW's `Default Look` checkbox | L2 (`body`) |
 | A RAW temperature's scale labels (`2500`, `4000`, `10000`) | L3 (`footnote`, secondary) |
 | Section heading (`Crop`, `Light`, `Color`) | `.title3`, regular, beside the section's symbol |
 | Control name, control value field, `Reset`, `Crop` / `Done`, `White Balance`, `Level` and its `Auto`, `Suggested` and its `Crop`, `Rotate & Flip`, `Aspect` and its titles | L2 (`body`); values `.monospacedDigit()` (DES-005) |
@@ -52,8 +51,7 @@ A header zone, then one zone per section in Lightroom desktop's order, laid out 
 lays out its Adjust list. The header is the file name, the histogram (64 pt, DES-100) and a
 row with the Show Original toggle (`square.split.2x1`, drawn pressed while on, DES-097's
 idiom) and `Auto` (a small push button) on the left and `Revert to Original` on the right, 8 pt
-apart. A video's header ends with its Source line, a RAW's with its Default Look checkbox (both
-below).
+apart. A video's header ends with its Source line (below).
 
 A hairline sits above each section, so where one ends and the next begins reads without
 counting whitespace. Each section is a heading row over its controls: the disclosure
@@ -229,20 +227,6 @@ as Trim is; a still has no Source line. It is disabled with the other controls, 
 tooltip, while there is nothing to edit; at rest its tooltip is `What the recording is: log is
 converted to HDR, and Auto keeps a finished video's tones`.
 
-## A RAW's Default Look
-
-A RAW is shown with a default look under its sliders (ADR 0073): Apple's Auto, read from the
-photo as shot, in the grid, the loupe, the edit pane and exports, before anyone presses Auto,
-with every slider at zero, as Lightroom's profile sits under its sliders. Settings ▸ General ▸
-`Show RAW photos with a default look` turns it on or off for every RAW; a RAW's header ends with
-one `Default Look` checkbox that turns it on or off for that photo. It is checked while the photo
-is drawn with its look: its own choice, else Settings'. Choosing what Settings says removes the
-photo's choice, so it follows Settings again; choosing otherwise saves the choice as one step
-(`Undo Default Look`). Like the Source line it says how the recording is drawn, below every
-adjustment: Auto and Show Original keep it, Revert to Original removes it. It is a RAW's only,
-as Optics is; it is disabled with the other controls, with their tooltip; at rest its tooltip is
-`Show this RAW photo with Apple’s Auto under the sliders`.
-
 ## Auto
 
 `Auto` (the header's button, Photo ▸ Auto, ⇧A — Lightroom desktop's Auto Tone key) sets every
@@ -253,8 +237,22 @@ gives the same picture, and Detail, Effects and Optics go back to their defaults
 then show what Auto chose, and moving one starts from there. A video whose source is Finished —
 HDR carrying Dolby Vision, as every iPhone HDR clip does, or marked Finished in the Source
 line — keeps its look: Auto leaves its adjustments at none. One marked Neutral HLG is fitted
-whatever it carries. A RAW drawn with its default look is fitted on top of it, every slider
-starting at zero: the look already is Apple's Auto, so Auto lands near zero.
+whatever it carries. Auto is the one way a photo gets Apple's look: nothing is drawn under the
+sliders (ADR 0075).
+
+### Auto applied by default
+
+Settings ▸ General ▸ `Apply Auto to unedited RAW photos` (on by default; tooltip `Set each
+unedited RAW photo’s sliders with Auto`) is Lightroom Classic's Raw Defaults with Auto Settings
+(ADR 0075): Otos applies the same Auto, in the background, to every RAW nobody has edited, so its
+sliders show Auto's values the first time the panel opens it, and the grid, the loupe and an
+export draw them. A RAW's thumbnail stays as it is until the photo drawn with Auto replaces it.
+If the panel already shows the RAW when Auto lands, and holds no change of its own, it takes
+Auto's values. Revert to Original is the per-photo off: the sliders go back to zero and Auto is
+never applied to that photo again. Turning the setting off takes Auto back from every photo it
+applied to that nobody has changed since; a photo anyone edited keeps its edit. Auto applied by
+default is not an edit of the person's: such a photo carries no edited mark (DES-099) until
+someone changes it.
 
 It is read on the edit lane, after any edit still being saved: a second or so for a RAW or a
 video. While it reads, the button is disabled with the tooltip `Reading the picture for Auto`;

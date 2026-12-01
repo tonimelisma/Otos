@@ -23,8 +23,8 @@ struct SettingsView: View {
     let setFindsDuplicatesAcrossLibraries: (Bool) -> Void
     let showsRawPairsAsOne: Bool
     let setShowsRawPairsAsOne: (Bool) -> Void
-    let defaultLook: Bool
-    let setDefaultLook: (Bool) -> Void
+    let appliesDefaultAuto: Bool
+    let setAppliesDefaultAuto: (Bool) -> Void
     let searchLanguages: [String]
     let searchLanguageChoices: [SearchLanguageChoice]
     let setSearchLanguages: ([String]) -> Void
@@ -54,16 +54,16 @@ struct SettingsView: View {
                         set: { value in setShowsRawPairsAsOne(value) }
                     )
                 )
-                // ADR 0073: Apple's Auto under a RAW's sliders, everywhere it shows; the Edit
-                // pane's Default Look checkbox turns it off or on for one photo.
+                // ADR 0075: Lightroom Classic's Raw Defaults with Auto Settings. Revert to Original
+                // turns it off for one photo.
                 Toggle(
-                    "Show RAW photos with a default look",
+                    "Apply Auto to unedited RAW photos",
                     isOn: Binding(
-                        get: { defaultLook },
-                        set: { value in setDefaultLook(value) }
+                        get: { appliesDefaultAuto },
+                        set: { value in setAppliesDefaultAuto(value) }
                     )
                 )
-                .help("Apple’s Auto, under the sliders. The Edit pane turns it off for one photo.")
+                .help("Set each unedited RAW photo’s sliders with Auto")
                 Toggle(
                     "Find duplicates across libraries and accounts",
                     isOn: Binding(
@@ -522,8 +522,8 @@ private struct LibrariesSettingsView: View {
         setFindsDuplicatesAcrossLibraries: { _ in },
         showsRawPairsAsOne: true,
         setShowsRawPairsAsOne: { _ in },
-        defaultLook: true,
-        setDefaultLook: { _ in },
+        appliesDefaultAuto: true,
+        setAppliesDefaultAuto: { _ in },
         searchLanguages: ["fi", "en"],
         searchLanguageChoices: [
             SearchLanguageChoice(code: "en", name: "English"),

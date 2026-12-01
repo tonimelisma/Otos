@@ -239,15 +239,17 @@ extension CatalogReads {
 
     /// The photo's current recipe, or nil when it was never edited (ADR 0036).
     func editRecipe(for id: MediaAssetID) async throws -> StoredEditRecipe? {
-        try await store.renderingEdit(for: id, lane: lane).stored
+        let edit = try await store.renderingEdit(for: id, lane: lane)
+        return edit.saved.map { StoredEditRecipe(recipe: $0, revision: edit.revision) }
     }
 
     func renderingEdit(for id: MediaAssetID) async throws -> RenderingEdit {
         try await store.renderingEdit(for: id, lane: lane)
     }
 
-    func defaultLook() async throws -> Bool {
-        try await store.defaultLook(lane: lane)
+    /// Settings ▸ General's Apply Auto (ADR 0075).
+    func defaultAuto() async throws -> Bool {
+        try await store.defaultAuto(lane: lane)
     }
 
     func importBatchAssetCount(_ batch: ImportBatchID) async throws -> Int {

@@ -570,7 +570,7 @@ nonisolated enum CatalogQueryGateway {
                 SELECT m.library_root_id, m.relative_path, m.byte_size,
                        m.rendered_source_size, m.rendered_source_mtime, m.thumbnail_path, m.preview_path,
                        m.duration_seconds, m.best_kind, m.media_choice,
-                       m.edit_recipe_json, m.rendered_revision,
+                       m.edit_recipe_json, \(EditSQL.isDefaultAuto("m.")) AS edit_is_default_auto, m.rendered_revision,
                        m.copy_key AS copy_key,
                        a.pixel_width, a.pixel_height, a.orientation
                 FROM media_asset m
@@ -2388,6 +2388,7 @@ private nonisolated func storedTileDetail(from row: Row) throws -> StoredTileDet
         previewPath: row["preview_path"],
         nativePixelSize: nativePixelSize,
         editRecipe: CatalogStore.editRecipe(json: row["edit_recipe_json"]),
+        editIsDefaultAuto: row["edit_is_default_auto"] ?? false,
         renderedRevision: row["rendered_revision"] ?? 0,
         bestKind: bestKindRaw.flatMap(MediaKind.init(rawValue:)),
         durationSeconds: row["duration_seconds"],

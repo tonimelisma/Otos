@@ -56,9 +56,17 @@ here.
   (`phase=onCooperativePool`). Tests too: their own encodes on the pool deadlocked a shard
   after the production callers were fixed (PR 60's CI). Enrichment, Immich sync and face-frame encodes
   on the pool, beside blocked tests, held every thread of a 3-core runner while VideoToolbox's
-  work for them waited for one. Tests that block share one serial queue
-  (`defaultLookBlockingQueue`) or run `.serialized`: a queue made per call is a thread per
+  work for them waited for one. Tests that block run their work on an owner's own queue (a
+  render lane, `LiveEditRenderer`'s) or run `.serialized`: a queue made per call is a thread per
   concurrent test (`docs/research/2026-11-25-ci-runner-cooperative-pool-deadlock.md`).
+- A test that waits on a condition with no deadline turns a missing behavior into a hang, not a
+  failure: with Auto-by-default adoption taken out, `DefaultAutoTests`' pane test parked in
+  `waitUntil` and `check.sh` reported `DEADLOCKED` after seven minutes. When proving a test red,
+  run the tests that wait separately from the ones that assert, so the assertions' red output is
+  read before the stall detector kills the host.
+- `script/requirements-authority-check.sh` finds a tagged test's body by counting braces, and a
+  brace inside a string counts: a raw-string JSON fixture in a tagged test's body ended the body
+  early ("no failing assertion"). Keep such fixtures in a helper outside the body.
 
 ## Open problems
 

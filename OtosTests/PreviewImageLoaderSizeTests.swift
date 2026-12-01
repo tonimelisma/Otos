@@ -53,9 +53,9 @@ struct PreviewImageLoaderSizeTests {
             }
         )
 
-        let small = Task { await loader.preview(for: .init(id: id, detail: nil, targetLongEdge: 256, defaultLook: false)) }
+        let small = Task { await loader.preview(for: .init(id: id, detail: nil, targetLongEdge: 256)) }
         try await waitUntil { statusCalls.withLock { $0 } >= 1 }
-        let large = Task { await loader.preview(for: .init(id: id, detail: nil, targetLongEdge: 1024, defaultLook: false)) }
+        let large = Task { await loader.preview(for: .init(id: id, detail: nil, targetLongEdge: 1024)) }
         // The larger request starts its own decode, which probes the file's status itself.
         // If it were folded into the smaller one it would never get here.
         try await waitUntil { statusCalls.withLock { $0 } >= 2 }
@@ -86,10 +86,8 @@ struct PreviewImageLoaderSizeTests {
             status: { _ in .materialized },
             materializationRequester: ClosureMaterializationRequester(status: { _ in .materialized }) { _ in .testMaterialized }
         )
-        guard case let .image(fit, native) = await loader.preview(for: .init(id: id, detail: nil, targetLongEdge: 3024, defaultLook: false)),
-              case let .image(full, _) = await loader.preview(for: .init(
-                  id: id, detail: nil, targetLongEdge: PreviewImageLoader.fullResolution, defaultLook: false
-              ))
+        guard case let .image(fit, native) = await loader.preview(for: .init(id: id, detail: nil, targetLongEdge: 3024)),
+              case let .image(full, _) = await loader.preview(for: .init(id: id, detail: nil, targetLongEdge: PreviewImageLoader.fullResolution))
         else {
             Issue.record("expected both decodes to produce images")
             return
@@ -103,7 +101,7 @@ struct PreviewImageLoaderSizeTests {
         // One whose half covers the preview's size is decoded at it.
         try writeJPEG(width: 6000, height: 4000, to: directory.appending(path: "large.jpg"))
         let large = MediaAssetID(libraryRootPath: id.libraryRootPath, relativePath: MediaRelativePath(rawValue: "large.jpg"))
-        guard case let .image(largeFit, _) = await loader.preview(for: .init(id: large, detail: nil, targetLongEdge: 3024, defaultLook: false)) else {
+        guard case let .image(largeFit, _) = await loader.preview(for: .init(id: large, detail: nil, targetLongEdge: 3024)) else {
             Issue.record("expected the decode to produce an image")
             return
         }

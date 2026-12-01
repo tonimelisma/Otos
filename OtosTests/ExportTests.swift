@@ -94,7 +94,7 @@ struct ExportTests {
     /// and stops, whatever the machine running the test has free.
     @Test func anExportThatWouldCrossTheFloorWritesNothing() async throws {
         let (photo, folder) = try makePhoto(named: "tight.jpg")
-        let item = EditedMediaItem(id: photo.id, isVideo: false, recipe: .neutral, sourceSize: nil, defaultLook: false)
+        let item = EditedMediaItem(id: photo.id, isVideo: false, recipe: .neutral, sourceSize: nil)
         var settings = ExportSettings.default
         settings.format = .original
         let atTheFloor: @Sendable (URL) -> Int64? = { _ in FreeSpaceFloor.bytes }
@@ -109,7 +109,7 @@ struct ExportTests {
     // Validates: APP-052
     @Test func originalExportsTheFileAsItIsOnDisk() async throws {
         let (photo, folder) = try makePhoto(named: "as-is.jpg")
-        let item = EditedMediaItem(id: photo.id, isVideo: false, recipe: EditRecipe(exposure: 1), sourceSize: nil, defaultLook: false)
+        let item = EditedMediaItem(id: photo.id, isVideo: false, recipe: EditRecipe(exposure: 1), sourceSize: nil)
         var settings = ExportSettings.default
         settings.format = .original
 
@@ -132,7 +132,7 @@ struct ExportTests {
             libraryRootPath: CatalogPath.normalizedExistingDirectoryPath(for: directory),
             relativePath: MediaRelativePath(rawValue: "clip.mov")
         )
-        let item = EditedMediaItem(id: id, isVideo: true, recipe: EditRecipe(trimStart: 0.2, trimEnd: 0.6), sourceSize: nil, defaultLook: false)
+        let item = EditedMediaItem(id: id, isVideo: true, recipe: EditRecipe(trimStart: 0.2, trimEnd: 0.6), sourceSize: nil)
         let folder = directory.appending(path: "Out", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         var settings = ExportSettings.default
@@ -259,7 +259,7 @@ struct ExportTests {
         )
         let folder = directory.appending(path: "Out", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        return (EditedMediaItem(id: id, isVideo: false, recipe: .neutral, sourceSize: nil, defaultLook: false), folder)
+        return (EditedMediaItem(id: id, isVideo: false, recipe: .neutral, sourceSize: nil), folder)
     }
 
     private func exportedURL(_ outcome: ExportOutcome) -> URL? {

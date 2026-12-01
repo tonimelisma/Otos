@@ -233,6 +233,7 @@ nonisolated struct StoredTileDetail {
     var previewPath: String?
     var nativePixelSize: CGSize?
     var editRecipe: EditRecipe?
+    var editIsDefaultAuto = false
     var renderedRevision: Int64 = 0
     var bestKind: MediaKind?
     var durationSeconds: Double?

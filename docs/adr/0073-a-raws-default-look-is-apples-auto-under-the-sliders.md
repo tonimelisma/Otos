@@ -1,6 +1,6 @@
 # 0073. A RAW's default look is Apple's Auto under the sliders, a catalog setting with a per-photo choice
 
-- Status: accepted
+- Status: superseded by [0075](0075-one-auto-lightroom-style.md)
 - Date: 2026-11-30
 
 ## Context and problem

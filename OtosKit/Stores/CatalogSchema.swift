@@ -3783,7 +3783,7 @@ nonisolated enum CatalogSchema {
 
     /// A JSON object's top-level members, in order, each its key (the recipe's keys hold no
     /// escapes) and its value's text exactly as stored.
-    private static func v86TopLevelMembers(_ json: String) -> [(key: String, value: Substring)] {
+    static func v86TopLevelMembers(_ json: String) -> [(key: String, value: Substring)] {
         let text = json.trimmingCharacters(in: .whitespaces)
         guard text.first == "{", text.last == "}" else {
             return []
@@ -3833,6 +3833,7 @@ nonisolated enum CatalogSchema {
     /// rendered before has no look in its thumbnail or preview, so its rendering is released:
     /// enrichment draws it again with the look, and its current images stay until that
     /// rendering lands. No recipe names a look of its own yet, so every RAW follows the setting.
+    /// v88 replaced the look with Auto applied by default and renamed the table `default_auto`.
     static let defaultLookMigrationIdentifier = "v87_default_look"
 
     static let defaultLookStatements: [String] = [
@@ -3842,6 +3843,82 @@ nonisolated enum CatalogSchema {
         UPDATE media_asset SET rendered_source_size = NULL, rendered_source_mtime = NULL
         WHERE best_kind = 'raw' AND rendered_source_size IS NOT NULL
         """,
+    ]
+
+    /// v88 (ADR 0075): one Auto, Lightroom's kind. The default look under the sliders (v87,
+    /// ADR 0073) is gone: Apply Auto writes Auto's slider values into every unedited RAW's recipe
+    /// instead, and Settings' row is renamed for it, its value kept. `default_auto_revision` names
+    /// the edit revision Auto wrote by default, so turning the setting off takes back exactly
+    /// the recipes nobody has saved over since.
+    ///
+    /// Every RAW Otos drew with the look is released, so enrichment draws it again: one with no
+    /// recipe gets Auto, one with its own edit is drawn without the look. A recipe that named a
+    /// look of its own (`defaultLook`) loses the member: off, the photo was the person's own
+    /// choice not to process it, so it stays edited (reverted, nothing re-applied), its rendering
+    /// unchanged; on with no other edit, the photo has no recipe again under its next revision,
+    /// so Auto is applied to it; on with other edits, they stay and the photo is drawn again
+    /// without the look. Each recipe is rewritten as text, so it stays in the Store's form
+    /// (`CatalogStore.editRecipeJSON`), as v86's.
+    static let defaultAutoMigrationIdentifier = "v88_default_auto"
+
+    static let defaultAutoStatements: [String] = [
+        """
+        UPDATE media_asset SET rendered_source_size = NULL, rendered_source_mtime = NULL
+        WHERE best_kind = 'raw' AND rendered_source_size IS NOT NULL
+          AND (SELECT applies FROM default_look) = 1
+          AND (edit_recipe_json IS NULL OR json_extract(edit_recipe_json, '$.defaultLook') IS NULL)
+        """,
+        "ALTER TABLE default_look RENAME TO default_auto",
+        "ALTER TABLE media_asset ADD COLUMN default_auto_revision INTEGER",
+    ]
+
+    static func migrateToDefaultAuto(_ db: Database) throws {
+        for statement in defaultAutoStatements {
+            try db.execute(sql: statement)
+        }
+        var counts = (reverted: 0, unedited: 0, redrawn: 0)
+        let rows = try Row.fetchAll(db, sql: """
+        SELECT rowid, edit_recipe_json FROM media_asset WHERE edit_recipe_json LIKE '%"defaultLook":%'
+        """)
+        for row in rows {
+            let rowID: Int64 = row["rowid"]
+            let json: String = row["edit_recipe_json"]
+            var members = v86TopLevelMembers(json)
+            guard let index = members.firstIndex(where: { $0.key == "defaultLook" }) else {
+                continue
+            }
+            let lookOn = members.remove(at: index).value == "true"
+            let rest = "{" + members.map { "\"\($0.key)\":\($0.value)" }.joined(separator: ",") + "}"
+            if !lookOn {
+                try db.execute(sql: "UPDATE media_asset SET edit_recipe_json = ? WHERE rowid = ?", arguments: [rest, rowID])
+                counts.reverted += 1
+                continue
+            }
+            let onlyTheLook = members.allSatisfy { v88NeutralMembers[$0.key] == String($0.value) }
+            try db.execute(sql: """
+            UPDATE media_asset SET edit_recipe_json = ?, edit_revision = edit_revision + 1,
+                rendered_source_size = NULL, rendered_source_mtime = NULL
+            WHERE rowid = ?
+            """, arguments: [onlyTheLook ? nil : rest, rowID])
+            if onlyTheLook {
+                counts.unedited += 1
+            } else {
+                counts.redrawn += 1
+            }
+        }
+        OtosLog.persistence.noticeOperation("catalog.migration.defaultAuto", phase: "finish", fields: [
+            "candidates": "\(rows.count)", "reverted": "\(counts.reverted)",
+            "unedited": "\(counts.unedited)", "redrawn": "\(counts.redrawn)",
+        ])
+    }
+
+    /// Every member a recipe with no edit held when v87's look was saved, each with its stored
+    /// text (the encoder's own numbers); a member not here, or another value, is an edit. Frozen
+    /// with v88: it reads the text, never the current `EditRecipe`.
+    private static let v88NeutralMembers: [String: String] = [
+        "blackPoint": "0", "brightness": "0", "contrast": "0", "exposure": "0", "flipHorizontal": "false",
+        "flipVertical": "false", "highlights": "0", "quarterTurns": "0", "saturation": "0", "shadows": "0",
+        "straighten": "0", "vibrance": "0", "vignette": "0", "vignetteFeather": "50", "vignetteMidpoint": "50",
     ]
 
     /// The face's person has no photo row for the face's photo yet.
