@@ -1,3 +1,4 @@
+import Accelerate
 import CoreImage
 import CoreImage.CIFilterBuiltins
 import Foundation
@@ -87,12 +88,84 @@ nonisolated enum LocalContrast {
         return Grid(width: width, height: height, levels: levels, regionLevel: max(0, levels - 5))
     }
 
+    /// How one run of the stage reads and moves a picture. The sliders' run (`sliders`) works in
+    /// display light below the source's peak; camera Auto's target (`CameraAutoTarget`, ADR 0076) in
+    /// the look's scene light, with the look's strong strengths and a black guard read through
+    /// the look's curve.
+    struct Setting: Equatable, Sendable {
+        /// log2 of the value at the bottom of the log domain, and the domain's span in stops.
+        var logMin: Float
+        var logRange: Float
+        /// log2 of the peak: a lift never takes a pixel past it.
+        var logPeak: Float
+        /// Intensity levels K, a multiple of 4.
+        var levels: Int
+        /// Differences up to about this many stops are detail, kept as they are.
+        var sigma: Float
+        /// The remap's slope far from a level, one per half of the gain: 1 is no change.
+        var betaLift: Float
+        var betaDarken: Float
+        /// The scales of the lifting and darkening halves.
+        var shadows: Float
+        var highlights: Float
+        /// The luminance coefficients of the picture's primaries.
+        var luma: SIMD3<Float>
+        var blackGuard: BlackGuard
+        /// `MPSImageGuidedFilter`'s regularization, in the log domain's 0…1 units.
+        var epsilon: Float
+
+        /// Where the lift starts and where it is full.
+        enum BlackGuard: Equatable, Sendable {
+            /// In stops below the peak, of the region's own level.
+            case stopsBelowPeak(ClosedRange<Float>)
+            /// In stops of the display's luminance under its 1000 cd/m² peak, once the region's
+            /// level has gone through the camera look's curve at its exposure gain (S4).
+            case cameraCurve(CameraCurve, ClosedRange<Float>)
+        }
+
+        /// Highlights and Shadows (each −100…100) on a picture whose peak is `peak` (1 for SDR).
+        static func sliders(shadows: Double, highlights: Double, peak: Double) -> Setting {
+            let logPeak = Float(log2(max(peak, 1)))
+            return Setting(
+                logMin: logPeak - stopsBelowPeak, logRange: stopsBelowPeak, logPeak: logPeak,
+                levels: intensityLevels, sigma: detailStops, betaLift: regionSlope, betaDarken: regionSlope,
+                shadows: Float(shadows / 100), highlights: Float(-highlights / 100),
+                luma: SIMD3(0.2126, 0.7152, 0.0722), blackGuard: .stopsBelowPeak(LocalContrast.blackGuard),
+                epsilon: guidedFilterEpsilon
+            )
+        }
+
+        /// The kernels' `Params` fields in order, after the footprint the kernel fills in.
+        var kernelValues: [Float] {
+            let guardMode: Float, guardRange: ClosedRange<Float>, curve: [Float]
+            switch blackGuard {
+            case let .stopsBelowPeak(range):
+                (guardMode, guardRange, curve) = (0, range, [0, 0, 0, 0])
+            case let .cameraCurve(cameraCurve, range):
+                (guardMode, guardRange, curve) = (1, range, cameraCurve.kernelValues)
+            }
+            return [logPeak, logMin, logRange, Float(levels), sigma, betaLift, betaDarken, shadows, highlights,
+                    guardRange.lowerBound, guardRange.upperBound, guardMode] + curve + [luma.x, luma.y, luma.z]
+        }
+
+        /// No gain at all: both halves at no strength, or neither scaled.
+        var changesNothing: Bool {
+            (shadows == 0 || betaLift >= 1) && (highlights == 0 || betaDarken >= 1)
+        }
+    }
+
     /// `image` with the stage applied at `shadows` and `highlights` (each −100…100), `peak` the
     /// source's headroom (1 for SDR). Unchanged when both are 0, and for an empty or infinite
     /// image.
     static func applied(shadows: Double, highlights: Double, peak: Double, to image: CIImage) -> CIImage {
+        applied(.sliders(shadows: shadows, highlights: highlights, peak: peak), to: image)
+    }
+
+    /// `image` with the stage applied as `setting` says. Unchanged when the setting changes
+    /// nothing, and for an empty or infinite image.
+    static func applied(_ setting: Setting, to image: CIImage) -> CIImage {
         let extent = image.extent
-        guard shadows != 0 || highlights != 0, !extent.isInfinite, extent.width >= 1, extent.height >= 1 else {
+        guard !setting.changesNothing, !extent.isInfinite, extent.width >= 1, extent.height >= 1 else {
             return image
         }
         guard case let .success(apply) = applyKernel, case .success = LocalContrastAnalysis.pipelines else {
@@ -101,7 +174,6 @@ nonisolated enum LocalContrast {
         let source = extent.integral
         let grid = Self.grid(for: source.size)
         let gridExtent = CGRect(x: 0, y: 0, width: grid.width, height: grid.height)
-        let logPeak = Float(log2(max(peak, 1)))
         let analysed = analysisInput(image.cropped(to: source), source: source)
         let coefficients: CIImage
         do {
@@ -111,9 +183,8 @@ nonisolated enum LocalContrast {
                 arguments: [
                     LocalContrastAnalysis.Key.source: CIVector(cgRect: analysed.extent),
                     LocalContrastAnalysis.Key.grid: [grid.width, grid.height, grid.levels, grid.regionLevel],
-                    LocalContrastAnalysis.Key.shadows: Float(shadows / 100),
-                    LocalContrastAnalysis.Key.highlights: Float(-highlights / 100),
-                    LocalContrastAnalysis.Key.logPeak: logPeak,
+                    LocalContrastAnalysis.Key.setting: setting.kernelValues,
+                    LocalContrastAnalysis.Key.epsilon: setting.epsilon,
                 ]
             )
         } catch {
@@ -126,7 +197,7 @@ nonisolated enum LocalContrast {
         let output = apply.apply(
             extent: extent,
             roiCallback: { index, rect in index == 0 ? rect : gridExtent },
-            arguments: [image, coefficients.clampedToExtent(), scale, origin, logPeak, stopsBelowPeak]
+            arguments: [image, coefficients.clampedToExtent(), scale, origin, setting.logMin, setting.logRange, setting.logPeak]
         )
         return output ?? image
     }
@@ -179,11 +250,11 @@ nonisolated enum LocalContrast {
     using namespace metal;
 
     [[stitchable]] float4 otosLocalContrastApply(coreimage::sampler image, coreimage::sampler coefficients,
-                                                 float2 scale, float2 origin, float logPeak, float range,
+                                                 float2 scale, float2 origin, float logMin, float range, float logPeak,
                                                  coreimage::destination dest) {
         float4 pixel = image.sample(image.transform(dest.coord()));
         float4 c = coefficients.sample(coefficients.transform((dest.coord() - origin) * scale));
-        float3 u = clamp((log2(max(pixel.rgb, float3(1e-12f))) - logPeak + range) / range, 0.0f, 1.0f);
+        float3 u = clamp((log2(max(pixel.rgb, float3(1e-12f))) - logMin) / range, 0.0f, 1.0f);
         float gain = dot(c.rgb, u) + c.a;
         if (gain > 0.0f) {
             // Headroom below the peak, in stops; the lift approaches it and never passes it.
@@ -209,9 +280,9 @@ final nonisolated class LocalContrastAnalysis: CIImageProcessorKernel {
     enum Key {
         static let source = "source"
         static let grid = "grid"
-        static let shadows = "shadows"
-        static let highlights = "highlights"
-        static let logPeak = "logPeak"
+        /// `Setting.kernelValues`.
+        static let setting = "setting"
+        static let epsilon = "epsilon"
     }
 
     /// Mirrors the kernels' `Params`.
@@ -221,13 +292,48 @@ final nonisolated class LocalContrastAnalysis: CIImageProcessorKernel {
         var logRange: Float
         var levels: Int32
         var sigma: Float
+        /// The slope of the pass being encoded: `betaLift` or `betaDarken`.
         var beta: Float
         var shadows: Float
         var highlights: Float
         var blackLo: Float
         var blackHi: Float
+        var guardMode: Int32
+        var curveGain: Float
+        var curveWhite: Float
+        var curveInverseShoulder: Float
+        var curveToeGrey: Float
+        var lumaR: Float
+        var lumaG: Float
+        var lumaB: Float
         var footprintX: Float
         var footprintY: Float
+
+        /// The parameters `values` (`Setting.kernelValues`) name, for a grid whose texels each
+        /// cover `footprint` source pixels; the slope is the lifting half's until a pass sets it.
+        init?(_ values: [Float], footprint: (Float, Float)) {
+            guard values.count == 19 else { return nil }
+            logPeak = values[0]
+            logMin = values[1]
+            logRange = values[2]
+            levels = Int32(values[3])
+            sigma = values[4]
+            beta = values[5]
+            shadows = values[7]
+            highlights = values[8]
+            blackLo = values[9]
+            blackHi = values[10]
+            guardMode = Int32(values[11])
+            curveGain = values[12]
+            curveWhite = values[13]
+            curveInverseShoulder = values[14]
+            curveToeGrey = values[15]
+            lumaR = values[16]
+            lumaG = values[17]
+            lumaB = values[18]
+            footprintX = footprint.0
+            footprintY = footprint.1
+        }
     }
 
     /// The compiled compute pipelines, shared by every render: Metal's devices and pipeline
@@ -240,6 +346,7 @@ final nonisolated class LocalContrastAnalysis: CIImageProcessorKernel {
         let top: any MTLComputePipelineState
         let collapse: any MTLComputePipelineState
         let gain: any MTLComputePipelineState
+        let delta: any MTLComputePipelineState
     }
 
     /// Compiled from source once per process on first use, as `LogConversion`'s kernel: a
@@ -262,7 +369,8 @@ final nonisolated class LocalContrastAnalysis: CIImageProcessorKernel {
                 down: pipeline("otosLCDown"),
                 top: pipeline("otosLCTop"),
                 collapse: pipeline("otosLCCollapse"),
-                gain: pipeline("otosLCGain")
+                gain: pipeline("otosLCGain"),
+                delta: pipeline("otosLCDelta")
             )
             OtosLog.rendering.noticeOperation("localContrast.kernel", phase: "analysis", fields: [
                 "outcome": "compiled", "ms": "\(DiagnosticsTiming.milliseconds(since: start))",
@@ -324,8 +432,8 @@ final nonisolated class LocalContrastAnalysis: CIImageProcessorKernel {
               let commandBuffer = output.metalCommandBuffer, let target = output.metalTexture,
               let arguments,
               let gridValues = arguments[Key.grid] as? [Int], gridValues.count == 4,
-              let shadows = arguments[Key.shadows] as? Float, let highlights = arguments[Key.highlights] as? Float,
-              let logPeak = arguments[Key.logPeak] as? Float
+              let values = arguments[Key.setting] as? [Float], values.count == 19,
+              let epsilon = arguments[Key.epsilon] as? Float
         else {
             throw LocalContrastError.unexpectedInput
         }
@@ -335,45 +443,16 @@ final nonisolated class LocalContrastAnalysis: CIImageProcessorKernel {
             throw LocalContrastError.unexpectedInput
         }
         let grid = LocalContrast.Grid(width: gridValues[0], height: gridValues[1], levels: gridValues[2], regionLevel: gridValues[3])
-        let width = grid.width, height = grid.height, levels = grid.levels
-        var params = Params(
-            logPeak: logPeak,
-            logMin: -LocalContrast.stopsBelowPeak,
-            logRange: LocalContrast.stopsBelowPeak,
-            levels: Int32(LocalContrast.intensityLevels),
-            sigma: LocalContrast.detailStops,
-            beta: LocalContrast.regionSlope,
-            shadows: shadows,
-            highlights: highlights,
-            blackLo: LocalContrast.blackGuard.lowerBound,
-            blackHi: LocalContrast.blackGuard.upperBound,
-            footprintX: Float(source.width) / Float(width),
-            footprintY: Float(source.height) / Float(height)
-        )
+        let width = grid.width, height = grid.height
+        guard var params = Params(values, footprint: (Float(source.width) / Float(width), Float(source.height) / Float(height))) else {
+            throw LocalContrastError.unexpectedInput
+        }
+        let betaDarken = values[6]
 
-        func texture(_ format: MTLPixelFormat, _ width: Int, _ height: Int, slices: Int = 0) throws -> any MTLTexture {
-            let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: width, height: height, mipmapped: false)
-            if slices > 0 {
-                descriptor.textureType = .type2DArray
-                descriptor.arrayLength = slices
-            }
-            descriptor.usage = [.shaderRead, .shaderWrite]
-            descriptor.storageMode = .private
-            guard let texture = device.makeTexture(descriptor: descriptor) else { throw LocalContrastError.noMetal }
-            return texture
-        }
-        let slices = LocalContrast.intensityLevels / 4
-        let guide = try texture(.rgba16Float, width, height)
-        var remapped: [any MTLTexture] = [], gaussian: [any MTLTexture] = [], collapsed: [any MTLTexture] = []
-        var levelWidth = width, levelHeight = height
-        for _ in 0 ..< levels {
-            try remapped.append(texture(.rgba16Float, levelWidth, levelHeight, slices: slices))
-            try gaussian.append(texture(.r32Float, levelWidth, levelHeight))
-            try collapsed.append(texture(.r32Float, levelWidth, levelHeight))
-            levelWidth = (levelWidth + 1) / 2
-            levelHeight = (levelHeight + 1) / 2
-        }
-        let gain = try texture(.r32Float, width, height)
+        let pyramid = try Pyramid(device: device, grid: grid, intensityLevels: Int(params.levels))
+        let darken = params.beta == betaDarken ? nil : try Pyramid(device: device, grid: grid, intensityLevels: Int(params.levels))
+        let guide = try Pyramid.texture(device, .rgba16Float, width, height)
+        let gain = try Pyramid.texture(device, .r32Float, width, height)
         // The apply kernel's region of interest is the whole grid, so Core Image asks for all of
         // it, in the format `outputFormat` names.
         guard output.region == CGRect(x: 0, y: 0, width: width, height: height), target.pixelFormat == .rgba32Float else {
@@ -381,42 +460,23 @@ final nonisolated class LocalContrastAnalysis: CIImageProcessorKernel {
         }
 
         guard let encoder = commandBuffer.makeComputeCommandEncoder() else { throw LocalContrastError.noMetal }
-        func dispatch(_ pipeline: any MTLComputePipelineState, _ textures: [any MTLTexture], _ size: (Int, Int)) {
-            encoder.setComputePipelineState(pipeline)
-            for (index, texture) in textures.enumerated() {
-                encoder.setTexture(texture, index: index)
-            }
-            encoder.setBytes(&params, length: MemoryLayout<Params>.stride, index: 0)
-            let threadWidth = pipeline.threadExecutionWidth
-            let threadHeight = max(1, min(8, pipeline.maxTotalThreadsPerThreadgroup / threadWidth))
-            encoder.dispatchThreads(
-                MTLSize(width: size.0, height: size.1, depth: 1),
-                threadsPerThreadgroup: MTLSize(width: threadWidth, height: threadHeight, depth: 1)
-            )
+        encodeGuide(encoder, pipelines, source: source, guide: guide, params: &params)
+        encodePyramid(encoder, pipelines, guide: guide, pyramid: pyramid, params: &params)
+        if let darken {
+            params.beta = betaDarken
+            encodePyramid(encoder, pipelines, guide: guide, pyramid: darken, params: &params)
         }
-        func size(_ texture: any MTLTexture) -> (Int, Int) {
-            (texture.width, texture.height)
-        }
-        dispatch(pipelines.guide, [source, guide], (width, height))
-        dispatch(pipelines.remap, [guide, remapped[0], gaussian[0]], (width, height))
-        for level in 1 ..< levels {
-            dispatch(pipelines.down, [remapped[level - 1], gaussian[level - 1], remapped[level], gaussian[level]], size(gaussian[level]))
-        }
-        let top = levels - 1
-        dispatch(pipelines.top, [remapped[top], gaussian[top], collapsed[top]], size(collapsed[top]))
-        for level in stride(from: levels - 2, through: 0, by: -1) {
-            dispatch(
-                pipelines.collapse,
-                [remapped[level], remapped[level + 1], gaussian[level], collapsed[level + 1], collapsed[level]],
-                size(collapsed[level])
-            )
-        }
-        dispatch(pipelines.gain, [collapsed[0], gaussian[0], gaussian[grid.regionLevel], gain], (width, height))
+        let darkened = darken ?? pyramid
+        dispatch(
+            encoder, pipelines.gain,
+            [pyramid.collapsed[0], pyramid.gaussian[0], pyramid.gaussian[grid.regionLevel], darkened.collapsed[0], gain],
+            (width, height), &params
+        )
         encoder.endEncoding()
 
         // A fresh filter per call: an MPS kernel is not to be encoded from two threads at once.
         let regression = MPSImageGuidedFilter(device: device, kernelDiameter: LocalContrast.guidedFilterDiameter)
-        regression.epsilon = LocalContrast.guidedFilterEpsilon
+        regression.epsilon = epsilon
         regression.encodeRegression(
             to: commandBuffer,
             sourceTexture: gain,
@@ -424,6 +484,174 @@ final nonisolated class LocalContrastAnalysis: CIImageProcessorKernel {
             weightsTexture: nil,
             destinationCoefficientsTexture: target
         )
+    }
+
+    /// The planner's reading (`CameraAutoPlanner`, ADR 0076): for a grid of log-domain
+    /// luminances `guide` (row-major, `grid.width` × `grid.height`, each in the setting's 0…1
+    /// domain), the raw gain in stops at each strength in `betas` — no scale, guard or peak
+    /// guard — and each texel's region level, log2 of the working space. The same kernels as a
+    /// render's analysis, so a plan reads the gain the frames will get. Blocking: it waits for
+    /// the GPU, so it runs on its caller's queue, never the cooperative pool.
+    /// The planner's command queue, made once: a plan analyses some sixty grids.
+    static let plannerQueue: (any MTLCommandQueue)? = (try? pipelines.get())?.device.makeCommandQueue()
+
+    static func deltas(
+        guide values: [Float], grid: LocalContrast.Grid, setting: LocalContrast.Setting, betas: [Float]
+    ) throws -> (deltas: [[Float]], region: [Float]) {
+        let pipelines = try pipelines.get()
+        let device = pipelines.device
+        let count = grid.width * grid.height
+        guard values.count == count, let queue = plannerQueue, var params = Params(setting.kernelValues, footprint: (1, 1)) else {
+            throw LocalContrastError.unexpectedInput
+        }
+        let guide = try Pyramid.texture(device, .rgba16Float, grid.width, grid.height, storage: .shared)
+        // The value in all four channels, as half floats: vectorized, as a plan uploads some
+        // sixty grids of half a million texels.
+        var interleaved = [Float](repeating: 0, count: count * 4)
+        var zero: Float = 0
+        interleaved.withUnsafeMutableBufferPointer { target in
+            for channel in 0 ..< 4 {
+                vDSP_vsadd(values, 1, &zero, target.baseAddress! + channel, 4, vDSP_Length(count))
+            }
+        }
+        var halves = [UInt16](repeating: 0, count: count * 4)
+        interleaved.withUnsafeMutableBufferPointer { source in
+            halves.withUnsafeMutableBufferPointer { target in
+                var from = vImage_Buffer(data: source.baseAddress!, height: 1, width: vImagePixelCount(count * 4), rowBytes: count * 16)
+                var to = vImage_Buffer(data: target.baseAddress!, height: 1, width: vImagePixelCount(count * 4), rowBytes: count * 8)
+                _ = vImageConvert_PlanarFtoPlanar16F(&from, &to, vImage_Flags(kvImageNoFlags))
+            }
+        }
+        halves.withUnsafeBytes { bytes in
+            guide.replace(
+                region: MTLRegionMake2D(0, 0, grid.width, grid.height), mipmapLevel: 0,
+                withBytes: bytes.baseAddress!, bytesPerRow: grid.width * 8
+            )
+        }
+        var deltas: [[Float]] = []
+        var region: [Float] = []
+        for beta in betas {
+            let pyramid = try Pyramid(device: device, grid: grid, intensityLevels: setting.levels)
+            let output = try Pyramid.texture(device, .rg32Float, grid.width, grid.height, storage: .shared)
+            guard let commandBuffer = queue.makeCommandBuffer(), let encoder = commandBuffer.makeComputeCommandEncoder() else {
+                throw LocalContrastError.noMetal
+            }
+            params.beta = beta
+            encodePyramid(encoder, pipelines, guide: guide, pyramid: pyramid, params: &params)
+            dispatch(
+                encoder, pipelines.delta, [pyramid.collapsed[0], pyramid.gaussian[0], pyramid.gaussian[grid.regionLevel], output],
+                (grid.width, grid.height), &params
+            )
+            encoder.endEncoding()
+            commandBuffer.commit()
+            commandBuffer.waitUntilCompleted()
+            if let error = commandBuffer.error {
+                throw error
+            }
+            var pairs = [Float](repeating: 0, count: grid.width * grid.height * 2)
+            pairs.withUnsafeMutableBytes { bytes in
+                output.getBytes(
+                    bytes.baseAddress!, bytesPerRow: grid.width * 8,
+                    from: MTLRegionMake2D(0, 0, grid.width, grid.height), mipmapLevel: 0
+                )
+            }
+            var delta = [Float](repeating: 0, count: count)
+            vDSP_vsadd(pairs, 2, &zero, &delta, 1, vDSP_Length(count))
+            deltas.append(delta)
+            if region.isEmpty {
+                region = [Float](repeating: 0, count: count)
+                pairs.withUnsafeBufferPointer { source in
+                    vDSP_vsadd(source.baseAddress! + 1, 2, &zero, &region, 1, vDSP_Length(count))
+                }
+            }
+        }
+        return (deltas, region)
+    }
+
+    /// One local Laplacian pyramid's textures on `grid`: the K remapped copies (four to a slice),
+    /// the input's Gaussian pyramid, and the collapsed output.
+    struct Pyramid {
+        var remapped: [any MTLTexture] = []
+        var gaussian: [any MTLTexture] = []
+        var collapsed: [any MTLTexture] = []
+
+        init(device: any MTLDevice, grid: LocalContrast.Grid, intensityLevels: Int) throws {
+            var levelWidth = grid.width, levelHeight = grid.height
+            for _ in 0 ..< grid.levels {
+                try remapped.append(Self.texture(device, .rgba16Float, levelWidth, levelHeight, slices: intensityLevels / 4))
+                try gaussian.append(Self.texture(device, .r32Float, levelWidth, levelHeight))
+                try collapsed.append(Self.texture(device, .r32Float, levelWidth, levelHeight))
+                levelWidth = (levelWidth + 1) / 2
+                levelHeight = (levelHeight + 1) / 2
+            }
+        }
+
+        static func texture(
+            _ device: any MTLDevice, _ format: MTLPixelFormat, _ width: Int, _ height: Int, slices: Int = 0,
+            storage: MTLStorageMode = .private
+        ) throws -> any MTLTexture {
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: width, height: height, mipmapped: false)
+            if slices > 0 {
+                descriptor.textureType = .type2DArray
+                descriptor.arrayLength = slices
+            }
+            descriptor.usage = [.shaderRead, .shaderWrite]
+            descriptor.storageMode = storage
+            guard let texture = device.makeTexture(descriptor: descriptor) else { throw LocalContrastError.noMetal }
+            return texture
+        }
+    }
+
+    static func dispatch(
+        _ encoder: any MTLComputeCommandEncoder, _ pipeline: any MTLComputePipelineState,
+        _ textures: [any MTLTexture], _ size: (Int, Int), _ params: inout Params
+    ) {
+        encoder.setComputePipelineState(pipeline)
+        for (index, texture) in textures.enumerated() {
+            encoder.setTexture(texture, index: index)
+        }
+        encoder.setBytes(&params, length: MemoryLayout<Params>.stride, index: 0)
+        let threadWidth = pipeline.threadExecutionWidth
+        let threadHeight = max(1, min(8, pipeline.maxTotalThreadsPerThreadgroup / threadWidth))
+        encoder.dispatchThreads(
+            MTLSize(width: size.0, height: size.1, depth: 1),
+            threadsPerThreadgroup: MTLSize(width: threadWidth, height: threadHeight, depth: 1)
+        )
+    }
+
+    static func encodeGuide(
+        _ encoder: any MTLComputeCommandEncoder, _ pipelines: Pipelines,
+        source: any MTLTexture, guide: any MTLTexture, params: inout Params
+    ) {
+        dispatch(encoder, pipelines.guide, [source, guide], (guide.width, guide.height), &params)
+    }
+
+    /// The remap, the Gaussian pyramids, the compressed top and the collapse, at `params.beta`.
+    static func encodePyramid(
+        _ encoder: any MTLComputeCommandEncoder, _ pipelines: Pipelines,
+        guide: any MTLTexture, pyramid: Pyramid, params: inout Params
+    ) {
+        func size(_ texture: any MTLTexture) -> (Int, Int) {
+            (texture.width, texture.height)
+        }
+        let levels = pyramid.gaussian.count
+        dispatch(encoder, pipelines.remap, [guide, pyramid.remapped[0], pyramid.gaussian[0]], size(guide), &params)
+        for level in 1 ..< levels {
+            dispatch(
+                encoder, pipelines.down,
+                [pyramid.remapped[level - 1], pyramid.gaussian[level - 1], pyramid.remapped[level], pyramid.gaussian[level]],
+                size(pyramid.gaussian[level]), &params
+            )
+        }
+        let top = levels - 1
+        dispatch(encoder, pipelines.top, [pyramid.remapped[top], pyramid.gaussian[top], pyramid.collapsed[top]], size(pyramid.collapsed[top]), &params)
+        for level in stride(from: levels - 2, through: 0, by: -1) {
+            dispatch(
+                encoder, pipelines.collapse,
+                [pyramid.remapped[level], pyramid.remapped[level + 1], pyramid.gaussian[level], pyramid.collapsed[level + 1], pyramid.collapsed[level]],
+                size(pyramid.collapsed[level]), &params
+            )
+        }
     }
 
     /// The analysis kernels. The local Laplacian part (`otosLCRemap`, `otosLCDown`, `otosLCTop`,
@@ -449,17 +677,26 @@ final nonisolated class LocalContrastAnalysis: CIImageProcessorKernel {
         float beta;       // slope for differences much larger than sigma
         float shadows;    // scale of the lifting half of the gain
         float highlights; // scale of the darkening half of the gain
-        float blackLo;    // stops below the peak where the lift is zero
-        float blackHi;    // stops below the peak where the lift is full
+        float blackLo;    // where the lift is zero (see guardMode)
+        float blackHi;    // where the lift is full
+        int guardMode;    // 0: the region's stops below the peak; 1: through the camera curve
+        float curveGain;  // the camera curve (CameraCurve) for guardMode 1
+        float curveWhite;
+        float curveInvShoulder;
+        float curveToeGrey;
+        float lumaR;      // the luminance coefficients of the picture's primaries
+        float lumaG;
+        float lumaB;
         float footprintX; // source pixels per grid texel
         float footprintY;
     };
 
-    constant float3 LUMA = float3(0.2126f, 0.7152f, 0.0722f);
+    \(CameraCurve.metalSource)
+
     constexpr sampler linClamp(coord::normalized, address::clamp_to_edge, filter::linear);
 
     inline float toU(float v, constant Params& P) {
-        return clamp((log2(max(v, 1e-12f)) - P.logPeak - P.logMin) / P.logRange, 0.0f, 1.0f);
+        return clamp((log2(max(v, 1e-12f)) - P.logMin) / P.logRange, 0.0f, 1.0f);
     }
 
     // The grid: each texel the mean over its footprint of u(R), u(G), u(B) and u(Y). A mean of
@@ -476,7 +713,7 @@ final nonisolated class LocalContrastAnalysis: CIImageProcessorKernel {
         for (uint y = y0; y < y1; y++) {
             for (uint x = x0; x < x1; x++) {
                 float3 rgb = source.read(uint2(x, y)).rgb;
-                acc += float4(toU(rgb.r, P), toU(rgb.g, P), toU(rgb.b, P), toU(dot(LUMA, rgb), P));
+                acc += float4(toU(rgb.r, P), toU(rgb.g, P), toU(rgb.b, P), toU(dot(float3(P.lumaR, P.lumaG, P.lumaB), rgb), P));
             }
         }
         guide.write(acc / float((x1 - x0) * (y1 - y0)), q);
@@ -572,18 +809,42 @@ final nonisolated class LocalContrastAnalysis: CIImageProcessorKernel {
         outF.write(float4(outC.sample(linClamp, uv).r + lap), p);
     }
 
-    // The gain in stops: the filter's output less its input, its lifting half scaled by Shadows
-    // and the black guard, its darkening half by Highlights.
-    kernel void otosLCGain(texture2d<float> out0 [[texture(0)]], texture2d<float> in0 [[texture(1)]],
-                           texture2d<float> inRegion [[texture(2)]], texture2d<float, access::write> gain [[texture(3)]],
+    // The black guard: 0 where the region is at the noise floor, 1 where it is clear of it.
+    // `region` is the region's level, log2 of the working space.
+    inline float blackGuard(float region, constant Params& P) {
+        if (P.guardMode == 1) {
+            float v = otosCameraCurve(exp2(region), P.curveGain, P.curveWhite, P.curveInvShoulder, P.curveToeGrey);
+            return smoothstep(P.blackLo, P.blackHi, 1.2f * log2(max(v, 1e-12f) / 3.74f));
+        }
+        return smoothstep(P.blackLo, P.blackHi, region - P.logPeak);
+    }
+
+    // The gain in stops: the filter's output less its input, its lifting half (from the pyramid
+    // at the lifting strength) scaled by Shadows and the black guard, its darkening half (from
+    // the pyramid at the darkening strength, the same one when the strengths agree) by Highlights.
+    kernel void otosLCGain(texture2d<float> outLift [[texture(0)]], texture2d<float> in0 [[texture(1)]],
+                           texture2d<float> inRegion [[texture(2)]], texture2d<float> outDarken [[texture(3)]],
+                           texture2d<float, access::write> gain [[texture(4)]],
                            constant Params& P [[buffer(0)]], uint2 p [[thread_position_in_grid]]) {
         if (p.x >= gain.get_width() || p.y >= gain.get_height()) return;
         float u = in0.read(p).r;
-        float d = (out0.read(p).r - u) * P.logRange;
+        float lift = (outLift.read(p).r - u) * P.logRange;
+        float darken = (outDarken.read(p).r - u) * P.logRange;
         float2 uv = (float2(p) + 0.5f) / float2(gain.get_width(), gain.get_height());
         float region = inRegion.sample(linClamp, uv).r * P.logRange + P.logMin;
-        float lift = smoothstep(P.blackLo, P.blackHi, region);
-        gain.write(float4(max(d, 0.0f) * P.shadows * lift + min(d, 0.0f) * P.highlights), p);
+        gain.write(float4(max(lift, 0.0f) * P.shadows * blackGuard(region, P) + min(darken, 0.0f) * P.highlights), p);
+    }
+
+    // The planner's reading of one pyramid: the raw gain in stops and the region's level, log2 of
+    // the working space, per grid texel.
+    kernel void otosLCDelta(texture2d<float> out0 [[texture(0)]], texture2d<float> in0 [[texture(1)]],
+                            texture2d<float> inRegion [[texture(2)]], texture2d<float, access::write> delta [[texture(3)]],
+                            constant Params& P [[buffer(0)]], uint2 p [[thread_position_in_grid]]) {
+        if (p.x >= delta.get_width() || p.y >= delta.get_height()) return;
+        float u = in0.read(p).r;
+        float2 uv = (float2(p) + 0.5f) / float2(delta.get_width(), delta.get_height());
+        float region = inRegion.sample(linClamp, uv).r * P.logRange + P.logMin;
+        delta.write(float4((out0.read(p).r - u) * P.logRange, region, 0.0f, 0.0f), p);
     }
     """
 }

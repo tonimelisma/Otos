@@ -186,7 +186,7 @@ extension EditRecipe {
 /// One Auto read for the edit pane: the fit, what it was fitted to, and what it cost.
 nonisolated struct AutoAdjustmentReading: Equatable, Sendable {
     var result: AutoAdjustmentResult
-    /// Apple's Auto for a photo or an SDR video; nil for an HDR video, fitted to `HDRMatch`.
+    /// Apple's Auto for a photo or an SDR video; nil for a camera video and a finished one.
     var apple: AppleAuto?
     /// Frames read, for a video.
     var frames: Int = 1
@@ -195,6 +195,8 @@ nonisolated struct AutoAdjustmentReading: Equatable, Sendable {
     var fit: Duration
     /// A video whose source is Finished (ADR 0071): Auto left its tones alone.
     var leftFinished = false
+    /// A camera video's plan and what it draws (`CameraAuto`, ADR 0076); nil for any other kind.
+    var camera: CameraAuto.Planned?
 
     var recipe: EditRecipe {
         result.recipe
@@ -211,8 +213,8 @@ nonisolated struct AutoAdjustmentReading: Equatable, Sendable {
             "developments": "\(result.developments)",
             "deltaE": String(format: "%.2f", result.deltaE),
             "stages": result.stages.map { String(format: "%.2f", $0) }.joined(separator: ","),
-            "apple": leftFinished ? "none" : apple?.logValue ?? "hdrMatch",
-            "rule": leftFinished ? "finished" : "fit",
+            "apple": leftFinished || camera != nil ? "none" : apple?.logValue ?? "none",
+            "rule": leftFinished ? "finished" : camera != nil ? "camera" : "fit",
             "values": [
                 String(format: "exposure=%.2f", recipe.exposure),
                 "temperature=\(recipe.temperature.map { String(format: "%.0f", $0) } ?? "asShot")",
@@ -399,8 +401,8 @@ nonisolated struct AutoAdjustmentFit {
     /// exposure that moves the picture's median luminance where Apple's look puts it.
     func starts(_ picture: CIImage, look: CIImage, sliders: [Slider], from start: [Double]) -> [[Double]] {
         guard let index = sliders.firstIndex(of: .exposure) else { return [start] }
-        let before = HDRMatch.profile(picture, context: context)
-        let after = HDRMatch.profile(look, context: context)
+        let before = LuminanceProfile.of(picture, context: context)
+        let after = LuminanceProfile.of(look, context: context)
         guard before.count > 3, after.count > 3 else { return [start] }
         var exposed = start
         exposed[index] = min(max(after[3] - before[3], -2), 2)
@@ -1084,41 +1086,15 @@ nonisolated enum LevenbergMarquardt {
     }
 }
 
-/// HDR video's Auto (ADR 0066): the clip's luminance distribution moved onto the typical
-/// distribution of iPhone HDR video by one smooth, monotone curve in log luminance (histogram
-/// specification at eight percentiles), with the scene's own key kept within a bound so a night
-/// stays a night. Apple's Auto is SDR-referred: on HLG camera clips it lifts 0.2–0.64 stops when
-/// 2.3–3.2 are needed to look like iPhone video (research 2026-11-29-auto).
-nonisolated enum HDRMatch {
-    /// The sliders an HDR video's Auto fits: Exposure carries the curve's level, Brightness and
-    /// Black Point its shape (a camera's daylight clip: ΔE_ITP 5.93 with Exposure alone, 1.36 with
-    /// the three; research 2026-11-29-auto). Contrast is left out: it added little.
-    static let sliders: [AutoAdjustmentFit.Slider] = [.exposure, .brightness, .blackPoint]
-    /// The local contrast a neutral camera HDR clip is rendered with (owner, 2026-11-30; ADR
-    /// 0072): its shadow regions lifted in full, its bright regions held back a little. Auto sets
-    /// them and fits the three sliders with them in place, so the clip's luminance still lands on
-    /// the match. The values the local contrast research's stills were judged at (research
-    /// 2026-12-01: Highlights −50 dimmed a night scene's torch pools; −30 holds them).
-    static let localContrast = (shadows: 100.0, highlights: -30.0)
-
-    /// The percentiles matched.
+/// A picture's luminance profile: its luminance at a few percentiles, in stops from reference
+/// white. Auto's search starts from the exposure that moves the median where the target puts it
+/// (`AutoAdjustmentFit.starts`), and tests read pictures through it.
+nonisolated enum LuminanceProfile {
+    /// The percentiles read.
     static let percentiles = [0.01, 0.05, 0.25, 0.5, 0.75, 0.95, 0.99, 0.999]
-    /// iPhone Dolby Vision video's luminance at `percentiles`, in stops from reference white: per
-    /// clip the median over 48 evenly spaced frames, then the median across the reference clips.
-    static let targetStops = [-8.09, -6.91, -3.59, -1.42, 0.12, 1.43, 1.93, 2.09]
-    /// HLG's peak, 1000 cd/m² over reference white's 203, in stops.
-    static let peakStops = log2(1000.0 / 203)
-    /// The curve's slope above the clip's brightest matched point, a gentle shoulder.
-    static let shoulderSlope = 0.3
-    /// The percentile the scene's exposure is anchored at: the brightest one percent, which sits
-    /// where iPhone puts it whatever the scene.
-    static let anchorIndex = 6
-    /// How many stops the rest of the distribution may move more or less than the anchor: the
-    /// most a scene's key may change.
-    static let keyLimit = 1.0
 
     /// Luminance at `percentiles` of one picture, in stops, from its linear extended sRGB.
-    static func profile(_ image: CIImage, context: CIContext) -> [Double] {
+    static func of(_ image: CIImage, context: CIContext) -> [Double] {
         let extent = image.extent.integral
         let width = Int(extent.width), height = Int(extent.height)
         guard width > 0, height > 0 else { return [] }
@@ -1138,103 +1114,5 @@ nonisolated enum HDRMatch {
         luminance = vDSP.threshold(luminance, to: 1e-6, with: .clampToThreshold)
         luminance.sort()
         return percentiles.map { log2(Double(luminance[min(luminance.count - 1, Int($0 * Double(luminance.count)))])) }
-    }
-
-    /// One profile for a clip's frames: each percentile's median.
-    static func median(_ profiles: [[Double]]) -> [Double] {
-        let usable = profiles.filter { $0.count == percentiles.count }
-        guard !usable.isEmpty else { return [] }
-        return percentiles.indices.map { index in AppleAuto.middle(usable.map { $0[index] }) }
-    }
-
-    /// The stops each percentile moves to: the target's, except that no percentile moves more
-    /// than `keyLimit` stops further than the anchor does.
-    static func matched(_ profile: [Double]) -> [Double] {
-        let anchor = targetStops[anchorIndex] - profile[anchorIndex]
-        return zip(profile, targetStops).map { stops, target in
-            stops + min(max(target - stops, anchor - keyLimit), anchor + keyLimit)
-        }
-    }
-
-    /// The curve from the clip's stops to the matched stops.
-    static func curve(_ profile: [Double]) -> Curve {
-        Curve(from: profile, to: matched(profile))
-    }
-
-    /// A monotone cubic (Fritsch–Carlson) through (from, to) in log2 luminance: a constant gain
-    /// below the darkest point, `shoulderSlope` above the brightest, never above HLG's peak.
-    struct Curve: Equatable, Sendable {
-        let xs: [Double]
-        let ys: [Double]
-        let slopes: [Double]
-
-        init(from: [Double], to: [Double]) {
-            // Strictly increasing pairs only: a flat stretch of the clip would divide by zero.
-            var xs: [Double] = []
-            var ys: [Double] = []
-            for (x, y) in zip(from, to) where xs.isEmpty || (x > xs.last! + 0.05 && y > ys.last!) {
-                xs.append(x)
-                ys.append(y)
-            }
-            self.xs = xs
-            self.ys = ys
-            guard xs.count > 1 else {
-                slopes = xs.map { _ in 1 }
-                return
-            }
-            let count = xs.count
-            let secants = (0 ..< count - 1).map { (ys[$0 + 1] - ys[$0]) / (xs[$0 + 1] - xs[$0]) }
-            var slopes = [secants[0]] + (1 ..< count - 1).map { (secants[$0 - 1] + secants[$0]) / 2 } + [secants[count - 2]]
-            for k in 0 ..< count - 1 {
-                let a = slopes[k] / secants[k], b = slopes[k + 1] / secants[k]
-                let sum = a * a + b * b
-                if sum > 9 {
-                    let t = 3 / sum.squareRoot()
-                    slopes[k] = t * a * secants[k]
-                    slopes[k + 1] = t * b * secants[k]
-                }
-            }
-            self.slopes = slopes
-        }
-
-        /// Stops out for stops in.
-        func callAsFunction(_ x: Double) -> Double {
-            guard let first = xs.first, let last = xs.last else { return x }
-            let y: Double
-            if x <= first {
-                y = ys[0] + (x - first)
-            } else if x >= last {
-                y = ys[ys.count - 1] + (x - last) * HDRMatch.shoulderSlope
-            } else {
-                var k = 0
-                while x > xs[k + 1] {
-                    k += 1
-                }
-                let h = xs[k + 1] - xs[k], t = (x - xs[k]) / h
-                let h00 = 2 * t * t * t - 3 * t * t + 1, h10 = t * t * t - 2 * t * t + t
-                let h01 = -2 * t * t * t + 3 * t * t, h11 = t * t * t - t * t
-                y = h00 * ys[k] + h10 * h * slopes[k] + h01 * ys[k + 1] + h11 * h * slopes[k + 1]
-            }
-            return min(y, HDRMatch.peakStops)
-        }
-
-        /// The curve applied to each channel in linear light, the look Auto's sliders are fitted
-        /// to.
-        func applied(to image: CIImage) -> CIImage {
-            let domain = 8.0, samples = 8192
-            var data = [Float]()
-            data.reserveCapacity(samples * 3)
-            for index in 0 ..< samples {
-                let value = domain * Double(index) / Double(samples - 1)
-                let out = value <= 1e-6 ? 0 : Float(pow(2, self(log2(value))))
-                data += [out, out, out]
-            }
-            let filter = CIFilter.colorCurves()
-            filter.inputImage = image
-            filter.curvesData = data.withUnsafeBytes { Data($0) }
-            filter.curvesDomain = CIVector(x: 0, y: domain)
-            filter.colorSpace = AutoAdjustmentFit.linear
-            return (filter.outputImage ?? image).cropped(to: image.extent)
-        }
     }
 }

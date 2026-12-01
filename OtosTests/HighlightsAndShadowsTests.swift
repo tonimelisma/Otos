@@ -80,10 +80,10 @@ struct HighlightsAndShadowsTests {
         let stops = [-8.0, -6.5, -3.5, -1.5, 0.0, 1.2, 1.9, 2.1]
         let frame = AutoAdjustmentFixtures.scene(stops: stops, width: 256, height: 160)
             .settingContentHeadroom(Self.hlgPeak)
-        let before = HDRMatch.profile(frame, context: Self.context)
+        let before = LuminanceProfile.of(frame, context: Self.context)
         for recipe in [EditRecipe(highlights: 1), EditRecipe(highlights: 50), EditRecipe(highlights: 100), EditRecipe(highlights: 100, shadows: 100)] {
             let edited = Self.rendered(recipe, frame)
-            let after = HDRMatch.profile(edited, context: Self.context)
+            let after = LuminanceProfile.of(edited, context: Self.context)
             // p99 and p99.9 stay where they were or rise, never flattened to reference white.
             #expect(after[6] > before[6] - 0.05, "\(recipe): p99 \(before[6]) → \(after[6]) stops")
             #expect(after[7] > before[7] - 0.05, "\(recipe): p99.9 \(before[7]) → \(after[7]) stops")
@@ -105,7 +105,7 @@ struct HighlightsAndShadowsTests {
             generator.requestedTimeToleranceBefore = .zero
             generator.requestedTimeToleranceAfter = .zero
             let frame = try await generator.image(at: CMTime(value: 2, timescale: 12)).image
-            return HDRMatch.profile(CIImage(cgImage: frame, options: [.expandToHDR: true]), context: Self.context)
+            return LuminanceProfile.of(CIImage(cgImage: frame, options: [.expandToHDR: true]), context: Self.context)
         }
         let before = try await profile(.neutral)
         let after = try await profile(EditRecipe(highlights: 50))

@@ -55,8 +55,8 @@ nonisolated struct MediaEnricher {
     /// `.removableVolume` source performs no full-file read — the digest read is the
     /// only byte source that reads a whole file. `analyzeFaces` reads a video's frames for
     /// faces; the app shares its one analyzer, and a test stands in for the model.
-    /// `readDefaultAuto` reads Auto for an unedited RAW while Apply Auto is on (ADR 0075): the
-    /// Edit pane's own reading, on a renderer of its own.
+    /// `readDefaultAuto` reads Auto for an unedited RAW or video while Apply Auto is on (ADR 0075,
+    /// ADR 0076): the Edit pane's own reading, a RAW's on a renderer of its own.
     static func live(
         thumbnailDirectory: URL,
         readinessChecker: any EnrichmentReadinessChecking = LiveEnrichmentReadinessChecker(),
@@ -64,7 +64,11 @@ nonisolated struct MediaEnricher {
             ContentHasher().hashMaterializedFile(at: url)
         },
         analyzeFaces: @escaping FaceAnalysisReader = FaceAnalyzer.bundledAnalysis(),
-        readDefaultAuto: @escaping DefaultAutoReader = { url in try await LiveEditRenderer.defaultAuto.defaultAutoReading(url) }
+        readDefaultAuto: @escaping DefaultAutoReader = { url in
+            ImageRenderer.isRAW(url)
+                ? try await LiveEditRenderer.defaultAuto.defaultAutoReading(url)
+                : try await VideoAutoAdjustment.defaultAutoReading(url)
+        }
     ) -> MediaEnricher {
         MediaEnricher { id, access, sourceSize, sourceMTimeSeconds, scope, edit in
             // A camera row has no local file, so the readiness checker — which asks the
@@ -679,7 +683,13 @@ nonisolated struct MediaEnricher {
         let type = UTType(filenameExtension: url.pathExtension)
         if type?.conforms(to: .movie) == true {
             // A composed video's products are its poster frame (`VideoEditComposition`): an
-            // edited one's, or a log clip's, converted. Any other's come from QuickLook.
+            // edited one's, or a log clip's, converted. Any other's come from QuickLook. An
+            // unedited camera HDR or log clip gets Auto first while Settings says so (ADR 0076).
+            var defaultAuto: EditRecipe?
+            if edit.appliesAuto(to: url) {
+                defaultAuto = try await Self.readDefaultAuto(id: id, url: url, read: readDefaultAuto)
+                recipe = defaultAuto ?? recipe
+            }
             do {
                 guard let poster = try await VideoEditComposition.poster(
                     of: url, recipe: recipe, longEdge: ThumbnailStore.previewMaxPixelSize
@@ -689,7 +699,7 @@ nonisolated struct MediaEnricher {
                 let staged = try await ThumbnailStore.offThePool {
                     Self.stage(poster, decoder: "videoComposition", id: id, directory: directory)
                 }
-                return StillRendering(rendering: staged, verdict: nil)
+                return StillRendering(rendering: staged, verdict: nil, defaultAutoRecipe: staged == nil ? nil : defaultAuto)
             } catch {
                 // An unedited video whose track AVFoundation cannot read is QuickLook's, as
                 // before it was read here; for an edited one the edit is lost, so it is an error.
@@ -742,17 +752,24 @@ nonisolated struct MediaEnricher {
         return StillRendering(rendering: staged, verdict: .decoded, defaultAutoRecipe: staged == nil ? nil : defaultAuto)
     }
 
-    /// Auto for an unedited RAW while Apply Auto is on (ADR 0075), read as the Edit pane reads
-    /// it. Nil when it cannot be read from a photo the renderer may still draw: the photo is then
-    /// drawn as shot and keeps no recipe, and the failure is logged. Apple's support for the
-    /// camera not on the Mac throws, as for the rendering, so the row is paced and tried again.
+    /// Auto for an unedited RAW or video while Apply Auto is on (ADR 0075, ADR 0076), read as the
+    /// Edit pane reads it. Nil for a video Auto is not applied to by default (a phone's HDR, SDR),
+    /// and when it cannot be read from an item the renderer may still draw: the item is then drawn
+    /// as recorded and keeps no recipe, and the failure is logged. Apple's support for the camera
+    /// not on the Mac throws, as for the rendering, so the row is paced and tried again.
     private static func readDefaultAuto(
         id: MediaAssetID,
         url: URL,
         read: DefaultAutoReader
     ) async throws(StillNotRendered) -> EditRecipe? {
         do {
-            let reading = try await read(url)
+            guard let reading = try await read(url) else {
+                OtosLog.rendering.debugOperation("enrichment.defaultAuto", phase: "notApplied", fields: [
+                    "rootPath": id.libraryRootPath.rawValue,
+                    "relativePath": id.relativePath.rawValue,
+                ])
+                return nil
+            }
             OtosLog.rendering.noticeOperation("enrichment.defaultAuto", phase: "read", fields: reading.logFields.merging([
                 "rootPath": id.libraryRootPath.rawValue,
                 "relativePath": id.relativePath.rawValue,

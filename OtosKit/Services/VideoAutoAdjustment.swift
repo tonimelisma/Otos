@@ -15,12 +15,10 @@ import OSLog
 /// A clip whose source is Finished (ADR 0071) — HDR carrying Dolby Vision, PQ, a phone's HDR, or
 /// one the person marked so — is left as it is: Auto makes no tone change there.
 ///
-/// An SDR video is fitted as a photo is, to the median of Apple's Auto over its frames. An HDR
-/// video (HLG or PQ, which Core Image decodes alike, with reference white at 1.0; a log clip,
-/// drawn as HLG) gets the local contrast a neutral camera HDR clip is rendered with
-/// (`HDRMatch.localContrast`, ADR 0072) and is fitted to `HDRMatch`'s curve from the median of
-/// its frames' luminance profiles, with ΔE_ITP. The fit runs on a mosaic of nine of the frames,
-/// so one search covers the clip.
+/// A camera's neutral HDR clip, and a log clip drawn as HLG, gets camera Auto (`CameraAuto`,
+/// ADR 0076): a plan from four of its frames by the scene key, turned into the sliders. An SDR
+/// video is fitted as a photo is, to the median of Apple's Auto over 48 of its frames, on a mosaic
+/// of nine of them, so one search covers the clip.
 ///
 /// The caller has made the original local. Reading frames is asynchronous; profiling, Apple's
 /// Auto (Vision) and fitting block their thread for seconds, so the whole read runs on a queue
@@ -59,10 +57,43 @@ nonisolated enum VideoAutoAdjustment {
         }
     }
 
+    /// Auto as Settings' Apply Auto applies it to an unedited video (ADR 0076): camera Auto for a
+    /// camera's neutral HDR or log clip, read as the Edit pane's Auto reads it with no edit, on a
+    /// queue of its own at enrichment's priority; nil for any other video, which Auto is not
+    /// applied to by default.
+    @concurrent
+    static func defaultAutoReading(_ url: URL) async throws -> AutoAdjustmentReading? {
+        let queue = DispatchQueue(label: defaultAutoQueueLabel, qos: .utility)
+        return try await withTaskExecutorPreference(queue) {
+            let asset = AVURLAsset(url: url)
+            let track = try await VideoTrackFacts.read(asset)
+            guard takesCameraAuto(track.detectedSource, track: track) else {
+                return nil
+            }
+            return try await analyse(url, recipe: .neutral, asset: asset, track: track)
+        }
+    }
+
+    /// The label of the queue Apply Auto's video readings run on.
+    static let defaultAutoQueueLabel = "net.melisma.Otos.auto.default.video"
+
+    /// Whether a clip read as `source` gets camera Auto (ADR 0076): a camera's neutral HDR, or log
+    /// drawn as HLG. Finished HDR and SDR do not.
+    static func takesCameraAuto(_ source: VideoSource, track: VideoTrackFacts) -> Bool {
+        switch source {
+        case .log: true
+        case .neutral: isHDR(transferFunction: track.colorTransferFunction)
+        case .finished, .sdr: false
+        }
+    }
+
     private static func analyse(_ url: URL, recipe: EditRecipe) async throws -> AutoAdjustmentReading {
-        let start = ContinuousClock.now
         let asset = AVURLAsset(url: url)
-        let track = try await VideoTrackFacts.read(asset)
+        return try await analyse(url, recipe: recipe, asset: asset, track: VideoTrackFacts.read(asset))
+    }
+
+    private static func analyse(_ url: URL, recipe: EditRecipe, asset: AVURLAsset, track: VideoTrackFacts) async throws -> AutoAdjustmentReading {
+        let start = ContinuousClock.now
         let base = recipe.autoBase
         // What the recording is, detected or overridden (ADR 0071). A camera log clip is drawn
         // converted to HLG (ADR 0066): Auto reads that picture.
@@ -70,10 +101,8 @@ nonisolated enum VideoAutoAdjustment {
         let sourceFields = ["source": source.logValue, "sourceChosen": base.source != nil ? "true" : "false"]
         let isLog = LogConversion(source) != nil
         let transfer = isLog ? AVVideoTransferFunction_ITU_R_2100_HLG : track.colorTransferFunction
-        let isHDR = isHDR(transferFunction: transfer)
         // A finished clip — one carrying Dolby Vision, as every iPhone HDR clip does, or marked so —
-        // keeps its look: Auto makes no tone change (owner, 2026-11-29 and 2026-11-30). The iPhone
-        // profile the HDR match aims at is measured from such clips.
+        // keeps its look: Auto makes no tone change (owner, 2026-11-29 and 2026-11-30).
         if source == .finished {
             let reading = AutoAdjustmentReading(
                 result: AutoAdjustmentResult(recipe: base, deltaE: 0, renders: 0, developments: 0, stages: []),
@@ -89,23 +118,44 @@ nonisolated enum VideoAutoAdjustment {
             return reading
         }
         let duration = track.duration.seconds
-        let times = sampleTimes(from: max(0, recipe.trimStart ?? 0), to: min(duration, recipe.trimEnd ?? duration))
+        let range = (start: max(0, recipe.trimStart ?? 0), end: min(duration, recipe.trimEnd ?? duration))
+        // A camera's neutral HDR, or log drawn as HLG: camera Auto (ADR 0076), one owner per kind.
+        if takesCameraAuto(source, track: track) {
+            let frames = try await CameraAuto.frames(
+                url: url, track: track, base: base, times: CameraAuto.frameTimes(from: range.start, to: range.end)
+            )
+            let analysed = ContinuousClock.now
+            let camera = try CameraAuto.read(frames: frames, ev100: track.exposureValue100, base: base)
+            let reading = AutoAdjustmentReading(
+                result: camera.result, apple: nil, frames: frames.count, analysis: analysed - start, fit: ContinuousClock.now - analysed,
+                camera: camera.planned
+            )
+            OtosLog.rendering.noticeOperation("edit.auto", phase: "read", fields: reading.logFields.merging(sourceFields) { $1 }
+                .merging(camera.planned.fields) { $1 }.merging([
+                    "kind": "cameraVideo",
+                    "queue": String(cString: __dispatch_queue_get_label(nil)),
+                    "transfer": transfer ?? "unknown",
+                    "path": url.path(percentEncoded: false),
+                ]) { $1 })
+            return reading
+        }
+        let times = sampleTimes(from: range.start, to: range.end)
 
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: frameLongEdge, height: frameLongEdge)
         generator.requestedTimeToleranceBefore = .zero
         generator.requestedTimeToleranceAfter = .zero
-        generator.dynamicRangePolicy = isHDR ? .matchSource : .forceSDR
+        generator.dynamicRangePolicy = .forceSDR
         // The frames are drawn as the edit pane shows them, through the video's composition with
-        // no adjustment: its turn, flip and crop, and a log clip's conversion
-        // (`VideoEditComposition`); nil draws the recorded frames.
+        // no adjustment: its turn, flip and crop (`VideoEditComposition`); nil draws the recorded
+        // frames.
         generator.videoComposition = VideoEditComposition.make(for: track, recipe: base)
         var read: [(time: Double, image: CIImage)] = []
         for await result in generator.images(for: times.map { CMTime(seconds: $0, preferredTimescale: 600) }) {
             do {
                 let image = try result.image
-                read.append((result.requestedTime.seconds, CIImage(cgImage: image, options: isHDR ? [.expandToHDR: true] : [:])))
+                read.append((result.requestedTime.seconds, CIImage(cgImage: image)))
             } catch {
                 OtosLog.rendering.noticeOperation("edit.auto", phase: "frameFailed", fields: [
                     "time": String(format: "%.3f", result.requestedTime.seconds), "error": String(describing: error),
@@ -117,45 +167,25 @@ nonisolated enum VideoAutoAdjustment {
         let frames = read.sorted { $0.time < $1.time }.map(\.image)
 
         let context = CIContext(options: [.cacheIntermediates: false])
-        let fit = AutoAdjustmentFit(context: context, metric: isHDR ? .ictcp : .cielab)
+        let fit = AutoAdjustmentFit(context: context, metric: .cielab)
         let stride = max(1, frames.count / mosaicFrames)
         let chosen = Swift.stride(from: 0, to: frames.count, by: stride).prefix(mosaicFrames).map { frames[$0] }
         let mosaic = fit.cached(fit.mosaic(chosen, longEdge: mosaicFrameLongEdge))
-        let reading: AutoAdjustmentReading
-        if isHDR {
-            let profile = HDRMatch.median(frames.map { HDRMatch.profile($0, context: context) })
-            guard !profile.isEmpty else { throw VideoAutoAdjustmentError.noFrames }
-            let curve = HDRMatch.curve(profile)
-            let analysed = ContinuousClock.now
-            var contrasted = base
-            contrasted.shadows = HDRMatch.localContrast.shadows
-            contrasted.highlights = HDRMatch.localContrast.highlights
-            let result = fit.fit(
-                mosaic,
-                toward: curve.applied(to:),
-                sliders: HDRMatch.sliders,
-                start: HDRMatch.sliders.map { _ in 0 },
-                base: contrasted,
-                longEdge: .infinity
-            )
-            reading = AutoAdjustmentReading(result: result, apple: nil, frames: frames.count, analysis: analysed - start, fit: ContinuousClock.now - analysed)
-        } else {
-            let apple = AppleAuto.median(frames.map { AppleAuto(reading: fit.cached($0)) })
-            let analysed = ContinuousClock.now
-            let sliders = AutoAdjustmentFit.sliders(for: apple)
-            let result = fit.fit(
-                mosaic,
-                toward: apple.applied(to:),
-                sliders: sliders,
-                start: AutoAdjustmentFit.start(apple, sliders),
-                base: base,
-                longEdge: .infinity,
-                faces: apple
-            )
-            reading = AutoAdjustmentReading(result: result, apple: apple, frames: frames.count, analysis: analysed - start, fit: ContinuousClock.now - analysed)
-        }
+        let apple = AppleAuto.median(frames.map { AppleAuto(reading: fit.cached($0)) })
+        let analysed = ContinuousClock.now
+        let sliders = AutoAdjustmentFit.sliders(for: apple)
+        let result = fit.fit(
+            mosaic,
+            toward: apple.applied(to:),
+            sliders: sliders,
+            start: AutoAdjustmentFit.start(apple, sliders),
+            base: base,
+            longEdge: .infinity,
+            faces: apple
+        )
+        let reading = AutoAdjustmentReading(result: result, apple: apple, frames: frames.count, analysis: analysed - start, fit: ContinuousClock.now - analysed)
         OtosLog.rendering.noticeOperation("edit.auto", phase: "read", fields: reading.logFields.merging(sourceFields) { $1 }.merging([
-            "kind": isHDR ? "hdrVideo" : "sdrVideo",
+            "kind": "sdrVideo",
             // Where the blocking analysis ran: never the cooperative pool (issue #47).
             "queue": String(cString: __dispatch_queue_get_label(nil)),
             "transfer": transfer ?? "unknown",

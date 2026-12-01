@@ -115,7 +115,9 @@ Reversal plan).
 | [0071](adr/0071-the-source-stage-and-the-source-line.md) | The source stage decides what a video's recording is, and the Source line overrides it |
 | [0072](adr/0072-highlights-and-shadows-are-a-local-laplacian-tone-mapper.md) | Highlights and Shadows are a local Laplacian tone mapper, ported from Halide |
 | [0073](adr/0073-a-raws-default-look-is-apples-auto-under-the-sliders.md) | A RAW's default look is Apple's Auto under the sliders, a catalog setting with a per-photo choice (superseded by 0075) |
-| [0075](adr/0075-one-auto-lightroom-style.md) | One Auto, Lightroom style: Auto's slider values applied to unedited RAWs by default |
+| [0074](adr/0074-a-camera-videos-default-look-is-a-planned-rendering-stage.md) | A camera video's default look is a rendering stage planned once per clip (superseded by 0076 before it shipped) |
+| [0075](adr/0075-one-auto-lightroom-style.md) | One Auto, Lightroom style: Auto's slider values applied to unedited RAWs by default (extended to camera video by 0076) |
+| [0076](adr/0076-camera-video-auto-sets-the-sliders.md) | Camera video Auto sets the sliders from a per-clip plan; Contrast and HDR Exposure keep black and white |
 
 ## Research
 

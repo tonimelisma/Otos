@@ -151,6 +151,10 @@ nonisolated struct VideoTrackFacts: Equatable, Sendable {
     /// The maker the file records (MediaMetadata's `Camera.make`); nil when it records none,
     /// or for an asset that is not a local file.
     var cameraMake: String?
+    /// The camera's recorded exposure, EV100, the median over the frames that record it
+    /// (MediaMetadata's `VideoExposure`, ENR-039); nil when it records none. What camera
+    /// video Auto's exposure reads (`CameraAutoPlanner`).
+    var exposureValue100: Double?
 
     /// What the source stage detects for the recording (ADR 0071).
     var detectedSource: VideoSource {
@@ -213,22 +217,24 @@ nonisolated struct VideoTrackFacts: Equatable, Sendable {
             fullRange: fullRange,
             logEncoding: recorded.logEncoding,
             carriesDolbyVision: formats.first.map(DolbyVisionExport.carriesDolbyVision) ?? false,
-            cameraMake: recorded.cameraMake
+            cameraMake: recorded.cameraMake,
+            exposureValue100: recorded.exposureValue100
         )
     }
 }
 
 nonisolated extension VideoTrackFacts {
-    /// The log encoding and the maker a local file records, as MediaMetadata reads them in
-    /// one read; nil for either it records none of, and both for an asset that is not a local
-    /// file. Off the caller's actor: the library reads the file's boxes synchronously.
+    /// The log encoding, the maker and the recorded exposure a local file records, as
+    /// MediaMetadata reads them in one read; nil for any it records none of, and all for an
+    /// asset that is not a local file. Off the caller's actor: the library reads the file's
+    /// boxes synchronously.
     @concurrent
-    static func recorded(_ url: URL?) async -> (logEncoding: LogEncoding?, cameraMake: String?) {
+    static func recorded(_ url: URL?) async -> (logEncoding: LogEncoding?, cameraMake: String?, exposureValue100: Double?) {
         guard let url, url.isFileURL else {
-            return (nil, nil)
+            return (nil, nil, nil)
         }
         let result = MediaMetadataReader.read(url: url)
-        return (result.video?.logEncoding, result.camera?.make)
+        return (result.video?.logEncoding, result.camera?.make, result.video?.exposure?.exposureValue100)
     }
 }
 

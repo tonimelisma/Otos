@@ -116,8 +116,8 @@ struct CatalogStoreSchemaMigrationTests {
         let run = try CatalogStore.applyPendingMigrations(queue) { step, total in
             steps.record("\(step)/\(total)")
         }
-        #expect(steps.recorded == (1 ... 26).map { "\($0)/26" })
-        #expect(run.applied == 26)
+        #expect(steps.recorded == (1 ... 27).map { "\($0)/27" })
+        #expect(run.applied == 27)
         let applied = try await queue.read { db in try CatalogStore.migrator.appliedIdentifiers(db) }
         #expect(applied == Set(CatalogStore.knownMigrationIdentifiers))
 
@@ -151,8 +151,8 @@ struct CatalogStoreSchemaMigrationTests {
         let run = try CatalogStore.applyPendingMigrations(queue) { step, total in
             steps.record("\(step)/\(total)")
         }
-        #expect(steps.recorded == (1 ... 26).map { "\($0)/26" })
-        #expect(run.applied == 26)
+        #expect(steps.recorded == (1 ... 27).map { "\($0)/27" })
+        #expect(run.applied == 27)
     }
 
     private final class StepLog: Sendable {
@@ -374,6 +374,7 @@ struct CatalogStoreSchemaMigrationTests {
             CatalogSchema.videoSourceMigrationIdentifier,
             CatalogSchema.defaultLookMigrationIdentifier,
             CatalogSchema.defaultAutoMigrationIdentifier,
+            CatalogSchema.cameraAutoMigrationIdentifier,
         ])
         #expect(columns.contains("file_identifier"))
         #expect(rows == 1)
@@ -1046,6 +1047,69 @@ struct CatalogStoreSchemaMigrationTests {
         #expect(decoded == EditRecipe(exposure: 0.5))
     }
 
+    // Validates: APP-109
+    /// v89 (ADR 0076): while Apply Auto is on, a recipe Auto wrote that nobody saved over is taken
+    /// back under its next revision and its rendering released, so Auto is read again on the
+    /// current chain, and every rendered video no phone maker recorded with no recipe is released,
+    /// so it gets camera Auto. A recipe saved over Auto, an edited video, a phone's video and a
+    /// still keep theirs; with the setting off, nothing changes.
+    @Test(arguments: [true, false])
+    func theCameraAutoMigrationRedrawsWhatAutoCovers(autoOn: Bool) async throws {
+        let databaseURL = try makeTestDirectory().appending(path: "db/catalog.sqlite")
+        try FileManager.default.createDirectory(at: databaseURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let queue = try makeTestDatabaseQueue(path: databaseURL.path(percentEncoded: false))
+        try CatalogStore.migrator.migrate(queue, upTo: CatalogSchema.defaultAutoMigrationIdentifier)
+        let recipe = V88Recipes.edit
+        let seeds = [
+            V89Seed(path: "auto.ARW", kind: "raw", recipe: recipe, revision: 1, auto: 1, make: nil),
+            V89Seed(path: "changed.ARW", kind: "raw", recipe: recipe, revision: 2, auto: 1, make: nil),
+            V89Seed(path: "camera.MP4", kind: "video", recipe: nil, revision: 0, auto: nil, make: "Sony"),
+            V89Seed(path: "unknown.MOV", kind: "video", recipe: nil, revision: 0, auto: nil, make: nil),
+            V89Seed(path: "phone.MOV", kind: "video", recipe: nil, revision: 0, auto: nil, make: " Apple "),
+            V89Seed(path: "edited.MP4", kind: "video", recipe: recipe, revision: 3, auto: nil, make: "Sony"),
+            V89Seed(path: "still.JPG", kind: "image", recipe: nil, revision: 0, auto: nil, make: nil),
+        ]
+        try await queue.write { db in
+            try db.execute(sql: "UPDATE default_auto SET applies = ?", arguments: [autoOn])
+            try db.execute(sql: "INSERT INTO library_root (id, path, kind) VALUES (1, '/Pictures', 'library')")
+            for seed in seeds {
+                try db.execute(sql: """
+                INSERT INTO media_asset (library_root_id, relative_path, name_sort_key, name, kind, byte_size,
+                                         rendered_source_size, rendered_source_mtime, edit_recipe_json, edit_revision,
+                                         rendered_revision, default_auto_revision)
+                VALUES (1, ?, ?, ?, ?, 100, 100, 1600000000, ?, ?, ?, ?)
+                """, arguments: [
+                    seed.path, seed.path.lowercased(), seed.path, seed.kind, seed.recipe, seed.revision, seed.revision, seed.auto,
+                ])
+                if let make = seed.make {
+                    try db.execute(
+                        sql: "INSERT INTO asset_metadata (library_root_id, relative_path, camera_make) VALUES (1, ?, ?)",
+                        arguments: [seed.path, make]
+                    )
+                }
+            }
+        }
+        try CatalogStore.migrator.migrate(queue)
+
+        let rows = try await queue.read { db in
+            try Row.fetchAll(db, sql: """
+            SELECT relative_path, edit_recipe_json, edit_revision, rendered_source_size FROM media_asset
+            """).reduce(into: [String: MigratedEdit]()) {
+                $0[$1["relative_path"]] = MigratedEdit(
+                    recipe: $1["edit_recipe_json"], revision: $1["edit_revision"], rendered: ($1["rendered_source_size"] as Int64?) != nil
+                )
+            }
+        }
+        let untouched = autoOn ? MigratedEdit(recipe: nil, revision: 2, rendered: false) : MigratedEdit(recipe: recipe, revision: 1, rendered: true)
+        #expect(rows["auto.ARW"] == untouched)
+        #expect(rows["changed.ARW"] == MigratedEdit(recipe: recipe, revision: 2, rendered: true))
+        #expect(rows["camera.MP4"] == MigratedEdit(recipe: nil, revision: 0, rendered: !autoOn))
+        #expect(rows["unknown.MOV"] == MigratedEdit(recipe: nil, revision: 0, rendered: !autoOn))
+        #expect(rows["phone.MOV"] == MigratedEdit(recipe: nil, revision: 0, rendered: true))
+        #expect(rows["edited.MP4"] == MigratedEdit(recipe: recipe, revision: 3, rendered: true))
+        #expect(rows["still.JPG"] == MigratedEdit(recipe: nil, revision: 0, rendered: true))
+    }
+
     /// Recipes as v87's Store wrote them (sorted keys, the encoder's own numbers), kept out of
     /// the test's body so their braces stay in strings of their own.
     private enum V88Recipes {
@@ -1058,6 +1122,16 @@ struct CatalogStoreSchemaMigrationTests {
         static let lookAndExposure = #"{"blackPoint":0,"brightness":0,"contrast":0,"defaultLook":true,"exposure":0.5,"# + neutral
         static let edit = #"{"blackPoint":0,"brightness":0,"contrast":0,"exposure":0.5,"# + neutral
         static let lookOffWithoutLook = lookOff.replacingOccurrences(of: #""defaultLook":false,"#, with: "")
+    }
+
+    /// A row v89's test writes before migrating.
+    private struct V89Seed {
+        let path: String
+        let kind: String
+        let recipe: String?
+        let revision: Int64
+        let auto: Int64?
+        let make: String?
     }
 
     /// A row's edit and rendering after v88.
