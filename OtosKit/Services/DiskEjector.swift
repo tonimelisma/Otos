@@ -80,17 +80,17 @@ nonisolated enum DiskEjector {
                 }
             }
             if !unmounted {
-                if let status = await DiskEjector.request({ context in
+                if let refusal = await DiskEjector.request({ context in
                     DADiskUnmount(target.whole, DADiskUnmountOptions(kDADiskUnmountOptionWhole), requestFinished, context)
                 }) {
-                    return DiskEjector.refused(status, step: "unmount", url: url)
+                    return DiskEjector.refused(refusal, step: "unmount", whole: target.whole, url: url)
                 }
                 unmounted = true
             }
-            if let status = await DiskEjector.request({ context in
+            if let refusal = await DiskEjector.request({ context in
                 DADiskEject(target.whole, DADiskEjectOptions(kDADiskEjectOptionDefault), requestFinished, context)
             }) {
-                return DiskEjector.refused(status, step: "eject", url: url)
+                return DiskEjector.refused(refusal, step: "eject", whole: target.whole, url: url)
             }
             return .ejected
         }
@@ -116,17 +116,35 @@ nonisolated enum DiskEjector {
         }
     }
 
-    /// A refusal's outcome, logged with the step that was refused and DiskArbitration's
-    /// status, so a refusal can be told apart from another after the fact.
-    private static func refused(_ status: DAReturn, step: String, url: URL) -> Outcome {
-        let outcome = outcome(refusal: status)
-        OtosLog.fileAccess.noticeOperation("disk.eject", phase: "refused", fields: [
+    /// A refusal's outcome, logged with the step that was refused, DiskArbitration's status and
+    /// string, and whether the disk is still there, so a refusal can be told apart from another
+    /// after the fact.
+    ///
+    /// A disk DiskArbitration no longer lists is ejected: nothing is left to eject.
+    /// DiskArbitration answers a request about such a disk with `kDAReturnBadArgument`
+    /// (diskarbitrationd's `_DAServerSessionQueueRequest`: `DADiskListGetDisk` finds no disk),
+    /// which is how a retry learns that the disk left after an earlier attempt — detached,
+    /// pulled, or ejected by a request a client had dissented from (#6). Whether it is listed
+    /// is asked of DiskArbitration itself (`DADiskCopyDescription`), never read from the status.
+    private static func refused(_ refusal: Refusal, step: String, whole: DADisk, url: URL) -> Outcome {
+        let listed = DADiskCopyDescription(whole) != nil
+        let outcome = listed ? outcome(refusal: refusal.status) : .ejected
+        OtosLog.fileAccess.noticeOperation("disk.eject", phase: listed ? "refused" : "gone", fields: [
             "step": step,
-            "status": "0x" + String(UInt32(bitPattern: status), radix: 16),
+            "status": "0x" + String(UInt32(bitPattern: refusal.status), radix: 16),
+            "statusString": refusal.string ?? "none",
+            "disk": DADiskGetBSDName(whole).map { String(cString: $0) } ?? "unknown",
+            "listed": "\(listed)",
             "outcome": "\(outcome)",
             "volume": url.path(percentEncoded: false),
         ])
         return outcome
+    }
+
+    /// A dissenter's status and, when it gave one, its string.
+    struct Refusal: Sendable {
+        let status: DAReturn
+        let string: String?
     }
 
     /// No disk to eject, logged with the step that found none.
@@ -156,9 +174,9 @@ nonisolated enum DiskEjector {
         return .refused(status: status)
     }
 
-    /// Starts one DiskArbitration request and waits for its completion. The status is
+    /// Starts one DiskArbitration request and waits for its completion. The refusal is
     /// `nil` when the request succeeded.
-    private static func request(_ start: (UnsafeMutableRawPointer) -> Void) async -> DAReturn? {
+    private static func request(_ start: (UnsafeMutableRawPointer) -> Void) async -> Refusal? {
         await withCheckedContinuation { continuation in
             start(Unmanaged.passRetained(RequestCompletion(continuation)).toOpaque())
         }
@@ -166,9 +184,9 @@ nonisolated enum DiskEjector {
 }
 
 private final nonisolated class RequestCompletion {
-    let continuation: CheckedContinuation<DAReturn?, Never>
+    let continuation: CheckedContinuation<DiskEjector.Refusal?, Never>
 
-    init(_ continuation: CheckedContinuation<DAReturn?, Never>) {
+    init(_ continuation: CheckedContinuation<DiskEjector.Refusal?, Never>) {
         self.continuation = continuation
     }
 }
@@ -179,5 +197,10 @@ private nonisolated func requestFinished(_: DADisk, _ dissenter: DADissenter?, _
         return
     }
     let completion = Unmanaged<RequestCompletion>.fromOpaque(context).takeRetainedValue()
-    completion.continuation.resume(returning: dissenter.map(DADissenterGetStatus))
+    completion.continuation.resume(returning: dissenter.map { dissenter in
+        DiskEjector.Refusal(
+            status: DADissenterGetStatus(dissenter),
+            string: DADissenterGetStatusString(dissenter).map { $0 as String }
+        )
+    })
 }
