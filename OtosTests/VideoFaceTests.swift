@@ -327,9 +327,11 @@ struct VideoFaceTests {
         let fixture = try await VideoLibrary.make(in: makeTestDirectory())
         #expect(try await fixture.store.windowReads.peopleGallery(availableLibraryPaths: [fixture.rootPath])?.unchecked == MediaCount(videos: 1))
 
-        let frames = try ThumbnailStore.stageFaceFrames(
-            [Self.image(), Self.image()], finalRelativeName: ThumbnailStore.faceFramesRelativeName(for: fixture.id), in: fixture.thumbnailDirectory
-        )
+        let images = [Self.image(), Self.image()]
+        let name = ThumbnailStore.faceFramesRelativeName(for: fixture.id), directory = fixture.thumbnailDirectory
+        let frames = try await ThumbnailStore.offThePool {
+            try ThumbnailStore.stageFaceFrames(images, finalRelativeName: name, in: directory)
+        }
         let outcome = try await fixture.apply(EnrichedVideoFaces(
             faces: [.init(face: Self.face(person: 1, quality: 0.5), frameIndex: 0), .init(face: Self.face(person: 2, quality: 0.5), frameIndex: 1)],
             analysisRevision: FaceAnalyzer.revision,
@@ -357,9 +359,11 @@ struct VideoFaceTests {
     /// images changed: the face tiles were cut from those frames.
     @Test func aReadingWithNoFaceDeletesTheFrames() async throws {
         let fixture = try await VideoLibrary.make(in: makeTestDirectory())
-        let frames = try ThumbnailStore.stageFaceFrames(
-            [Self.image()], finalRelativeName: ThumbnailStore.faceFramesRelativeName(for: fixture.id), in: fixture.thumbnailDirectory
-        )
+        let image = Self.image()
+        let name = ThumbnailStore.faceFramesRelativeName(for: fixture.id), directory = fixture.thumbnailDirectory
+        let frames = try await ThumbnailStore.offThePool {
+            try ThumbnailStore.stageFaceFrames([image], finalRelativeName: name, in: directory)
+        }
         _ = try await fixture.apply(EnrichedVideoFaces(
             faces: [.init(face: Self.face(person: 1, quality: 0.5), frameIndex: 0)], analysisRevision: FaceAnalyzer.revision, frames: frames
         ))

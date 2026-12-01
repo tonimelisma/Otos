@@ -9,6 +9,23 @@ import UniformTypeIdentifiers
 @Suite(.testScope)
 struct ThumbnailStoreTests {
     // Validates: ENR-016
+    /// An encode that runs on the cooperative pool anyway — a caller that skipped
+    /// `offThePool` — is reported where it happens (`op=thumbnail.stage phase=onCooperativePool`),
+    /// so the next hang report names it. Tests' own encodes on the pool held a 3-core runner's
+    /// threads beside a video encode (PR 60's CI).
+    @Test func anEncodeOnThePoolIsReported() throws {
+        let directory = try makeTestDirectory()
+        let started = Date()
+        let name = "\(UUID().uuidString).jpg"
+        let image = try #require(gradientImage(width: 8, height: 8))
+        _ = try ThumbnailStore.stage(image, finalRelativeName: name, in: directory)
+        let line = try #require(try LoggedLines.read(
+            .thumbnails, since: started, prefix: "op=thumbnail.stage phase=onCooperativePool", naming: name
+        ).first, "an encode on the pool was not reported")
+        #expect(LoggedLines.fields(of: line)["queue"]?.hasSuffix(".cooperative") == true, "\(line)")
+    }
+
+    // Validates: ENR-016
     /// An encode blocks its thread until VideoToolbox's work for it comes back, so a caller on
     /// the cooperative pool encodes on a queue of its own: a source's products, a video's face
     /// frames and an edited video's poster. On the pool, such encodes held every thread of a
@@ -65,7 +82,7 @@ struct ThumbnailStoreTests {
     // Validates: ENR-016
     /// ADR 0035: the preview is an 8-bit Display P3 HEIC under the asset's `.heic` name, and
     /// `scaled` never enlarges.
-    @Test func previewStagesAsDisplayP3HEICAndScalingNeverEnlarges() throws {
+    @Test func previewStagesAsDisplayP3HEICAndScalingNeverEnlarges() async throws {
         let temp = try makeTestDirectory()
         let directory = temp.appending(path: "Thumbnails", directoryHint: .isDirectory)
         let id = MediaAssetID(
@@ -82,9 +99,9 @@ struct ThumbnailStoreTests {
         context.fill(CGRect(x: 0, y: 0, width: 400, height: 300))
         let image = try #require(context.makeImage())
 
-        let staged = try ThumbnailStore.stagePreview(
+        let staged = try await ThumbnailStore.offThePool { try ThumbnailStore.stagePreview(
             image, finalRelativeName: ThumbnailStore.previewRelativeName(for: id), in: directory
-        )
+        ) }
         let name = try ThumbnailStore.promote(staged, in: directory)
         let source = try #require(CGImageSourceCreateWithURL(ThumbnailStore.url(for: name, in: directory) as CFURL, nil))
         #expect(CGImageSourceGetType(source) as String? == UTType.heic.identifier)
@@ -96,12 +113,12 @@ struct ThumbnailStoreTests {
         #expect(try ThumbnailStore.scaled(image, toLongEdge: 1000).width == 400)
     }
 
-    @Test func stageAndPromoteNormalizeToLoadableJPEG() throws {
+    @Test func stageAndPromoteNormalizeToLoadableJPEG() async throws {
         let temp = try makeTestDirectory()
         let directory = temp.appending(path: "Thumbnails", directoryHint: .isDirectory)
         let image = try makeThumbnailTestImage()
 
-        let generated = try ThumbnailStore.stage(image, finalRelativeName: "thumb.jpg", in: directory)
+        let generated = try await ThumbnailStore.offThePool { try ThumbnailStore.stage(image, finalRelativeName: "thumb.jpg", in: directory) }
         let relativeName = try ThumbnailStore.promote(generated, in: directory)
         let thumbnailURL = ThumbnailStore.url(for: relativeName, in: directory)
         let data = try Data(contentsOf: thumbnailURL)
@@ -116,12 +133,12 @@ struct ThumbnailStoreTests {
         #expect(loaded.height == image.height)
     }
 
-    @Test func stageDoesNotPublishUntilPromoted() throws {
+    @Test func stageDoesNotPublishUntilPromoted() async throws {
         let temp = try makeTestDirectory()
         let directory = temp.appending(path: "Thumbnails", directoryHint: .isDirectory)
         let image = try makeThumbnailTestImage()
 
-        let generated = try ThumbnailStore.stage(image, finalRelativeName: "thumb.jpg", in: directory)
+        let generated = try await ThumbnailStore.offThePool { try ThumbnailStore.stage(image, finalRelativeName: "thumb.jpg", in: directory) }
         let finalURL = ThumbnailStore.url(for: generated.finalRelativePath, in: directory)
         let stagedURL = ThumbnailStore.url(for: generated.stagedRelativePath, in: directory)
         #expect(!FileManager.default.fileExists(atPath: finalURL.path(percentEncoded: false)))
@@ -133,7 +150,7 @@ struct ThumbnailStoreTests {
         #expect(!FileManager.default.fileExists(atPath: stagedURL.path(percentEncoded: false)))
     }
 
-    @Test func stageCopyUsesIndependentDestinationIdentity() throws {
+    @Test func stageCopyUsesIndependentDestinationIdentity() async throws {
         let temp = try makeTestDirectory()
         let directory = temp.appending(path: "Thumbnails", directoryHint: .isDirectory)
         let image = try makeThumbnailTestImage()
@@ -146,11 +163,11 @@ struct ThumbnailStoreTests {
             relativePath: MediaRelativePath(rawValue: "2026/destination.jpg")
         )
 
-        let source = try ThumbnailStore.stage(
+        let source = try await ThumbnailStore.offThePool { try ThumbnailStore.stage(
             image,
             finalRelativeName: ThumbnailStore.relativeName(for: sourceID),
             in: directory
-        )
+        ) }
         let sourceName = try ThumbnailStore.promote(source, in: directory)
         let copied = try ThumbnailStore.stageCopy(
             sourceRelativeName: sourceName,
@@ -182,13 +199,13 @@ struct ThumbnailStoreTests {
     // Validates: ENR-004
     /// Staging has its own subdirectory, so the startup sweep lists only what was staged —
     /// never the finished images beside it, which number in the tens of thousands.
-    @Test func startupClearsOnlyTheStagingSubdirectory() throws {
+    @Test func startupClearsOnlyTheStagingSubdirectory() async throws {
         let temp = try makeTestDirectory()
         let directory = temp.appending(path: "Thumbnails", directoryHint: .isDirectory)
         let image = try makeThumbnailTestImage()
-        let promoted = try ThumbnailStore.stage(image, finalRelativeName: "kept.jpg", in: directory)
+        let promoted = try await ThumbnailStore.offThePool { try ThumbnailStore.stage(image, finalRelativeName: "kept.jpg", in: directory) }
         try ThumbnailStore.promote(promoted, in: directory)
-        let abandoned = try ThumbnailStore.stage(image, finalRelativeName: "abandoned.jpg", in: directory)
+        let abandoned = try await ThumbnailStore.offThePool { try ThumbnailStore.stage(image, finalRelativeName: "abandoned.jpg", in: directory) }
         let hiddenBeside = directory.appending(path: ".beside.tmp", directoryHint: .notDirectory)
         try Data("not staged".utf8).write(to: hiddenBeside)
 

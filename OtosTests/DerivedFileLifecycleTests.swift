@@ -265,19 +265,22 @@ struct DerivedFileLifecycleTests {
         var results: [EnrichmentResult] = []
         for id in ids {
             let asset = try #require(assets[id])
-            try results.append(EnrichmentResult(
+            // Encoded off the pool, as production stages (`ThumbnailStore.offThePool`).
+            let (thumbnail, preview) = try await ThumbnailStore.offThePool {
+                try (
+                    ThumbnailStore.stage(image, finalRelativeName: ThumbnailStore.relativeName(for: id), in: directory),
+                    ThumbnailStore.stagePreview(image, finalRelativeName: ThumbnailStore.previewRelativeName(for: id), in: directory)
+                )
+            }
+            results.append(EnrichmentResult(
                 id: id,
                 metadata: AssetMetadata(),
                 thumbnailPath: nil,
                 sourceSize: asset.byteSize,
                 sourceMTimeSeconds: MediaAsset.mtimeSeconds(asset.contentModifiedAt),
                 contentHash: .empty,
-                generatedThumbnail: ThumbnailStore.stage(
-                    image, finalRelativeName: ThumbnailStore.relativeName(for: id), in: directory
-                ),
-                generatedPreview: ThumbnailStore.stagePreview(
-                    image, finalRelativeName: ThumbnailStore.previewRelativeName(for: id), in: directory
-                )
+                generatedThumbnail: thumbnail,
+                generatedPreview: preview
             ))
         }
         #expect(await store.applyEnrichmentBatch(results) == .applied(count: ids.count))
