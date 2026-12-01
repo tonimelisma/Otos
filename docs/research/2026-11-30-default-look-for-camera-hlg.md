@@ -7,8 +7,8 @@ contrast and colour an iPhone records? The owner judges the stills by eye; this 
 what each round rendered, why, and what it measured. It gives no opinion on which looks best.
 
 Labels as in the HLG rendering note: **[measured]** run for this note on the development Mac
-with scratch tools outside Otos (NumPy on scene-linear BT.2020, a Swift tool writing 10-bit HLG
-HEIC); **[3rd]** third-party code.
+with a prototype kept outside the repository (NumPy on scene-linear BT.2020, a Swift tool writing
+10-bit HLG HEIC); **[3rd]** third-party code. "Specification" at the end defines round 4 exactly.
 
 ## Result
 
@@ -49,7 +49,7 @@ HEIC); **[3rd]** third-party code.
   light, muted and vivid colour, bright and pale, foliage, ordinary daylight. Four frames each,
   at 10, 35, 60 and 85 % of the clip.
 - Frames are decoded with ffmpeg to full-range R′G′B′ (BT.2020 NCL, 4:2:2 chroma interpolated),
-  rendered in NumPy and written as 10-bit HEIC through Core Image's
+  rendered in NumPy by the prototype, kept outside the repository, and written as 10-bit HEIC through Core Image's
   `writeHEIF10Representation` in BT.2100 HLG. Every delivered file was read back: 10-bit, ICC
   profile "Rec. ITU-R BT.2100 HLG", HEIF `nclx` primaries 9 and transfer 18,
   `CGColorSpaceIsHLGBased`.
@@ -251,6 +251,209 @@ face = the largest Vision face, inner half):
   1.4) to keep its lights inside the iPhone's night p99 (3–10 lux bin plus one SD).
 - **[measured]** p99 in clipped or bright high-contrast frames lands at 830–860, against round
   3's 710–740: the p99 goal is the bin median plus one SD.
+
+## Specification: round 4 as rendered
+
+Everything round 4 computed, defined exactly, so the stage can be built from this note alone.
+Both exposure rules are specified; the owner has not chosen between them. Notation:
+`clamp(x, a, b)`; `smoothstep(e0, e1, x) = t²(3 − 2t)` with `t = clamp((x − e0)/(e1 − e0), 0, 1)`;
+`log2`, `log10`, `ln`; percentiles are linear-interpolated order statistics (NumPy's default).
+
+### S1. Signals
+
+- **Decode.** 10-bit limited-range Y′CbCr: `y = (Y − 64)/876`, `cb = (Cb − 512)/896`,
+  `cr = (Cr − 512)/896`. 4:2:2 chroma is left-sited, and the odd columns take the mean of their
+  two neighbours (the last column repeats). BT.2020 NCL:
+  - `R′ = y + 1.4746·cr`
+  - `B′ = y + 1.8814·cb`
+  - `G′ = (y − 0.2627 R′ − 0.0593 B′)/0.6780`
+- **HLG** (BT.2100). `a = 0.17883277`, `b = 1 − 4a`, `c = 0.5 − a·ln(4a)`.
+  - `HLG⁻¹(e) = e²/3` for `|e| ≤ 0.5`, else `(exp((|e| − c)/a) + b)/12`, sign-mirrored below 0.
+  - `OETF(E) = √(3E)` for `E ≤ 1/12`, else `a·ln(12E − b) + c`, with E clamped at ≥ 0.
+- **Working space.** `rgb = 3.74 · HLG⁻¹(R′G′B′)` and `Y = 0.2627 R + 0.6780 G + 0.0593 B`. So
+  HLG 38 % is 0.18, and the camera's white, HLG 100 %, is `P = 3.74`.
+- **Display luminance** (1000 cd/m² reference HLG display): `nits(y) = 1000 · (max(y, 0)/3.74)^1.2`.
+  The camera's own rendering of a pixel is `nits(Y)`.
+- **The camera's clip test.** `clipped = share of samples with Y ≥ 3.74 · HLG⁻¹(0.99)`. The camera
+  "clipped" when `clipped ≥ 0.01`.
+
+### S2. Frames, samples and pooling
+
+- **Frames.** Four per clip, at 10, 35, 60 and 85 % of the container duration.
+- **Per frame, two quarter-resolution arrays** (960×540 for 3840×2160):
+  - `Yp`: Y at every 4th pixel in each direction (rows and columns 0, 4, 8, …), for statistics;
+  - `Lq`: the mean over each 4×4 block of `clamp(log2 Y, LMIN, LMAX)`, the local-contrast input (S4).
+- **Pooling.** A clip's statistics (median, percentiles, log-average, clip share) are taken over
+  the concatenation of its four frames' `Yp`. Each frame keeps its own `Lq`, analysed on its own;
+  sample i of `Yp` takes the local gain at index i of that frame's quarter-resolution gain map.
+- **The planning and rendering split.** Planning (S5–S8) renders luminance only:
+  `L = nits(Curve_G(Yp · 2^g))`, with no guided upsample and no chroma. The rendered stills apply
+  the planned per-clip parameters to every frame at full resolution through S3 and S4.
+
+### S3. The look (mid slope s = 1.3)
+
+**Tone curve `Curve_G(y)`**, for exposure gain G (y before the gain). Constants: `s = 1.3`,
+`n = 1.0`, `t = 0.002`.
+
+1. `inv_toe(v) = (v + √(v² + 4vt))/2`; `g0 = inv_toe(0.18)`; `U = log2(inv_toe(3.74)/g0)`.
+2. `x = log2(max(G·y, 1e−12)/0.18)`; `xe = log2(G·3.74/0.18)`; `se = s·xe`;
+   `U′ = se/((se/U)^n − 1)^(1/n)` if `se > U`, else `U′ = ∞`.
+3. `sx = s·min(x, xe)`; `u = sx` if `sx ≤ 0`, else `u = sx/(1 + (sx/U′)^n)^(1/n)`.
+4. `v = g0 · 2^u` (0 where `y ≤ 0`); `Curve_G(y) = v²/(v + t)`.
+
+Grey stays 0.18 and the camera's white lands exactly on 3.74 for every G.
+
+**Applying the look to an RGB pixel:**
+
+1. `Yt = Curve_G(max(Y, 0))`; `rgb ← rgb · Yt/Y` (0 where `Y ≤ 1e−9`).
+2. **Oklab.**
+   - `lab = M2 · cbrt(M1 · M_2020→XYZ · rgb)`, with
+     `M_2020→XYZ = [[0.636958, 0.144617, 0.168881], [0.262700, 0.677998, 0.059302], [0, 0.028073, 1.060985]]`
+     and Oklab's own M1 and M2.
+   - `C = √(a² + b²)`; `h = atan2(b, a)` in degrees; `sat = C/L` (0 where `L ≤ 1e−6`).
+3. **Chroma factor.** `x_out = log2(max(Yt, 1e−12)/0.18)`. Then `k = envelope(nits(Yt)) · k_vib`:
+   - `envelope(L)`: linear in `log10 L` through (cd/m², k): (0.25, 0.72), (1, 0.85), (3.16, 0.83),
+     (7.07, 0.91), (14.1, 0.96), (31.6, 1.0), (70.7, 1.0), (141, 0.91), (283, 0.76), (529, 0.46),
+     (837, 0.21); held flat outside.
+   - **Midtone window** `w_mid = smoothstep(−5, −2, x_out) · (1 − smoothstep(1.5, 3.5, x_out))`.
+   - `w_low = clamp(1 − sat/0.30, 0, 1)`.
+   - `w_skin = exp(−½ (dh/15)²)`, with `dh = ((h − 46 + 180) mod 360) − 180`.
+   - `k_vib = 1 + 0.30 · w_mid · w_low · (1 − 0.70 · w_skin)`.
+4. `a ← k·a`, `b ← k·b`; back to RGB through the inverses; `rgb ← rgb · Yt/Y₂` (`Y₂` the new
+   luminance; unchanged where `Y₂ ≤ 1e−9`).
+5. **Gamut compression.** With `ach = max(R, G, B)` (skipped where `ach ≤ 1e−9`):
+   - `d = (ach − c)/ach` per channel;
+   - constants `thr = 0.80`, `lim = 1.20`, `p = 1.2`;
+     `scl = (lim − thr)/(((1 − thr)/(lim − thr))^(−p) − 1)^(1/p)`;
+   - `n = max((d − thr)/scl, 0)`; `d′ = thr + scl·n/(1 + n^p)^(1/p)` where `d > thr`, else `d`;
+   - `c ← ach − d′·ach`; then `c ← max(c, 0)`.
+6. **Above the peak.** With `Y₃` the luminance and `mx = max(R, G, B)`: where `mx > 3.74`,
+   `c ← Y₃ + (c − Y₃)·clamp((3.74 − Y₃)/(mx − Y₃), 0, 1)`.
+7. **Encode.** `OETF(rgb/3.74)`, clipped to [0, 1].
+
+### S4. Local contrast (strong)
+
+**Constants.**
+- `σ = 1/1.56` scene stops (1.56 = slope 1.3 × system gamma 1.2).
+- `K = 16` intensity levels, `J = 8` pyramid levels.
+- `LMIN = log2 0.18 − 12`, `LMAX = log2 0.18 + 6`, `R = LMAX − LMIN = 18`.
+- `remap(d, β) = β·d + (1 − β)·σ·tanh(d/σ)`.
+
+**Pyramid operators** (Halide `apps/local_laplacian`), separable, edge-clamped:
+- `down(x)[i] = (x[2i−1] + 3x[2i] + 3x[2i+1] + x[2i+2])/8`, to size `⌈n/2⌉`;
+- `up(x)[o] = 0.25·x[⌊o/2⌋ − 1 + 2(o mod 2)] + 0.75·x[⌊o/2⌋]`, to the finer level's size.
+
+**Analysis of a frame at strength β** (β = 1 means a zero gain):
+
+1. `u = (clamp(Lq, LMIN, LMAX) − LMIN)/R`; levels `l_k = k/(K − 1)`, k = 0…15.
+   `r_k = l_k + remap((u − l_k)·R, β)/R`.
+2. Gaussian pyramids of every `r_k` and of `u`, levels 0…7 (level j+1 = `down` of level j).
+3. `pick(stack, v)`: `f = v·(K − 1)`, `i = clamp(⌊f⌋, 0, K − 2)`; linear between `stack[i]` and
+   `stack[i+1]` at `f − i`.
+4. **Top.** `out = pick(r_k level 7, u₇)`; `m = mean(u₇)`;
+   `out ← out − u₇ + m + remap((u₇ − m)·R, β)/R`.
+5. **Collapse,** for j = 6…0: `out ← up(out) + pick(r_k level j − up(r_k level j+1), u_j)`.
+6. `Δ = (out·R + LMIN) − clamp(Lq, LMIN, LMAX)`, in scene stops.
+   `region = up³(u₃)·R + LMIN`: the input pyramid's level 3, upsampled to level 0.
+
+**The gain, two halves at their own strengths:**
+
+- Black guard: `guard = smoothstep(−13, −10, log2(nits(Curve_G(2^region))/1000))`.
+- `g = S·max(Δ(β_lo), 0)·guard + H·min(Δ(β_hi), 0)`, with `H` ∈ {0, 1} and `S` ∈ [−1, 1].
+- **Peak guard,** where `g > 0`: `g ← g·h/(g + h + 1e−6)`. In planning,
+  `h = max(log2(3.74/Y), 0)`; at full resolution, `h = max(log2(3.74/max(R, G, B)), 0)`.
+
+**Full resolution** (rendered stills only):
+
+1. Guide `I` = the 4×4 block means of `clamp(log2 R, G, B, LMIN, LMAX)`.
+2. Guided regression of the quarter-resolution `g` on `I`. Box radius 2 (5×5, edge-clamped),
+   `ε = 1.3·10⁻³ · 14²/1.56² = 0.1047`:
+   - `a = (Σ_I + εI₃)⁻¹ cov(I, g)`, `b = mean(g) − a·mean(I)`;
+   - then a and b are box-averaged.
+3. a and b are sampled bilinearly at the full-resolution pixel centres (edge-clamped).
+   `g_full = a·clamp(log2 rgb, LMIN, LMAX) + b`, then the peak guard.
+4. `rgb ← rgb · 2^g_full`, before the exposure gain; then S3 at gain G.
+
+### S5. Scene class: illuminance, night weight, round 3's median target
+
+From the camera's rendering `L0 = nits(Yp)`, pooled: `med0 = median(L0)`,
+`span0 = log2(p99(L0)/med0)`. Then:
+
+- **EV100 unknown:** `w = 0`, `target = L_med(10⁶) = 117.5`, `E_eff = 2000` lux.
+- **Otherwise** `E = 2.5·2^EV100` lux:
+  - if `E ≥ 100`: `w = 0`, `target = L_med(E)`, `E_eff = E`;
+  - else:
+    - `w = smoothstep(3.5, 6.0, span0)`;
+    - `target = max(10^((1 − w)·log10 L_med(max(E, 30)) + w·log10 L_med(E)), med0)`;
+    - `E_eff = 10^((1 − w)·log10 max(E, 30) + w·log10 E)`.
+- `L_med(E) = 10^(0.05 + 2.02/(1 + exp(−4.02·(log10 E − 1.23))))` cd/m² (the iPhone note's fit).
+- A clip is **night-like** when `w ≥ 0.5`.
+
+### S6. Exposure (both rules)
+
+**Root finding.** `solve(f, goal)` bisects log2 G on [−8, 10] with 24 halvings, for a function
+f increasing in G, and returns `2^midpoint`.
+
+**Δ, the correction round 3's median target asks for.** On the pooled `Yp`, through the curve
+alone (no local contrast, no chroma):
+
+- `G_med = solve(G ↦ median(nits(Curve_G(Yp))), target)`;
+- `G0 = 2^1.164`, where `nits(Curve_G0(0.18)) = 80` cd/m²: the camera's metered grey rendered at
+  the iPhone's daylight log-average;
+- `Δ = log2(G_med/G0)`.
+
+**Bounded lift (b):** `G = G0 · 2^tanh(Δ)` when `Δ > 0`, else `G = G_med`. The bound is 1 stop.
+
+**Scene key (c):**
+1. `L̄ = exp(mean(ln max(0.125·2^EV100·Yp/0.18, 10⁻⁶)))` cd/m², or 2000 when EV100 is unknown.
+2. `α = 1.03 − 2/(2 + log10(L̄ + 1))`.
+3. `G = solve(G ↦ exp(mean(ln max(nits(Curve_G(Yp)), 10⁻⁴))), 127·α)`.
+
+`0.125·2^EV100` is the reflected-light meter equation with K = 12.5. 127 puts a daylight α of 0.63
+on the iPhone's log-average of 80.
+
+### S7. The p99 cap
+
+- iPhone p99 per illuminance bin (the iPhone note's table), at each bin's geometric centre:
+
+  | lux | 5.5 | 17.9 | 56.6 | 178 | 562 | 1778 | 5623 | 17783 | 63096 |
+  |---|---|---|---|---|---|---|---|---|---|
+  | p99, cd/m² | 293 | 611 | 636 | 642 | 666 | 735 | 708 | 731 | 702 |
+
+  `p99_iPhone(E)` is linear in `log10 E` between these points and held flat outside.
+- `cap = p99_iPhone(E_eff) · 2^0.25`. 0.25 is the iPhone's frame-to-frame SD of log2 p99 over
+  50 lux.
+- If the camera did not clip (S1): `cap ← max(cap, p99(L0))`, so highlights never fall below the
+  camera's own.
+
+### S8. Per-clip local-contrast fit, and lowering the exposure
+
+- **Fixed inputs.** The exposure G (from S6) stays fixed throughout the fit.
+- **Measuring a setting.** `stats(β_hi, β_lo, S, H)` renders the pooled luminance:
+  `L = nits(Curve_G(Yp · 2^g))`, with g from S4.
+- **Baseline.** `s1 = stats(1, 1, 1, 0)`, no local contrast. From it:
+  - `p99_goal = cap` for a clip that is not night-like, `max(cap, p99(s1))` for a night-like one;
+  - `p5_lo = median(s1)/2^5.8` and `p5_hi = median(s1)/2^4.5`.
+- **`bisect(ok)`** starts at lo = 0.15 and hi = 1. Seven times: `m = round((lo + hi)/2, 4)`; if
+  `ok(m)` then `lo = m`, else `hi = m`. It returns lo: the largest tested β that satisfies `ok`.
+
+1. **Darkening half.** `H = 1` if `p99(s1) > p99_goal`, else `H = 0` and `β_hi = 1`. With H = 1:
+   - `β_hi = 0.15` if `p99(stats(0.15, 1, 0, 1)) > p99_goal`;
+   - else `β_hi = bisect(β ↦ p99(stats(β, 1, 0, 1)) ≤ p99_goal)`.
+2. **Lifting half.** It starts at `β_lo = β_hi`, `S = 1`. It is fitted only for clips that are not
+   night-like. With `q = p5(stats(β_hi, β_lo, 1, H))`:
+   - if `q < p5_lo`:
+     - `β_lo = 0.15` if `p5(stats(β_hi, 0.15, 1, H)) < p5_lo`;
+     - else `β_lo = bisect(β ↦ p5(stats(β_hi, β, 1, H)) ≥ p5_lo)`, searched over [0.15, 1];
+   - else if `q > p5_hi` and `β_lo < 1`:
+     - `S = −1` if `p5(stats(β_hi, β_lo, −1, H)) > p5_hi`;
+     - otherwise seven halvings on [−1, 1] (same rounding): `S = lo`, the largest tested S with
+       `p5 ≤ p5_hi`.
+3. **Lowering the exposure.** If `p99(stats(β_hi, β_lo, S, H)) > cap` at the fitted setting,
+   `G ← solve(G ↦ p99(stats at G), cap)`, with the fitted β_hi, β_lo, S and H fixed. The test is
+   against `cap`, not `p99_goal`, so a night-like clip is lowered to the cap. This is what took the
+   night exterior from a median of 1.4 to 0.4.
+4. **What the rendered stills receive.** G, β_hi, β_lo, S and H, applied to every frame (S2).
 
 ## Limits
 
