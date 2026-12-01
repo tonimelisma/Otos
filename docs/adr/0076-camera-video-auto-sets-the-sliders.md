@@ -60,7 +60,8 @@ round-5 corrections, or the bounded lift when the clip records no EV100
 
 - **Exposure** = 1.2 · log2 G. The plan's gain G acts on scene light; Core Image decodes HLG to
   display light through BT.2100's OOTF (system gamma 1.2), where the slider acts, so a scene gain
-  G is a display gain G^1.2. Clamped to the slider's ±4 stops.
+  G is a display gain G^1.2. Within the slider's range: ±4 stops when this was decided, ±5 since
+  ADR 0077.
 - **Highlights** = −100 · H · (1 − β_hi) / (1 − 0.4) and **Shadows** = 100 · S · (1 − β_lo) /
   (1 − 0.4), within ±100. The tone mapper's gain is its remap's departure from identity,
   (1 − β) times one function of the picture, and the sliders scale the gain at the region slope
@@ -98,7 +99,7 @@ acting after the tone controls, darkened highlights the curve had already compre
 
 With these, the sliders draw the look within 1.8–6.0 ΔE_ITP per clip (mean over four frames at
 960 px; `docs/research/2026-12-01-camera-video-auto.md`), with medians within 3 % and p99 within
-0.2 stops except where Exposure's ±4 clamps.
+0.2 stops except where Exposure's ±4 clamped (clips 8 and 9; ADR 0077 widened it).
 
 **Apply Auto covers camera video (ADR 0075 extended).** `DefaultAuto.covers` names RAWs and
 videos; for a video the reading decides (`VideoAutoAdjustment.defaultAutoReading`: camera Auto
@@ -129,9 +130,9 @@ video no phone maker recorded with no recipe is released, so it gets camera Auto
 - Every edited picture's Contrast draws differently from before, and an HDR picture's Exposure
   no longer clips; photo Auto's fits shift with Contrast's and Highlights and Shadows' new place
   in the chain.
-- Exposure's ±4 limits camera Auto on clips the plan lifts by more than 3.3 scene stops (clips 8
-  and 9 of the reference set ask 4.5 and 4.4): Brightness carries the rest, and those clips' p99
-  sit about 0.15 stops under the look's.
+- Exposure's ±4 limited camera Auto on clips the plan lifts by more than 3.3 scene stops (clips 8
+  and 9 of the reference set ask 4.5 and 4.4): Brightness carried the rest, and those clips' p99
+  sat about 0.15 stops under the look's. ADR 0077 widened Exposure to ±5, which draws both.
 
 ## Confirmation
 

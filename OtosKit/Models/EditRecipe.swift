@@ -12,9 +12,9 @@ import MediaMetadata
 /// decodes as neutral.
 nonisolated struct EditRecipe: Codable, Equatable, Hashable, Sendable {
     /// Light
-    /// Exposure in stops. A RAW applies it in the RAW pipeline (`CIRAWFilter.exposure`); an HDR
-    /// picture or frame as a gain that keeps its white on its peak (`LuminanceCurve`); any other
-    /// still through `CIExposureAdjust`.
+    /// Exposure in stops, −5…+5 (`EditControl.exposureRange`). A RAW applies it in the RAW
+    /// pipeline (`CIRAWFilter.exposure`); an HDR picture or frame as a gain that keeps its white on
+    /// its peak (`LuminanceCurve`); any other still through `CIExposureAdjust`.
     var exposure: Double = 0
     /// −100…100: the slope at mid grey, 1 + contrast/200, on luminance in stops, black kept at
     /// black and the white on the peak (`LuminanceCurve`).
@@ -740,6 +740,10 @@ nonisolated enum EditControl: String, CaseIterable, Identifiable, Sendable {
     case detail
     case moireReduction
 
+    /// Exposure's range in stops for every picture: Lightroom's −5…+5 (issue #71). Auto searches
+    /// it whole (`AutoAdjustmentFit.Slider.range`).
+    static let exposureRange: ClosedRange<Double> = -5 ... 5
+
     static let rawTemperatureRange: ClosedRange<Double> = 2000 ... 50000
     static let rawTintRange: ClosedRange<Double> = -150 ... 150
 
@@ -801,7 +805,7 @@ nonisolated enum EditControl: String, CaseIterable, Identifiable, Sendable {
     func sliderRange(_ facts: EditPhotoFacts) -> ClosedRange<Double> {
         switch self {
         case .straighten: -45 ... 45
-        case .exposure: -4 ... 4
+        case .exposure: Self.exposureRange
         case .contrast, .highlights, .shadows, .brightness, .vibrance, .saturation, .vignette: -100 ... 100
         case .blackPoint,
              .vignetteMidpoint, .vignetteFeather, .sharpening, .noiseReduction,

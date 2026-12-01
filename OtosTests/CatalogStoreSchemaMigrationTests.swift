@@ -116,8 +116,8 @@ struct CatalogStoreSchemaMigrationTests {
         let run = try CatalogStore.applyPendingMigrations(queue) { step, total in
             steps.record("\(step)/\(total)")
         }
-        #expect(steps.recorded == (1 ... 27).map { "\($0)/27" })
-        #expect(run.applied == 27)
+        #expect(steps.recorded == (1 ... 28).map { "\($0)/28" })
+        #expect(run.applied == 28)
         let applied = try await queue.read { db in try CatalogStore.migrator.appliedIdentifiers(db) }
         #expect(applied == Set(CatalogStore.knownMigrationIdentifiers))
 
@@ -151,8 +151,8 @@ struct CatalogStoreSchemaMigrationTests {
         let run = try CatalogStore.applyPendingMigrations(queue) { step, total in
             steps.record("\(step)/\(total)")
         }
-        #expect(steps.recorded == (1 ... 27).map { "\($0)/27" })
-        #expect(run.applied == 27)
+        #expect(steps.recorded == (1 ... 28).map { "\($0)/28" })
+        #expect(run.applied == 28)
     }
 
     private final class StepLog: Sendable {
@@ -375,6 +375,7 @@ struct CatalogStoreSchemaMigrationTests {
             CatalogSchema.defaultLookMigrationIdentifier,
             CatalogSchema.defaultAutoMigrationIdentifier,
             CatalogSchema.cameraAutoMigrationIdentifier,
+            CatalogSchema.exposureRangeMigrationIdentifier,
         ])
         #expect(columns.contains("file_identifier"))
         #expect(rows == 1)
@@ -1110,6 +1111,62 @@ struct CatalogStoreSchemaMigrationTests {
         #expect(rows["still.JPG"] == MigratedEdit(recipe: nil, revision: 0, rendered: true))
     }
 
+    // Validates: APP-109
+    /// v90 (issue #71): Exposure's range grew from ±4 to ±5 stops, so, while Apply Auto is on, a
+    /// recipe Auto wrote that nobody saved over and whose Exposure sits at the old range's end is
+    /// taken back under its next revision with its rendering released, and Auto is read again
+    /// with the wider range. Auto's values inside the old range, and a recipe saved over Auto,
+    /// keep theirs; with the setting off, nothing changes.
+    @Test(arguments: [true, false])
+    func theExposureRangeMigrationRereadsAutoAtTheOldEnd(autoOn: Bool) async throws {
+        let databaseURL = try makeTestDirectory().appending(path: "db/catalog.sqlite")
+        try FileManager.default.createDirectory(at: databaseURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let queue = try makeTestDatabaseQueue(path: databaseURL.path(percentEncoded: false))
+        try CatalogStore.migrator.migrate(queue, upTo: CatalogSchema.cameraAutoMigrationIdentifier)
+        let recipe = V88Recipes.auto(exposure:)
+        let seeds = [
+            V89Seed(path: "clamped.MP4", kind: "video", recipe: recipe("4"), revision: 1, auto: 1, make: "Sony"),
+            V89Seed(path: "dark.ARW", kind: "raw", recipe: recipe("-4"), revision: 2, auto: 2, make: nil),
+            V89Seed(path: "inside.MP4", kind: "video", recipe: recipe("3.95"), revision: 1, auto: 1, make: "Sony"),
+            V89Seed(path: "saved.MP4", kind: "video", recipe: recipe("4"), revision: 2, auto: 1, make: "Sony"),
+            V89Seed(path: "edited.ARW", kind: "raw", recipe: recipe("4"), revision: 1, auto: nil, make: nil),
+        ]
+        try await queue.write { db in
+            try db.execute(sql: "UPDATE default_auto SET applies = ?", arguments: [autoOn])
+            try db.execute(sql: "INSERT INTO library_root (id, path, kind) VALUES (1, '/Pictures', 'library')")
+            for seed in seeds {
+                try db.execute(sql: """
+                INSERT INTO media_asset (library_root_id, relative_path, name_sort_key, name, kind, byte_size,
+                                         rendered_source_size, rendered_source_mtime, edit_recipe_json, edit_revision,
+                                         rendered_revision, default_auto_revision)
+                VALUES (1, ?, ?, ?, ?, 100, 100, 1600000000, ?, ?, ?, ?)
+                """, arguments: [
+                    seed.path, seed.path.lowercased(), seed.path, seed.kind, seed.recipe, seed.revision, seed.revision, seed.auto,
+                ])
+            }
+        }
+        try CatalogStore.migrator.migrate(queue)
+
+        let rows = try await queue.read { db in
+            try Row.fetchAll(db, sql: """
+            SELECT relative_path, edit_recipe_json, edit_revision, rendered_source_size, default_auto_revision FROM media_asset
+            """).reduce(into: [String: (MigratedEdit, Int64?)]()) {
+                $0[$1["relative_path"]] = (MigratedEdit(
+                    recipe: $1["edit_recipe_json"], revision: $1["edit_revision"], rendered: ($1["rendered_source_size"] as Int64?) != nil
+                ), $1["default_auto_revision"])
+            }
+        }
+        func kept(_ seed: V89Seed) -> (MigratedEdit, Int64?) {
+            (MigratedEdit(recipe: seed.recipe, revision: seed.revision, rendered: true), seed.auto)
+        }
+        for seed in seeds {
+            let reread = autoOn && seed.auto == seed.revision && (seed.recipe == recipe("4") || seed.recipe == recipe("-4"))
+            let expected = reread ? (MigratedEdit(recipe: nil, revision: seed.revision + 1, rendered: false), nil) : kept(seed)
+            let row = try #require(rows[seed.path])
+            #expect(row.0 == expected.0 && row.1 == expected.1, "\(seed.path): \(row)")
+        }
+    }
+
     /// Recipes as v87's Store wrote them (sorted keys, the encoder's own numbers), kept out of
     /// the test's body so their braces stay in strings of their own.
     private enum V88Recipes {
@@ -1121,6 +1178,11 @@ struct CatalogStoreSchemaMigrationTests {
         static let lookOnly = #"{"blackPoint":0,"brightness":0,"contrast":0,"defaultLook":true,"exposure":0,"# + neutral
         static let lookAndExposure = #"{"blackPoint":0,"brightness":0,"contrast":0,"defaultLook":true,"exposure":0.5,"# + neutral
         static let edit = #"{"blackPoint":0,"brightness":0,"contrast":0,"exposure":0.5,"# + neutral
+        /// A recipe Auto wrote, with `exposure` as the Store's encoder writes it.
+        static func auto(exposure: String) -> String {
+            #"{"blackPoint":0,"brightness":0,"contrast":92,"exposure":"# + exposure + "," + neutral
+        }
+
         static let lookOffWithoutLook = lookOff.replacingOccurrences(of: #""defaultLook":false,"#, with: "")
     }
 

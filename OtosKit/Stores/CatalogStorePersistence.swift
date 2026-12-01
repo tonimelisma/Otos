@@ -682,6 +682,9 @@ extension CatalogStore {
                 try db.execute(sql: statement)
             }
         }
+        register(CatalogSchema.exposureRangeMigrationIdentifier) { db in
+            try CatalogSchema.migrateToExposureRange(db)
+        }
         return migrator
     }
 

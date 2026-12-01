@@ -155,9 +155,17 @@ struct CatalogStoreEditRecipeTests {
         }
     }
 
+    // Validates: APP-046
+    /// Exposure runs −5…+5 stops, Lightroom's range (issue #71), for every kind of picture.
     @Test func controlsClampToTheirRangeAndSnapToTheirStep() {
         let still = EditPhotoFacts.still
-        #expect(EditControl.exposure.applying(9, to: .neutral, facts: still).exposure == 4)
+        let raw = EditPhotoFacts(isRAW: true, asShotTemperature: 5000, asShotTint: 0)
+        for facts in [still, raw, EditPhotoFacts.video(source: .neutral)] {
+            #expect(EditControl.exposure.sliderRange(facts) == -5 ... 5)
+        }
+        #expect(abs(EditControl.exposure.applying(4.54, to: .neutral, facts: still).exposure - 4.55) < 0.0001)
+        #expect(EditControl.exposure.applying(9, to: .neutral, facts: still).exposure == 5)
+        #expect(EditControl.exposure.applying(-9, to: .neutral, facts: still).exposure == -5)
         #expect(EditControl.highlights.applying(30, to: .neutral, facts: still).highlights == 30)
         #expect(EditControl.highlights.applying(130, to: .neutral, facts: still).highlights == 100)
         #expect(EditControl.contrast.applying(12.4, to: .neutral, facts: still).contrast == 12)

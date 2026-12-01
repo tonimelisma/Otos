@@ -3900,6 +3900,28 @@ nonisolated enum CatalogSchema {
         """,
     ]
 
+    /// v90 (issue #71): Exposure's range grew from ±4 to ±5 stops, Lightroom's. While Apply Auto
+    /// is on, every recipe Auto wrote that nobody has saved over whose Exposure sits at the old
+    /// range's end, where Auto's search was held, is taken back under its next revision and its
+    /// rendering released, so enrichment reads Auto again with the whole range. Auto's search
+    /// treats a range only at its ends, so its values inside the old range stand.
+    static let exposureRangeMigrationIdentifier = "v90_exposure_range"
+
+    static let exposureRangeStatement = """
+    UPDATE media_asset SET edit_recipe_json = NULL, edit_revision = edit_revision + 1,
+        default_auto_revision = NULL, rendered_source_size = NULL, rendered_source_mtime = NULL
+    WHERE default_auto_revision = edit_revision AND (SELECT applies FROM default_auto) = 1
+      AND abs(json_extract(edit_recipe_json, '$.exposure')) = 4
+    """
+
+    /// v90, and how many recipes it took back (`op=catalog.migration.exposureRange`).
+    static func migrateToExposureRange(_ db: Database) throws {
+        try db.execute(sql: exposureRangeStatement)
+        OtosLog.persistence.noticeOperation("catalog.migration.exposureRange", phase: "finish", fields: [
+            "takenBack": "\(db.changesCount)",
+        ])
+    }
+
     static func migrateToDefaultAuto(_ db: Database) throws {
         for statement in defaultAutoStatements {
             try db.execute(sql: statement)

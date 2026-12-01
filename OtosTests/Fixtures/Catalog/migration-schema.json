@@ -780,5 +780,8 @@
   },
   {
     "migration": "v89_camera_auto"
+  },
+  {
+    "migration": "v90_exposure_range"
   }
 ]
