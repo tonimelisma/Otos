@@ -52,7 +52,9 @@ here.
   (`docs/research/2026-11-30-local-contrast-stage.md`).
 - A thumbnail, preview or face-frame encode called from the cooperative pool goes through
   `ThumbnailStore.offThePool`; every stage logs the queue it held
-  (`op=thumbnail.stage phase=finished queue=`). Enrichment, Immich sync and face-frame encodes
+  (`op=thumbnail.stage phase=finished queue=`), and one on the pool logs a fault
+  (`phase=onCooperativePool`). Tests too: their own encodes on the pool deadlocked a shard
+  after the production callers were fixed (PR 60's CI). Enrichment, Immich sync and face-frame encodes
   on the pool, beside blocked tests, held every thread of a 3-core runner while VideoToolbox's
   work for them waited for one. Tests that block share one serial queue
   (`defaultLookBlockingQueue`) or run `.serialized`: a queue made per call is a thread per
