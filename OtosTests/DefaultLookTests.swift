@@ -17,7 +17,7 @@ struct DefaultLookTests {
     /// photo is brighter than its plain development.
     @Test func anUneditedRAWIsDrawnWithApplesAuto() async throws {
         let url = try Self.darkRAW()
-        let look = try ImageRenderer.defaultLookReading(ImageRenderer.StillSource.read(url))
+        let look = try await Self.offPool { try ImageRenderer.defaultLookReading(ImageRenderer.StillSource.read(url)) }
         #expect(look.toneCurve != nil, "Apple's Auto sets a tone curve for the dark scene: \(look.logValue)")
 
         let plain = try await ImageRenderer.interactive.render(url, longEdge: 2560, defaultLook: false).image
@@ -30,13 +30,17 @@ struct DefaultLookTests {
     /// The look is read from the photo as shot, whatever is drawn: an export at full size, a
     /// photo whose exposure moved (each from a development of its own) and a thumbnail (from its
     /// own development) read the same filters, so they show one look.
-    @Test func everyRenderReadsTheSameLook() throws {
+    @Test func everyRenderReadsTheSameLook() async throws {
         let source = try ImageRenderer.StillSource.read(Self.darkRAW())
-        let opened = try ImageRenderer.openRAW(source, outputLongEdge: ThumbnailStore.previewMaxPixelSize, recipe: .neutral)
-        let shared = try ImageRenderer.defaultLookReading(
-            source, asShot: ImageRenderer.heldInMemory(ImageRenderer.developedRAW(opened.filter, recipe: .neutral))
-        )
-        let separate = try ImageRenderer.defaultLookReading(source)
+        let (shared, separate) = try await Self.offPool {
+            let opened = try ImageRenderer.openRAW(source, outputLongEdge: ThumbnailStore.previewMaxPixelSize, recipe: .neutral)
+            return try (
+                ImageRenderer.defaultLookReading(
+                    source, asShot: ImageRenderer.heldInMemory(ImageRenderer.developedRAW(opened.filter, recipe: .neutral))
+                ),
+                ImageRenderer.defaultLookReading(source)
+            )
+        }
 
         #expect(shared == separate)
     }
@@ -95,11 +99,14 @@ struct DefaultLookTests {
     // Validates: APP-105, APP-108
     /// Auto on top of the look: the look already holds Apple's Auto, so the sliders Auto sets
     /// stay near zero and the picture stays where the look put it.
-    @Test func autoOnTopOfTheLookKeepsTheSlidersNearZero() {
-        let fit = AutoAdjustmentFit(context: context)
-        let scene = fit.cached(AutoAdjustmentFixtures.scene(stops: AutoAdjustmentFixtures.underexposedStops))
-        let apple = AppleAuto(reading: scene)
-        let result = AutoAdjustmentFit(context: context, look: apple).fitStill(scene, apple: apple)
+    @Test func autoOnTopOfTheLookKeepsTheSlidersNearZero() async throws {
+        let context = context
+        let result = try await Self.offPool {
+            let fit = AutoAdjustmentFit(context: context)
+            let scene = fit.cached(AutoAdjustmentFixtures.scene(stops: AutoAdjustmentFixtures.underexposedStops))
+            let apple = AppleAuto(reading: scene)
+            return AutoAdjustmentFit(context: context, look: apple).fitStill(scene, apple: apple)
+        }
 
         #expect(result.deltaE < 0.5, "ΔE \(result.deltaE)")
         #expect(abs(result.recipe.exposure) < 0.15, "exposure \(result.recipe.exposure)")
@@ -245,6 +252,16 @@ struct DefaultLookTests {
         let kind: String
         let recipe: String?
         let rendered: Bool
+    }
+
+    /// `work` on a queue of its own, as the app runs it on a render lane's: opening a RAW blocks
+    /// its thread until Apple's support for its camera is reported present
+    /// (`ImageRenderer.fetchResources`), and Apple's Auto blocks on Vision's face detection. Three
+    /// such tests on the cooperative pool's three threads on a runner starved both and the run.
+    static func offPool<Value: Sendable>(_ work: @escaping @Sendable () throws -> Value) async throws -> Value {
+        try await withTaskExecutorPreference(DispatchSerialQueue(label: "net.melisma.Otos.tests.defaultLook")) {
+            try work()
+        }
     }
 
     /// A dark RAW in a fresh folder.
