@@ -254,4 +254,25 @@ struct DiskEjectorLiveDiskImageTests {
         #expect(outcome == .ejected)
         #expect(!FileManager.default.fileExists(atPath: held.path(percentEncoded: false)))
     }
+
+    // Validates: APP-008
+    /// A disk that left after the Eject's first attempt — detached, pulled, or ejected by the
+    /// request a client dissented from — is ejected: there is nothing left to eject.
+    /// DiskArbitration answers a request about a disk it no longer lists with
+    /// `kDAReturnBadArgument` (0xF8DA0003, `DADiskListGetDisk` finds no disk), which read as a
+    /// refusal and failed this suite on GitHub's runner twice (#6).
+    @Test func aDiskThatLeftBeforeItsRetryIsEjected() async throws {
+        let image = try MountedTestDiskImage.attach(filesystem: "ExFAT")
+        defer { image.detach() }
+        let held = image.mountURL.appending(path: "held.txt")
+        try Data("held".utf8).write(to: held)
+        let handle = try FileHandle(forReadingFrom: held)
+        let eject = DiskEjector.attempts(ofVolumeAt: image.mountURL)
+        #expect(await eject() == .busy)
+        try handle.close()
+
+        image.detach()
+        #expect(!FileManager.default.fileExists(atPath: image.mountURL.path(percentEncoded: false)))
+        #expect(await eject() == .ejected)
+    }
 }
