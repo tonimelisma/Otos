@@ -254,6 +254,12 @@ if ! "$ROOT_DIR/script/sandbox-library.sh" self-test; then
   echo "op=check.stage phase=fail stage=fast-gates reason=sandboxLibraryRules" >&2
   fast_failed=1
 fi
+# The pinned lint tools' fetch: a failed answer is retried, and a fetch that still fails is
+# reported by tool and URL.
+if ! "$ROOT_DIR/script/lint-tools.sh" self-test; then
+  echo "op=check.stage phase=fail stage=fast-gates reason=lintToolFetchRules" >&2
+  fast_failed=1
+fi
 # When CI may skip the shards for a tree an earlier run already passed (ADR 0070).
 if ! "$ROOT_DIR/script/ci-tested-tree" self-test; then
   echo "op=check.stage phase=fail stage=fast-gates reason=testedTreeRules" >&2
