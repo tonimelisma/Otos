@@ -50,6 +50,13 @@ here.
   `synchronizeInputs` to false: by default Core Image waits on the CPU for every input first,
   which doubled the cost of rendering Auto's 17 small candidates with Highlights and Shadows
   (`docs/research/2026-11-30-local-contrast-stage.md`).
+- A thumbnail, preview or face-frame encode called from the cooperative pool goes through
+  `ThumbnailStore.offThePool`; every stage logs the queue it held
+  (`op=thumbnail.stage phase=finished queue=`). Enrichment, Immich sync and face-frame encodes
+  on the pool, beside blocked tests, held every thread of a 3-core runner while VideoToolbox's
+  work for them waited for one. Tests that block share one serial queue
+  (`defaultLookBlockingQueue`) or run `.serialized`: a queue made per call is a thread per
+  concurrent test (`docs/research/2026-11-25-ci-runner-cooperative-pool-deadlock.md`).
 
 ## Open problems
 

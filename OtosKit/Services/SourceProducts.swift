@@ -18,15 +18,18 @@ nonisolated enum SourceProducts {
         byteSize: Int64?,
         contentModifiedAtSeconds: Int?,
         in directory: URL
-    ) throws -> EnrichmentResult {
-        let preview = kind == .video ? nil : try ThumbnailStore.stagePreview(
-            image, finalRelativeName: ThumbnailStore.previewRelativeName(for: id), in: directory
-        )
-        let thumbnail = try ThumbnailStore.stage(
-            ThumbnailStore.scaled(image, toLongEdge: ThumbnailStore.maxPixelSize),
-            finalRelativeName: ThumbnailStore.relativeName(for: id),
-            in: directory
-        )
+    ) async throws -> EnrichmentResult {
+        let (preview, thumbnail) = try await ThumbnailStore.offThePool {
+            let preview = kind == .video ? nil : try ThumbnailStore.stagePreview(
+                image, finalRelativeName: ThumbnailStore.previewRelativeName(for: id), in: directory
+            )
+            let thumbnail = try ThumbnailStore.stage(
+                ThumbnailStore.scaled(image, toLongEdge: ThumbnailStore.maxPixelSize),
+                finalRelativeName: ThumbnailStore.relativeName(for: id),
+                in: directory
+            )
+            return (preview, thumbnail)
+        }
         return EnrichmentResult(
             id: id,
             metadata: nil,

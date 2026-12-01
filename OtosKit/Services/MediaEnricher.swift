@@ -413,11 +413,9 @@ nonisolated struct MediaEnricher {
             return nil
         }
         do {
-            return try ThumbnailStore.stage(
-                image,
-                finalRelativeName: ThumbnailStore.relativeName(for: id),
-                in: thumbnailDirectory
-            )
+            return try await ThumbnailStore.offThePool {
+                try ThumbnailStore.stage(image, finalRelativeName: ThumbnailStore.relativeName(for: id), in: thumbnailDirectory)
+            }
         } catch {
             OtosLog.thumbnails.errorOperation("camera.previewThumbnail", phase: "stageFailed", fields: [
                 "relativePath": relativePath.rawValue,
@@ -675,7 +673,10 @@ nonisolated struct MediaEnricher {
                 ) else {
                     return StillRendering(rendering: nil, verdict: nil)
                 }
-                return StillRendering(rendering: Self.stage(poster, decoder: "videoComposition", id: id, directory: directory), verdict: nil)
+                let staged = try await ThumbnailStore.offThePool {
+                    Self.stage(poster, decoder: "videoComposition", id: id, directory: directory)
+                }
+                return StillRendering(rendering: staged, verdict: nil)
             } catch {
                 // An unedited video whose track AVFoundation cannot read is QuickLook's, as
                 // before it was read here; for an edited one the edit is lost, so it is an error.
@@ -787,11 +788,10 @@ nonisolated struct MediaEnricher {
         )
         do {
             let representation = try await QLThumbnailGenerator.shared.generateBestRepresentation(for: request)
-            let thumbnail = try ThumbnailStore.stage(
-                representation.cgImage,
-                finalRelativeName: ThumbnailStore.relativeName(for: id),
-                in: directory
-            )
+            let image = representation.cgImage
+            let thumbnail = try await ThumbnailStore.offThePool {
+                try ThumbnailStore.stage(image, finalRelativeName: ThumbnailStore.relativeName(for: id), in: directory)
+            }
             let generationMs = DiagnosticsTiming.milliseconds(since: generationStart)
             OtosLog.thumbnails.info(
                 """
