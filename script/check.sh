@@ -220,7 +220,8 @@ if ! "$ROOT_DIR/script/guard-app-folder.sh" check \
 fi
 # Every CI job's checks run here too, so a passing check is a passing CI.
 if ! (cd "$ROOT_DIR" && EVENT_NAME=pull_request BASE_SHA="$(git rev-parse origin/main)" HEAD_SHA="$snapshot" \
-  script/ci-text-hygiene.sh check); then
+  script/ci-text-hygiene.sh check) \
+  || ! "$ROOT_DIR/script/ci-text-hygiene.sh" self-test; then
   echo "op=check.stage phase=fail stage=fast-gates reason=textHygiene" >&2
   fast_failed=1
 fi

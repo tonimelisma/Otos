@@ -11,7 +11,7 @@ Usage:
   script/ci-text-hygiene.sh self-test
 
 Environment for check:
-  EVENT_NAME=pull_request|push|workflow_dispatch
+  EVENT_NAME=pull_request|push|workflow_dispatch|schedule
   BASE_SHA=<base commit for pull_request or before commit for push>
   HEAD_SHA=<head commit>
 EOF
@@ -212,7 +212,7 @@ check() {
         check_range "$base_sha" "$head_sha"
       fi
       ;;
-    workflow_dispatch)
+    workflow_dispatch | schedule)
       check_head_tree "$head_sha"
       ;;
     *)
@@ -312,6 +312,11 @@ self_test() {
 
   run_expect_success "pull request merge-base range ignores base-only cleanup" \
     env EVENT_NAME=pull_request BASE_SHA="$advanced_base_sha" HEAD_SHA="$feature_sha" \
+    bash -c "cd '$temp_dir' && '$SCRIPT_PATH' check >/dev/null 2>&1"
+
+  # The weekly scheduled run checks the whole tree, as a manual dispatch does.
+  run_expect_success "scheduled run on a clean tree" \
+    env CI_TEXT_HYGIENE_ROOT="$temp_dir" EVENT_NAME=schedule HEAD_SHA="$clean_sha" \
     bash -c "cd '$temp_dir' && '$SCRIPT_PATH' check >/dev/null 2>&1"
 
   mkdir -p "$temp_dir/OtosKit"
