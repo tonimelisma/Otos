@@ -1,8 +1,10 @@
 # Saves main's build caches, the one place they are saved (ADR 0044, ADR 0062): every pull
 # request's Build And Test shards and the release restore them. Each push to main builds the
-# tests (script/build.sh, the same build-for-testing check.sh runs) from the caches the previous
-# push left, then saves the compilation cache, the lint tools and the resolved Swift packages
-# under that commit, and the packages alone, which is all the release reads. CI's shards no longer
+# tests (script/build.sh, the same build-for-testing check.sh runs) into an empty compilation
+# cache, then saves it, the lint tools and the resolved Swift packages under that commit, and the
+# packages alone, which is all the release reads. The store starts empty so it holds this
+# commit's compile jobs only: restored and saved again on every push it kept every earlier
+# commit's too, grew from 0.7 GB to 3.1 GB, and took each shard two minutes to restore. CI's shards no longer
 # run on a push to main whose tree its pull request already tested, so this is a workflow of
 # its own; it gates nothing and publishes nothing.
 name: Build Cache
@@ -34,15 +36,14 @@ jobs:
         id: xcode
         run: script/ci-select-xcode.sh >> "$GITHUB_OUTPUT"
 
-      - name: Restore the build caches
+      # The resolved packages only: the compilation cache starts empty (see above), and the lint
+      # tools are fetched and checksummed on use.
+      - name: Restore the resolved packages
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ~/Library/Developer/Xcode/DerivedData/CompilationCache.noindex
-            ~/Library/Caches/net.melisma.Otos.lint-tools
-            build/DerivedData/SourcePackages
-          key: build-${{ runner.os }}-${{ steps.xcode.outputs.build }}-${{ github.sha }}
-          restore-keys: build-${{ runner.os }}-${{ steps.xcode.outputs.build }}-
+          path: build/DerivedData/SourcePackages
+          key: spm-${{ runner.os }}-${{ steps.xcode.outputs.build }}-${{ hashFiles('Otos.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+          restore-keys: spm-${{ runner.os }}-${{ steps.xcode.outputs.build }}-
 
       - name: Build the tests
         run: script/build.sh
