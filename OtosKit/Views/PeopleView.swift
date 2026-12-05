@@ -126,41 +126,60 @@ struct PeopleView: View, Equatable {
         }
     }
 
+    /// The people, and the hidden ones under their own header. Apart from `gallery`, so each is
+    /// type-checked on its own: as one expression it took the compiler 2.2 s on every build.
+    private var grid: some View {
+        LazyVGrid(
+            columns: [GridItem(.adaptive(minimum: Self.edge, maximum: Self.edge), spacing: Self.gutter, alignment: .top)],
+            alignment: .leading,
+            spacing: 16
+        ) {
+            ForEach(people.visiblePeople) { person in
+                cell(person)
+            }
+            let hidden = people.hiddenPeople
+            if !hidden.isEmpty {
+                Section {
+                    ForEach(hidden) { person in
+                        cell(person)
+                    }
+                } header: {
+                    Text("Hidden")
+                        .font(.headline)
+                        .foregroundStyle(DesignPalette.label(for: colorScheme))
+                        .accessibilityAddTraits(.isHeader)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, people.visiblePeople.isEmpty ? 0 : 12)
+                }
+            }
+        }
+        .padding(12)
+        .background {
+            GeometryReader { geometry in
+                Color.clear.onChange(of: geometry.size.width, initial: true) { _, width in
+                    columns = max(1, Int((width - 24 + Self.gutter) / (Self.edge + Self.gutter)))
+                }
+            }
+        }
+    }
+
+    /// An arrow moves the cursor a cell, or a row, and scrolls to it.
+    private func arrowPressed(_ press: KeyPress, proxy: ScrollViewProxy) -> KeyPress.Result {
+        let step: PeopleGalleryStep = switch press.key {
+        case .leftArrow: .left
+        case .rightArrow: .right
+        case .upArrow: .up
+        default: .down
+        }
+        guard let reached = actions.moveCursor(step, columns, press.modifiers.contains(.shift)) else { return .ignored }
+        proxy.scrollTo(reached)
+        return .handled
+    }
+
     private var gallery: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVGrid(
-                    columns: [GridItem(.adaptive(minimum: Self.edge, maximum: Self.edge), spacing: Self.gutter, alignment: .top)],
-                    alignment: .leading,
-                    spacing: 16
-                ) {
-                    ForEach(people.visiblePeople) { person in
-                        cell(person)
-                    }
-                    let hidden = people.hiddenPeople
-                    if !hidden.isEmpty {
-                        Section {
-                            ForEach(hidden) { person in
-                                cell(person)
-                            }
-                        } header: {
-                            Text("Hidden")
-                                .font(.headline)
-                                .foregroundStyle(DesignPalette.label(for: colorScheme))
-                                .accessibilityAddTraits(.isHeader)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.top, people.visiblePeople.isEmpty ? 0 : 12)
-                        }
-                    }
-                }
-                .padding(12)
-                .background {
-                    GeometryReader { geometry in
-                        Color.clear.onChange(of: geometry.size.width, initial: true) { _, width in
-                            columns = max(1, Int((width - 24 + Self.gutter) / (Self.edge + Self.gutter)))
-                        }
-                    }
-                }
+                grid
             }
             .scrollPosition($position)
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, scrolled in
@@ -175,15 +194,7 @@ struct PeopleView: View, Equatable {
             .focusEffectDisabled()
             .focused($listFocused)
             .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow]) { press in
-                let step: PeopleGalleryStep = switch press.key {
-                case .leftArrow: .left
-                case .rightArrow: .right
-                case .upArrow: .up
-                default: .down
-                }
-                guard let reached = actions.moveCursor(step, columns, press.modifiers.contains(.shift)) else { return .ignored }
-                proxy.scrollTo(reached)
-                return .handled
+                arrowPressed(press, proxy: proxy)
             }
             // A merge's person, once People shows them where they now sort.
             .onChange(of: session.reveal) { _, reveal in

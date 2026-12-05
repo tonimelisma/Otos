@@ -58,7 +58,16 @@ struct ContentView: View {
             )
     }
 
+    /// The window in three parts, each type-checked on its own: as one expression it took the
+    /// compiler 12.6 s, on one core of every build (`docs/research/2026-12-05-ci-build-time.md`).
     var body: some View {
+        window
+            .modifier(ContentWindowPrompts(viewModel: viewModel))
+            .modifier(ContentWindowNotices(viewModel: viewModel))
+    }
+
+    /// The columns, the toolbar and its search field.
+    private var window: some View {
         NavigationSplitView {
             SidebarColumn(viewModel: viewModel)
         } detail: {
@@ -110,186 +119,204 @@ struct ContentView: View {
                 viewModel.searchFieldFocused()
             }
         }
-        .alert(
-            "Could Not Eject Disk",
-            isPresented: Binding(
-                get: { viewModel.ejectAlertMessage != nil },
-                set: { isPresented in
-                    if !isPresented {
-                        viewModel.dismissEjectAlert()
+    }
+}
+
+/// The window's first alerts and sheets: ejecting, people, export.
+private struct ContentWindowPrompts: ViewModifier {
+    @Bindable var viewModel: CatalogWindowViewModel
+
+    func body(content: Content) -> some View {
+        content
+            .alert(
+                "Could Not Eject Disk",
+                isPresented: Binding(
+                    get: { viewModel.ejectAlertMessage != nil },
+                    set: { isPresented in
+                        if !isPresented {
+                            viewModel.dismissEjectAlert()
+                        }
                     }
+                )
+            ) {
+                Button("OK") {
+                    viewModel.dismissEjectAlert()
                 }
-            )
-        ) {
-            Button("OK") {
-                viewModel.dismissEjectAlert()
+            } message: {
+                if let message = viewModel.ejectAlertMessage {
+                    Text(message)
+                }
             }
-        } message: {
-            if let message = viewModel.ejectAlertMessage {
-                Text(message)
+            // Add Name…, Rename…, Set Birthday…, New Name… and Someone Else…, and the merge any of
+            // them, a drop or Merge Into ▸ asks first (ADR 0047).
+            .modifier(PersonSheetHost(viewModel: viewModel))
+            .modifier(PeopleMergeAlert(
+                question: viewModel.peopleSession.mergeQuestion,
+                name: { viewModel.peopleState.name($0) },
+                answer: { viewModel.answerMerge($0) }
+            ))
+            .modifier(PeopleRefusalAlert(
+                refusal: viewModel.peopleSession.refusal,
+                dismiss: { viewModel.dismissPeopleRefusal() }
+            ))
+            .sheet(
+                isPresented: Binding(
+                    get: { viewModel.exportSheet != nil },
+                    set: { isPresented in
+                        if !isPresented {
+                            viewModel.cancelExportSheet()
+                        }
+                    }
+                )
+            ) {
+                ExportSheetView(
+                    title: viewModel.exportSheet?.title ?? "",
+                    settings: viewModel.exportSettings,
+                    setSettings: viewModel.setExportSettings,
+                    setDestination: viewModel.setExportDestination,
+                    export: viewModel.confirmExport,
+                    cancel: viewModel.cancelExportSheet
+                )
             }
-        }
-        // Add Name…, Rename…, Set Birthday…, New Name… and Someone Else…, and the merge any of
-        // them, a drop or Merge Into ▸ asks first (ADR 0047).
-        .modifier(PersonSheetHost(viewModel: viewModel))
-        .modifier(PeopleMergeAlert(
-            question: viewModel.peopleSession.mergeQuestion,
-            name: { viewModel.peopleState.name($0) },
-            answer: { viewModel.answerMerge($0) }
-        ))
-        .modifier(PeopleRefusalAlert(
-            refusal: viewModel.peopleSession.refusal,
-            dismiss: { viewModel.dismissPeopleRefusal() }
-        ))
-        .sheet(
-            isPresented: Binding(
-                get: { viewModel.exportSheet != nil },
-                set: { isPresented in
-                    if !isPresented {
-                        viewModel.cancelExportSheet()
+            .alert(
+                viewModel.exportReport?.title ?? "",
+                isPresented: Binding(
+                    get: { viewModel.exportReport != nil },
+                    set: { isPresented in
+                        if !isPresented {
+                            viewModel.dismissExportReport()
+                        }
+                    }
+                )
+            ) {
+                if viewModel.exportReport?.exported.isEmpty == false {
+                    Button("Show in Finder") {
+                        viewModel.revealExportedFiles()
                     }
                 }
-            )
-        ) {
-            ExportSheetView(
-                title: viewModel.exportSheet?.title ?? "",
-                settings: viewModel.exportSettings,
-                setSettings: viewModel.setExportSettings,
-                setDestination: viewModel.setExportDestination,
-                export: viewModel.confirmExport,
-                cancel: viewModel.cancelExportSheet
-            )
-        }
-        .alert(
-            viewModel.exportReport?.title ?? "",
-            isPresented: Binding(
-                get: { viewModel.exportReport != nil },
-                set: { isPresented in
-                    if !isPresented {
-                        viewModel.dismissExportReport()
-                    }
+                Button("OK", role: .cancel) {
+                    viewModel.dismissExportReport()
                 }
-            )
-        ) {
-            if viewModel.exportReport?.exported.isEmpty == false {
+            } message: {
+                if let report = viewModel.exportReport {
+                    Text(report.message)
+                }
+            }
+    }
+}
+
+/// The window's remaining alerts and dialogs.
+private struct ContentWindowNotices: ViewModifier {
+    @Bindable var viewModel: CatalogWindowViewModel
+
+    func body(content: Content) -> some View {
+        content
+            .alert(
+                "Couldn’t Prepare Photos",
+                isPresented: Binding(
+                    get: { viewModel.handOffAlertMessage != nil },
+                    set: { isPresented in
+                        if !isPresented {
+                            viewModel.dismissHandOffAlert()
+                        }
+                    }
+                )
+            ) {
+                Button("OK") {
+                    viewModel.dismissHandOffAlert()
+                }
+            } message: {
+                if let message = viewModel.handOffAlertMessage {
+                    Text(message)
+                }
+            }
+            // A choice the catalog could not record (DES-120): its targets show what they showed
+            // before and are selected, as a failed Move to Trash's are (DES-076).
+            .modifier(MediaChoiceFailureAlert(
+                failure: viewModel.mediaChoiceFailure,
+                dismiss: { viewModel.dismissMediaChoiceFailure() }
+            ))
+            .alert(
+                viewModel.trashAlertMessage ?? "Move to Trash",
+                isPresented: Binding(
+                    get: { viewModel.trashAlertMessage != nil },
+                    set: { isPresented in
+                        if !isPresented {
+                            viewModel.dismissTrashAlert()
+                        }
+                    }
+                )
+            ) {
                 Button("Show in Finder") {
-                    viewModel.revealExportedFiles()
+                    viewModel.showFailedTrashItemsInFinder()
+                }
+                Button("Dismiss", role: .cancel) {
+                    viewModel.dismissTrashAlert()
+                }
+            } message: {
+                Text(viewModel.trashAlertDetail)
+            }
+            .alert(
+                viewModel.trashDecisions.first.map { TrashDecisionPrompt(decision: $0).title } ?? "",
+                isPresented: Binding(
+                    get: { !viewModel.trashDecisions.isEmpty },
+                    // Every dismissal goes through a button (Escape triggers Cancel), and
+                    // each answers exactly the decision it was shown for; a setter that also
+                    // answered would consume the next queued decision.
+                    set: { _ in }
+                )
+            ) {
+                Button(TrashDecisionPrompt.deleteTitle, role: .destructive) {
+                    viewModel.answerTrashDecisionDelete()
+                }
+                Button("Cancel", role: .cancel) {
+                    viewModel.answerTrashDecisionCancel()
+                }
+            } message: {
+                if let decision = viewModel.trashDecisions.first {
+                    Text(TrashDecisionPrompt(decision: decision).message)
                 }
             }
-            Button("OK", role: .cancel) {
-                viewModel.dismissExportReport()
-            }
-        } message: {
-            if let report = viewModel.exportReport {
-                Text(report.message)
-            }
-        }
-        .alert(
-            "Couldn’t Prepare Photos",
-            isPresented: Binding(
-                get: { viewModel.handOffAlertMessage != nil },
-                set: { isPresented in
-                    if !isPresented {
-                        viewModel.dismissHandOffAlert()
+            .confirmationDialog(
+                "Reorganize library?",
+                isPresented: Binding(
+                    get: { viewModel.reorganizationConfirmation != nil },
+                    set: { isPresented in
+                        if !isPresented {
+                            viewModel.cancelReorganizationConfirmation()
+                        }
                     }
+                ),
+                titleVisibility: .visible,
+                presenting: viewModel.reorganizationConfirmation
+            ) { _ in
+                Button("Reorganize", role: .destructive) {
+                    viewModel.confirmReorganization()
                 }
-            )
-        ) {
-            Button("OK") {
-                viewModel.dismissHandOffAlert()
+                Button("Cancel", role: .cancel) {
+                    viewModel.cancelReorganizationConfirmation()
+                }
+            } message: { confirmation in
+                Text(confirmation.summaryText)
             }
-        } message: {
-            if let message = viewModel.handOffAlertMessage {
-                Text(message)
-            }
-        }
-        // A choice the catalog could not record (DES-120): its targets show what they showed
-        // before and are selected, as a failed Move to Trash's are (DES-076).
-        .modifier(MediaChoiceFailureAlert(
-            failure: viewModel.mediaChoiceFailure,
-            dismiss: { viewModel.dismissMediaChoiceFailure() }
-        ))
-        .alert(
-            viewModel.trashAlertMessage ?? "Move to Trash",
-            isPresented: Binding(
-                get: { viewModel.trashAlertMessage != nil },
-                set: { isPresented in
-                    if !isPresented {
-                        viewModel.dismissTrashAlert()
+            .alert(
+                viewModel.reorganizationAlert?.title ?? "",
+                isPresented: Binding(
+                    get: { viewModel.reorganizationAlert != nil },
+                    set: { isPresented in
+                        if !isPresented {
+                            viewModel.reorganizationAlert = nil
+                        }
                     }
+                ),
+                presenting: viewModel.reorganizationAlert
+            ) { _ in
+                Button("OK") {
+                    viewModel.reorganizationAlert = nil
                 }
-            )
-        ) {
-            Button("Show in Finder") {
-                viewModel.showFailedTrashItemsInFinder()
+            } message: { alert in
+                Text(alert.message)
             }
-            Button("Dismiss", role: .cancel) {
-                viewModel.dismissTrashAlert()
-            }
-        } message: {
-            Text(viewModel.trashAlertDetail)
-        }
-        .alert(
-            viewModel.trashDecisions.first.map { TrashDecisionPrompt(decision: $0).title } ?? "",
-            isPresented: Binding(
-                get: { !viewModel.trashDecisions.isEmpty },
-                // Every dismissal goes through a button (Escape triggers Cancel), and
-                // each answers exactly the decision it was shown for; a setter that also
-                // answered would consume the next queued decision.
-                set: { _ in }
-            )
-        ) {
-            Button(TrashDecisionPrompt.deleteTitle, role: .destructive) {
-                viewModel.answerTrashDecisionDelete()
-            }
-            Button("Cancel", role: .cancel) {
-                viewModel.answerTrashDecisionCancel()
-            }
-        } message: {
-            if let decision = viewModel.trashDecisions.first {
-                Text(TrashDecisionPrompt(decision: decision).message)
-            }
-        }
-        .confirmationDialog(
-            "Reorganize library?",
-            isPresented: Binding(
-                get: { viewModel.reorganizationConfirmation != nil },
-                set: { isPresented in
-                    if !isPresented {
-                        viewModel.cancelReorganizationConfirmation()
-                    }
-                }
-            ),
-            titleVisibility: .visible,
-            presenting: viewModel.reorganizationConfirmation
-        ) { _ in
-            Button("Reorganize", role: .destructive) {
-                viewModel.confirmReorganization()
-            }
-            Button("Cancel", role: .cancel) {
-                viewModel.cancelReorganizationConfirmation()
-            }
-        } message: { confirmation in
-            Text(confirmation.summaryText)
-        }
-        .alert(
-            viewModel.reorganizationAlert?.title ?? "",
-            isPresented: Binding(
-                get: { viewModel.reorganizationAlert != nil },
-                set: { isPresented in
-                    if !isPresented {
-                        viewModel.reorganizationAlert = nil
-                    }
-                }
-            ),
-            presenting: viewModel.reorganizationAlert
-        ) { _ in
-            Button("OK") {
-                viewModel.reorganizationAlert = nil
-            }
-        } message: { alert in
-            Text(alert.message)
-        }
     }
 }
 

@@ -209,16 +209,28 @@ nonisolated enum VideoFaceReader {
             let embedding: FaceEmbedding
             let recognisable: Bool
         }
-        let readings = frames.enumerated().flatMap { frame, faces in
-            faces.enumerated().map { face, detected in
-                (quality: detected.quality, reading: Reading(
+        // Spelled out with its types: as one chain it took the compiler 0.9 s on every build.
+        var ranked: [(quality: Float, reading: Reading)] = []
+        for (frame, faces) in frames.enumerated() {
+            for (face, detected) in faces.enumerated() {
+                let reading = Reading(
                     frame: frame, face: face, embedding: detected.embedding,
                     recognisable: FaceRecognisability.isRecognisable(detected.embedding)
-                ))
+                )
+                ranked.append((detected.quality, reading))
             }
         }
-        .sorted { ($0.quality, -$0.reading.frame, -$0.reading.face) > ($1.quality, -$1.reading.frame, -$1.reading.face) }
-        .map(\.reading)
+        // Sharpest first; among equals, the earlier frame, then the earlier face.
+        ranked.sort { lhs, rhs in
+            if lhs.quality != rhs.quality {
+                return lhs.quality > rhs.quality
+            }
+            if lhs.reading.frame != rhs.reading.frame {
+                return lhs.reading.frame < rhs.reading.frame
+            }
+            return lhs.reading.face < rhs.reading.face
+        }
+        let readings: [Reading] = ranked.map(\.reading)
         var people: [[Reading]] = []
         for reading in readings {
             var best: (person: Int, likeness: Float)?
