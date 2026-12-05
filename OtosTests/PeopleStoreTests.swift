@@ -871,7 +871,10 @@ struct PeopleStoreTests {
             let catalog = try ReferenceShapedCatalog.make(in: directory, scale: 1)
             let queue = try makeTestDatabaseQueue(path: catalog.databaseURL.path(percentEncoded: false))
             try await queue.write { db in
-                let ids = try Row.fetchAll(db, sql: "SELECT e.id, f.person_id FROM face_embedding e JOIN face f USING (library_root_id, relative_path, face_index)")
+                let ids = try Row.fetchAll(db, sql: """
+                SELECT e.id, f.person_id FROM face_embedding e
+                JOIN face f USING (library_root_id, relative_path, face_index)
+                """)
                 let update = try db.makeStatement(sql: "UPDATE face_embedding SET embedding = ? WHERE id = ?")
                 var generator = SplitMix64(seed: 5)
                 for row in ids {
