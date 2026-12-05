@@ -59,9 +59,12 @@ published release without publishing anything CI has not passed (ADR 0059).
 3. `Release` starts on the push to `main`. `script/release.sh` builds, signs, packages and
    launch-checks while CI runs, then waits for that commit's `CI gate` (`script/ci-gate.sh`)
    and publishes only on success. The `release` environment admits only `main`.
-4. The Build Cache workflow, on every push to `main`, builds the tests from the restored
-   caches and saves them, and saves the resolved Swift packages alone under their pins, which
-   the release restores. CI's shards only restore.
+4. The Build Cache workflow, on every push to `main`, builds the tests into an empty
+   compilation cache and saves it with the lint tools and the resolved Swift packages, and
+   saves the packages alone under their pins, which the release restores. CI's shards only
+   restore. The store starts empty so it holds one commit's compile jobs: restored and saved
+   again on every push it kept every earlier commit's too, and grew to 3.1 GB, two minutes of
+   every shard's restore (2026-12-05).
 5. The disk image is compressed with LZFSE (`ULFO`) instead of zlib at level 9.
 
 ## Consequences
