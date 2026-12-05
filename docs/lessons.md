@@ -6,6 +6,14 @@ here.
 
 ## Rules learned
 
+- A long SwiftUI modifier chain type-checks in seconds, on one core of every build that
+  compiles it: `ContentView.body` took 12.6 s until it was split into a view property and two
+  `ViewModifier`s. Find such code with `-Xfrontend -warn-long-function-bodies=200
+  -Xfrontend -warn-long-expression-type-checking=200`
+  (`docs/research/2026-12-05-ci-build-time.md`).
+- A cache that is restored, added to and saved again grows forever: Build Cache's compilation
+  store reached 3.1 GB and slowed every shard's compile, not only its restore. Build a saved
+  cache from empty.
 - Core Image decodes HLG to display light, BT.2100's OOTF applied (HLG 0.38 → 0.129, 0.75 →
   1.00, 1.0 → 4.93 over reference white): a gain in scene light, as the camera look's, is the
   gain to the power 1.2 in the light the sliders act on (ADR 0076).
