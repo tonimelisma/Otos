@@ -33,7 +33,7 @@ jobs:
       max-parallel: 2
       matrix:
         # By hand: the one suite asked for. Weekly: the suites that have flaked.
-        suite: ${{ fromJSON(github.event_name == 'schedule' && '["StallReproductionTests", "RemovableVolumeMonitorLiveDiskImageTests", "MediaOperationCoordinatorTests", "CatalogProjectionShownFirstTests", "EditedVideoExportTests"]' || format('["{0}"]', inputs.suite)) }}
+        suite: ${{ fromJSON(github.event_name == 'schedule' && '["StallReproductionTests", "RemovableVolumeMonitorLiveDiskImageTests", "MediaOperationCoordinatorTests", "CatalogProjectionShownFirstTests", "EditedVideoExportTests", "DevelopCensusTests"]' || format('["{0}"]', inputs.suite)) }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -8,13 +8,13 @@ import Testing
 @Suite(.testScope)
 struct DevelopCensusTests {
     // Validates: ENR-016
-    /// A RAW develop on a lane is counted while its lane runs it, under its lane's name, and is
-    /// no longer counted once it has ended.
+    /// A RAW develop on a lane is counted under its lane's name while its lane runs it. The count
+    /// is the whole process's, which other suites' develops share, so the test asserts only
+    /// what its own held develop makes true: at least one.
     @Test func aDevelopIsCountedWhileItsLaneRunsIt() async throws {
         let directory = try makeTestDirectory()
         let raw = directory.appending(path: "held.dng")
         try RAWFixtures.writeDarkScene(to: raw)
-        let before = DevelopCensus.snapshot[.interactive, default: 0]
         let release = DispatchSemaphore(value: 0)
         let (running, began) = AsyncStream.makeStream(of: Int.self)
         let user = Task {
@@ -30,7 +30,7 @@ struct DevelopCensusTests {
         }
         release.signal()
         try await user.value
-        #expect(counted >= before + 1)
+        #expect(counted >= 1)
         #expect(DevelopCensus.beside(.background, in: [.interactive: 1, .edit: 2]) == "edit:2,interactive:1")
         #expect(DevelopCensus.beside(.interactive, in: [.interactive: 1]) == "none")
     }

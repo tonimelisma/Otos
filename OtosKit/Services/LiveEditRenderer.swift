@@ -220,22 +220,26 @@ actor LiveEditRenderer {
         at point: CGPoint,
         shown: EditRecipe
     ) throws -> (temperature: Double, tint: Double) {
-        let developed = try counted { try developedImage(url, recipe: shown) }
-        let geometry = EditGeometry(recipe: shown, developedSize: developed.extent.size)
-        let location = geometry.developedPoint(atEditedFraction: point)
-        guard let photo = open else {
-            throw ImageRenderer.RenderError.renderFailed
-        }
-        switch photo.source {
-        case let .raw(filter):
-            filter.neutralLocation = CGPoint(
-                x: developed.extent.minX + location.x,
-                y: developed.extent.minY + location.y
-            )
-            return (Double(filter.neutralTemperature), Double(filter.neutralTint))
-        case let .image(image, _), let .frame(image, _, _):
-            let sample = try sampledColor(image, at: location)
-            return try relativeWhiteBalanceNeutralizing(sample)
+        // Counted whole: the image `developedImage` returns is lazy, and the pixels are read
+        // when the neutral is solved or sampled below.
+        try counted {
+            let developed = try developedImage(url, recipe: shown)
+            let geometry = EditGeometry(recipe: shown, developedSize: developed.extent.size)
+            let location = geometry.developedPoint(atEditedFraction: point)
+            guard let photo = open else {
+                throw ImageRenderer.RenderError.renderFailed
+            }
+            switch photo.source {
+            case let .raw(filter):
+                filter.neutralLocation = CGPoint(
+                    x: developed.extent.minX + location.x,
+                    y: developed.extent.minY + location.y
+                )
+                return (Double(filter.neutralTemperature), Double(filter.neutralTint))
+            case let .image(image, _), let .frame(image, _, _):
+                let sample = try sampledColor(image, at: location)
+                return try relativeWhiteBalanceNeutralizing(sample)
+            }
         }
     }
 
