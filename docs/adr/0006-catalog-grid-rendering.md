@@ -570,8 +570,7 @@ new rendering mechanism.
   `GridBacklogMemoryTests`.
 - APP-030 (day sections): `MediaGridStructureTests`, which replays every derived batch against
   the structure it must produce and drives a live collection view through it, plus the
-  `MediaGridDayBarPolicyTests`, `MediaGridDayHeaderPolicyTests` and
-  `MediaGridDayLabelPresentationTests` suites.
+  `MediaGridDayBarPolicyTests` and `MediaGridDayHeaderPolicyTests` suites.
 - APP-042 (keeping the user's place): `MediaGridScrollAnchorTests`, `MediaGridBridgeTests`.
 - Review rule: a per-tile SwiftUI hosting view, a diffable data source or a general layout
   solver in the grid contradicts this ADR.

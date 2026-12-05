@@ -119,8 +119,11 @@ struct DecodeBudgetMachineTests {
     }
 
     /// A decode costs the pixels its format decodes at for the asked long edge: a JPEG at the
-    /// smallest half that covers it, a HEIC at the asked size, anything else whole.
-    @Test func aDecodeCostsThePixelsItDecodesAt() {
+    /// smallest half that covers it, a HEIC at the asked size, anything else whole. A render
+    /// holds its decode and the rendering it makes, which waits while its preview is encoded;
+    /// the whole route is charged what it was measured to hold: 87 MB for a 12 MP JPEG at 2,560
+    /// pixels (peaks 86–92 MB), and the thumbnail route what its decode costs.
+    @Test func aDecodeAndARenderCostWhatTheyHold() {
         let preview = ThumbnailStore.previewMaxPixelSize
         // 4,032 is less than twice 2,560: a 12 MP JPEG decodes whole.
         #expect(DecodeCost.bytes(width: 4032, height: 3024, longEdge: preview, decoding: .scaledByHalves) == 4032 * 3024 * 4)
@@ -137,14 +140,15 @@ struct DecodeBudgetMachineTests {
         #expect(DecodeCost.Decoding(type: .heic) == .atAskedSize)
         #expect(DecodeCost.Decoding(type: .png) == .whole)
         #expect(DecodeCost.Decoding(type: nil) == .whole)
-    }
 
-    /// A render holds its decode and the rendering it makes, which waits while its preview is
-    /// encoded.
-    @Test func aRenderHoldsItsDecodeAndItsRendering() {
-        let preview = ThumbnailStore.previewMaxPixelSize
         #expect(DecodeCost.renderBytes(width: 4032, height: 3024, longEdge: preview, decoding: .scaledByHalves)
             == 4032 * 3024 * 4 + 2560 * 1920 * 4)
+
+        let phone = OriginalRouteTests.jpeg(4032, 3024)
+        #expect(DecodeCost.renderBytes(phone, longEdge: preview, route: .wholeDrawn)
+            == 4032 * 3024 * 4 + 4032 * 3024 * 3 / 2 + 2560 * 1920 * 4)
+        #expect(DecodeCost.renderBytes(OriginalRouteTests.jpeg(6000, 4000), longEdge: preview, route: .thumbnail)
+            == DecodeCost.renderBytes(width: 6000, height: 4000, longEdge: preview, decoding: .scaledByHalves))
     }
 
     // Validates: ENR-016
@@ -190,17 +194,6 @@ struct OriginalRouteTests {
         let heic = OriginalHeader(width: 4032, height: 3024, orientation: 1, decoding: .atAskedSize)
         #expect(OriginalRoute.of(heic, longEdge: preview, recipe: .neutral) == .thumbnail)
         #expect(OriginalRoute.of(nil, longEdge: preview, recipe: .neutral) == .thumbnail)
-    }
-
-    /// The whole route is charged what it was measured to hold: 87 MB for a 12 MP JPEG at
-    /// 2,560 pixels (peaks 86–92 MB).
-    @Test func aWholeRouteIsChargedWhatItHolds() {
-        let preview = ThumbnailStore.previewMaxPixelSize
-        let phone = Self.jpeg(4032, 3024)
-        #expect(DecodeCost.renderBytes(phone, longEdge: preview, route: .wholeDrawn)
-            == 4032 * 3024 * 4 + 4032 * 3024 * 3 / 2 + 2560 * 1920 * 4)
-        #expect(DecodeCost.renderBytes(Self.jpeg(6000, 4000), longEdge: preview, route: .thumbnail)
-            == DecodeCost.renderBytes(width: 6000, height: 4000, longEdge: preview, decoding: .scaledByHalves))
     }
 
     /// A turned JPEG drawn whole comes out upright at the asked size, its pixels where Image

@@ -11,29 +11,9 @@ import Testing
 @MainActor
 struct CatalogWindowViewModelMediaItemMenuTests {
     // Validates: APP-037
-    @Test func contextClickOutsideSelectionSelectsOnlyTheHit() async throws {
-        let workspace = MenuRecordingWorkspace()
-        let model = makeMenuModel(workspace: workspace)
-        let ids = try makeIDs(count: 4)
-        model.applyState(menuWindowState(ids: ids))
-        let controller = MediaGridViewController()
-        _ = controller.view
-        controller.selectionHandlers = .from(model)
-        controller.contextMenu = model.makeMediaItemContextMenu
-        controller.receive(model.state.mediaGrid)
-        try await awaitGridShows(controller, model.state.mediaGrid)
-        _ = model.applyGridClick(hit: ids[0], modifiers: [], orderedIDs: ids)
-        _ = model.applyGridClick(hit: ids[1], modifiers: [.command], orderedIDs: ids)
-
-        let menu = controller.collectionView.onContextMenu?(IndexPath(item: 3, section: 0))
-
-        #expect(menu != nil)
-        #expect(model.gridSelection.selection == [ids[3]])
-        #expect(model.currentTargetFileURLs == [ids[3].fileURL])
-    }
-
-    // Validates: APP-037
-    @Test func contextClickInsideSelectionKeepsIt() async throws {
+    /// A context click inside the selection keeps it and targets it; one outside the
+    /// selection selects only the item hit and targets it.
+    @Test func aContextClickKeepsTheSelectionItHitsAndOtherwiseSelectsOnlyTheHit() async throws {
         let workspace = MenuRecordingWorkspace()
         let model = makeMenuModel(workspace: workspace)
         let ids = try makeIDs(count: 4)
@@ -47,11 +27,17 @@ struct CatalogWindowViewModelMediaItemMenuTests {
         _ = model.applyGridClick(hit: ids[0], modifiers: [], orderedIDs: ids)
         _ = model.applyGridClick(hit: ids[2], modifiers: [.shift], orderedIDs: ids)
 
-        let menu = controller.collectionView.onContextMenu?(IndexPath(item: 1, section: 0))
+        let inside = controller.collectionView.onContextMenu?(IndexPath(item: 1, section: 0))
 
-        #expect(menu != nil)
+        #expect(inside != nil)
         #expect(model.gridSelection.selection == Set(ids[0 ... 2]))
         #expect(model.currentTargetFileURLs == ids[0 ... 2].map(\.fileURL))
+
+        let outside = controller.collectionView.onContextMenu?(IndexPath(item: 3, section: 0))
+
+        #expect(outside != nil)
+        #expect(model.gridSelection.selection == [ids[3]])
+        #expect(model.currentTargetFileURLs == [ids[3].fileURL])
     }
 
     // Validates: APP-037

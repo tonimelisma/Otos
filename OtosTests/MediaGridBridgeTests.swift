@@ -296,92 +296,99 @@ struct MediaGridBridgeTests {
     // MARK: - Structural apply policy truth table (ARC-023)
 
     // Validates: ARC-023
-    @Test func structuralApplyPolicyAnimatesSmallInserts() {
-        let previous = makeGrid(scope: .allMedia, paths: ["a.jpg", "b.jpg", "c.jpg"]).orderedAssetIDs
-        let smallInsert = makeGrid(scope: .allMedia, paths: ["a.jpg", "b.jpg", "c.jpg", "d.jpg"]).orderedAssetIDs
-        let policy = MediaGridStructuralApplyPolicy.summarize(
-            previous: MediaGridStructure(orderedIDs: previous),
-            next: MediaGridStructure(orderedIDs: smallInsert),
-            descriptorChanged: false
-        )
-        #expect(policy.animatingDifferences)
-        #expect(!policy.usesReloadDataFallback)
-        #expect(!policy.reorderOnly)
-    }
+    /// A small insert animates without the reload fallback, and a same-descriptor reorder animates
+    /// as reorder-only at any scale, even at the reload threshold, where it is not a large apply.
+    @Test func structuralApplyPolicyAnimatesSmallInsertsAndSameDescriptorReorders() {
+        do {
+            let previous = makeGrid(scope: .allMedia, paths: ["a.jpg", "b.jpg", "c.jpg"]).orderedAssetIDs
+            let smallInsert = makeGrid(scope: .allMedia, paths: ["a.jpg", "b.jpg", "c.jpg", "d.jpg"]).orderedAssetIDs
+            let policy = MediaGridStructuralApplyPolicy.summarize(
+                previous: MediaGridStructure(orderedIDs: previous),
+                next: MediaGridStructure(orderedIDs: smallInsert),
+                descriptorChanged: false
+            )
+            #expect(policy.animatingDifferences)
+            #expect(!policy.usesReloadDataFallback)
+            #expect(!policy.reorderOnly)
+        }
 
-    @Test func structuralApplyPolicyAnimatesSameDescriptorReorderAtAnyScale() {
-        let previous = makeGrid(scope: .allMedia, paths: ["a.jpg", "b.jpg", "c.jpg"]).orderedAssetIDs
-        let reordered = [previous[2], previous[1], previous[0]]
-        let small = MediaGridStructuralApplyPolicy.summarize(
-            previous: MediaGridStructure(orderedIDs: previous),
-            next: MediaGridStructure(orderedIDs: reordered),
-            descriptorChanged: false
-        )
-        #expect(small.reorderOnly)
-        #expect(small.animatingDifferences)
-        #expect(!small.usesReloadDataFallback)
+        do {
+            let previous = makeGrid(scope: .allMedia, paths: ["a.jpg", "b.jpg", "c.jpg"]).orderedAssetIDs
+            let reordered = [previous[2], previous[1], previous[0]]
+            let small = MediaGridStructuralApplyPolicy.summarize(
+                previous: MediaGridStructure(orderedIDs: previous),
+                next: MediaGridStructure(orderedIDs: reordered),
+                descriptorChanged: false
+            )
+            #expect(small.reorderOnly)
+            #expect(small.animatingDifferences)
+            #expect(!small.usesReloadDataFallback)
 
-        let largePaths = (0 ..< MediaGridStructuralApplyPolicy.reloadDataFallbackChangedItemThreshold)
-            .map { "asset-\($0).jpg" }
-        let largePrevious = makeGrid(scope: .allMedia, paths: largePaths).orderedAssetIDs
-        let largeReordered = Array(largePrevious.reversed())
-        let large = MediaGridStructuralApplyPolicy.summarize(
-            previous: MediaGridStructure(orderedIDs: largePrevious),
-            next: MediaGridStructure(orderedIDs: largeReordered),
-            descriptorChanged: false
-        )
-        #expect(large.reorderOnly)
-        #expect(!large.largeApply)
-        #expect(large.animatingDifferences)
-        #expect(!large.usesReloadDataFallback)
-    }
-
-    @Test func structuralApplyPolicyFallsBackForDescriptorChangedReorder() {
-        let previous = makeGrid(scope: .allMedia, paths: ["a.jpg", "b.jpg", "c.jpg"]).orderedAssetIDs
-        let reordered = [previous[2], previous[1], previous[0]]
-        let policy = MediaGridStructuralApplyPolicy.summarize(
-            previous: MediaGridStructure(orderedIDs: previous),
-            next: MediaGridStructure(orderedIDs: reordered),
-            descriptorChanged: true
-        )
-        #expect(policy.reorderOnly)
-        #expect(!policy.animatingDifferences)
-        #expect(policy.usesReloadDataFallback)
-    }
-
-    @Test func structuralApplyPolicyFallsBackForLargeMembershipChange() {
-        let largeApply = makeGrid(
-            scope: .allMedia,
-            paths: (0 ..< MediaGridStructuralApplyPolicy.reloadDataFallbackChangedItemThreshold).map { "asset-\($0).jpg" }
-        ).orderedAssetIDs
-        let policy = MediaGridStructuralApplyPolicy.summarize(
-            previous: .empty,
-            next: MediaGridStructure(orderedIDs: largeApply),
-            descriptorChanged: false
-        )
-        #expect(policy.largeApply)
-        #expect(!policy.animatingDifferences)
-        #expect(policy.usesReloadDataFallback)
+            let largePaths = (0 ..< MediaGridStructuralApplyPolicy.reloadDataFallbackChangedItemThreshold)
+                .map { "asset-\($0).jpg" }
+            let largePrevious = makeGrid(scope: .allMedia, paths: largePaths).orderedAssetIDs
+            let largeReordered = Array(largePrevious.reversed())
+            let large = MediaGridStructuralApplyPolicy.summarize(
+                previous: MediaGridStructure(orderedIDs: largePrevious),
+                next: MediaGridStructure(orderedIDs: largeReordered),
+                descriptorChanged: false
+            )
+            #expect(large.reorderOnly)
+            #expect(!large.largeApply)
+            #expect(large.animatingDifferences)
+            #expect(!large.usesReloadDataFallback)
+        }
     }
 
     // Validates: ARC-023
-    /// Leaving a large grid for a small one is as large an apply as the reverse: the
-    /// animated diff would remove every item of the grid on screen.
-    @Test func structuralApplyPolicyFallsBackWhenALargeGridShrinksToASmallOne() {
-        let largePrevious = makeGrid(
-            scope: .allMedia,
-            paths: (0 ..< MediaGridStructuralApplyPolicy.reloadDataFallbackChangedItemThreshold).map { "asset-\($0).jpg" }
-        ).orderedAssetIDs
-        let small = makeGrid(scope: .allMedia, paths: ["other-a.jpg", "other-b.jpg"]).orderedAssetIDs
-        let policy = MediaGridStructuralApplyPolicy.summarize(
-            previous: MediaGridStructure(orderedIDs: largePrevious),
-            next: MediaGridStructure(orderedIDs: small),
-            descriptorChanged: true
-        )
-        #expect(policy.removedCount == largePrevious.count)
-        #expect(policy.largeApply)
-        #expect(!policy.animatingDifferences)
-        #expect(policy.usesReloadDataFallback)
+    /// The reload fallback replaces the animated diff for a reorder under a changed descriptor, for
+    /// a large membership change, and for a large grid shrinking to a small one: leaving a large grid
+    /// is as large an apply as the reverse, since the animated diff would remove every item on screen.
+    @Test func structuralApplyPolicyFallsBackForDescriptorChangesAndLargeApplies() {
+        do {
+            let previous = makeGrid(scope: .allMedia, paths: ["a.jpg", "b.jpg", "c.jpg"]).orderedAssetIDs
+            let reordered = [previous[2], previous[1], previous[0]]
+            let policy = MediaGridStructuralApplyPolicy.summarize(
+                previous: MediaGridStructure(orderedIDs: previous),
+                next: MediaGridStructure(orderedIDs: reordered),
+                descriptorChanged: true
+            )
+            #expect(policy.reorderOnly)
+            #expect(!policy.animatingDifferences)
+            #expect(policy.usesReloadDataFallback)
+        }
+
+        do {
+            let largeApply = makeGrid(
+                scope: .allMedia,
+                paths: (0 ..< MediaGridStructuralApplyPolicy.reloadDataFallbackChangedItemThreshold).map { "asset-\($0).jpg" }
+            ).orderedAssetIDs
+            let policy = MediaGridStructuralApplyPolicy.summarize(
+                previous: .empty,
+                next: MediaGridStructure(orderedIDs: largeApply),
+                descriptorChanged: false
+            )
+            #expect(policy.largeApply)
+            #expect(!policy.animatingDifferences)
+            #expect(policy.usesReloadDataFallback)
+        }
+
+        do {
+            let largePrevious = makeGrid(
+                scope: .allMedia,
+                paths: (0 ..< MediaGridStructuralApplyPolicy.reloadDataFallbackChangedItemThreshold).map { "asset-\($0).jpg" }
+            ).orderedAssetIDs
+            let small = makeGrid(scope: .allMedia, paths: ["other-a.jpg", "other-b.jpg"]).orderedAssetIDs
+            let policy = MediaGridStructuralApplyPolicy.summarize(
+                previous: MediaGridStructure(orderedIDs: largePrevious),
+                next: MediaGridStructure(orderedIDs: small),
+                descriptorChanged: true
+            )
+            #expect(policy.removedCount == largePrevious.count)
+            #expect(policy.largeApply)
+            #expect(!policy.animatingDifferences)
+            #expect(policy.usesReloadDataFallback)
+        }
     }
 
     // Validates: APP-042

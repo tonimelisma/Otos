@@ -11,30 +11,23 @@ import Testing
 @Suite(.testScope)
 struct FileMaterializationTests {
     // Validates: ARC-034
-    @Test func localFileIsMaterialized() throws {
+    /// A freshly written local file has its bytes on disk, so it is materialized and never a
+    /// dataless placeholder; a path with no file is unknown.
+    @Test func aLocalFileIsMaterializedAndAMissingOneUnknown() throws {
         let directory = try makeTestDirectory()
-
         let file = directory.appending(path: "local.bin")
         try Data([0x01, 0x02, 0x03]).write(to: file)
 
-        // A freshly written local file has its bytes on disk, so it is never a
-        // dataless placeholder.
         #expect(FileMaterialization.status(of: file) == .materialized)
+        #expect(FileMaterialization.status(of: directory.appending(path: "missing.bin")) == .unknown)
     }
 
-    @Test func missingFileIsUnknown() {
-        let missing = FileManager.default.temporaryDirectory
-            .appending(path: "otos-missing-\(UUID().uuidString).bin")
-
-        #expect(FileMaterialization.status(of: missing) == .unknown)
-    }
-
-    /// Returns before the poll loop ever runs, so nothing here awaits real time: no
-    /// `Task.sleep`, no deadline, nothing that can race scheduler load.
-    @Test func alreadyMaterializedSkipsPolling() async {
-        let url = URL(fileURLWithPath: "/tmp/otos-already-materialized-\(UUID().uuidString).jpg")
-        let result = await FileMaterialization.materialize(
-            url,
+    /// A file already materialized, and one whose initial request fails synchronously, both
+    /// return before the poll loop ever runs, so nothing here awaits real time.
+    @Test func anAnswerKnownBeforeTheFirstWaitSkipsPolling() async {
+        let local = URL(fileURLWithPath: "/tmp/otos-already-materialized-\(UUID().uuidString).jpg")
+        let materialized = await FileMaterialization.materialize(
+            local,
             providers: FileMaterializationProviders(
                 status: { _ in .materialized },
                 request: { _ in Issue.record("should not request a download when already materialized") },
@@ -42,16 +35,13 @@ struct FileMaterializationTests {
                 changes: noAttributeChanges
             )
         )
-        #expect(result.outcome == .alreadyMaterialized)
-        #expect(result.rerequestCount == 0)
-    }
+        #expect(materialized.outcome == .alreadyMaterialized)
+        #expect(materialized.rerequestCount == 0)
 
-    /// Also returns before the poll loop: the initial request fails synchronously.
-    @Test func initialRequestFailureSkipsPolling() async {
-        let url = URL(fileURLWithPath: "/tmp/otos-request-failure-\(UUID().uuidString).jpg")
+        let refused = URL(fileURLWithPath: "/tmp/otos-request-failure-\(UUID().uuidString).jpg")
         struct ProbeError: Error {}
-        let result = await FileMaterialization.materialize(
-            url,
+        let failed = await FileMaterialization.materialize(
+            refused,
             providers: FileMaterializationProviders(
                 status: { _ in .dataless },
                 request: { _ in throw ProbeError() },
@@ -59,8 +49,8 @@ struct FileMaterializationTests {
                 changes: noAttributeChanges
             )
         )
-        #expect(result.outcome == .requestFailed)
-        #expect(result.rerequestCount == 0)
+        #expect(failed.outcome == .requestFailed)
+        #expect(failed.rerequestCount == 0)
     }
 
     // Validates: ENR-008
@@ -261,44 +251,29 @@ struct FileMaterializationTests {
 /// driven by synthetic instants built with `Instant.advanced(by:)` off a single real
 /// sample — no waiting, ever.
 struct MaterializationWakeDecisionTests {
-    @Test func datalessBeforeNextRetryWaits() {
+    /// A dataless file waits until its next re-request is due and re-requests at or past it;
+    /// a status that cannot be read stops the polling.
+    @Test func aWakeWaitsRetriesOrStopsByTheStatusAndTheRetryDue() {
         let now = ContinuousClock().now
-        #expect(
-            FileMaterialization.materializationWakeDecision(
-                now: now,
-                nextRetry: now.advanced(by: .milliseconds(1)),
-                status: .dataless
-            ) == .waitMore
-        )
-    }
-
-    @Test func datalessAtOrPastNextRetryRetriesNow() {
-        let now = ContinuousClock().now
-        #expect(
-            FileMaterialization.materializationWakeDecision(
-                now: now,
-                nextRetry: now,
-                status: .dataless
-            ) == .retryNow
-        )
-        #expect(
-            FileMaterialization.materializationWakeDecision(
-                now: now.advanced(by: .milliseconds(1)),
-                nextRetry: now,
-                status: .dataless
-            ) == .retryNow
-        )
-    }
-
-    @Test func unknownStatusStopsPolling() {
-        let now = ContinuousClock().now
-        #expect(
-            FileMaterialization.materializationWakeDecision(
-                now: now,
-                nextRetry: now,
-                status: .unknown
-            ) == .statusUnavailable
-        )
+        struct Case {
+            let name: String
+            let wake: ContinuousClock.Instant
+            let status: FileMaterializationStatus
+            let expected: MaterializationWakeDecision
+            init(_ name: String, _ wake: ContinuousClock.Instant, _ status: FileMaterializationStatus, _ expected: MaterializationWakeDecision) {
+                (self.name, self.wake, self.status, self.expected) = (name, wake, status, expected)
+            }
+        }
+        let cases: [Case] = [
+            Case("dataless before the retry", now.advanced(by: .milliseconds(-1)), .dataless, .waitMore),
+            Case("dataless at the retry", now, .dataless, .retryNow),
+            Case("dataless past the retry", now.advanced(by: .milliseconds(1)), .dataless, .retryNow),
+            Case("unknown at the retry", now, .unknown, .statusUnavailable),
+        ]
+        for testCase in cases {
+            let decision = FileMaterialization.materializationWakeDecision(now: testCase.wake, nextRetry: now, status: testCase.status)
+            #expect(decision == testCase.expected, "\(testCase.name)")
+        }
     }
 }
 

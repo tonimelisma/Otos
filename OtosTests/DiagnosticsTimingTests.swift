@@ -3,26 +3,23 @@ import Foundation
 import Testing
 
 struct DiagnosticsTimingTests {
-    @Test func instantOverloadIncludesWholeSecondsNotJustFractional() {
+    /// Elapsed milliseconds count whole seconds as well as the fraction, both as a number and
+    /// as the text a log line carries.
+    @Test func elapsedMillisecondsIncludeWholeSeconds() {
         let clock = ContinuousClock()
         let start = clock.now
-        let end = start.advanced(by: .seconds(2) + .milliseconds(500))
-        #expect(DiagnosticsTiming.milliseconds(from: start, to: end) == 2500)
-    }
-
-    @Test func elapsedMillisecondsHelperNoLongerDropsWholeSeconds() {
-        let clock = ContinuousClock()
-        let start = clock.now
-        let end = start.advanced(by: .seconds(3) + .milliseconds(200))
-        #expect(elapsedMilliseconds(from: start, to: end) == "3200")
+        #expect(DiagnosticsTiming.milliseconds(from: start, to: start.advanced(by: .seconds(2) + .milliseconds(500))) == 2500)
+        #expect(elapsedMilliseconds(from: start, to: start.advanced(by: .seconds(3) + .milliseconds(200))) == "3200")
     }
 }
 
 struct IntentToPaintMeasurementTests {
-    /// A newer intent closes the pending one as abandoned rather than leaving
-    /// its interval open: an abandoned navigation must never read as a hung one.
+    /// An intent-to-paint measurement ends only with the paint of its own scope: a newer intent
+    /// closes the pending one as abandoned rather than leaving its interval open (an abandoned
+    /// navigation must never read as a hung one), and a pane's surface completes the measurement
+    /// of its scope and no other.
     @MainActor
-    @Test func newerIntentAbandonsPendingMeasurement() {
+    @Test func aMeasurementEndsOnlyWithThePaintOfItsOwnScope() {
         let monitor = MainRunLoopStallMonitor()
         let path = LibraryRootPath(rawValue: "/tmp/Lib")
         #expect(!monitor.beginIntentToPaint(scope: .allMedia))
@@ -30,6 +27,11 @@ struct IntentToPaintMeasurementTests {
         #expect(!monitor.completeIntentToPaint(appliedScope: .allMedia))
         #expect(monitor.completeIntentToPaint(appliedScope: .library(path)))
         #expect(!monitor.beginIntentToPaint(scope: .allMedia), "a completed intent leaves nothing to abandon")
+
+        let paneMonitor = MainRunLoopStallMonitor()
+        paneMonitor.beginIntentToPaint(scope: .people)
+        #expect(!paneMonitor.completeIntentToPaint(appliedScope: .places, surface: "placesMap"))
+        #expect(paneMonitor.completeIntentToPaint(appliedScope: .people, surface: "people"))
     }
 
     /// A scope drawn by a pane in place of the grid has a surface, and its paint is
@@ -51,13 +53,5 @@ struct IntentToPaintMeasurementTests {
         #expect(!state.detailSurfaceHasContent, "People claims nothing before its first build")
         state.resolvedSidebarSelection = .allMedia
         #expect(!state.detailSurfaceHasContent, "the grid ends its own measurement")
-    }
-
-    @MainActor
-    @Test func aPaneSurfaceCompletesTheMeasurementOfItsScope() {
-        let monitor = MainRunLoopStallMonitor()
-        monitor.beginIntentToPaint(scope: .people)
-        #expect(!monitor.completeIntentToPaint(appliedScope: .places, surface: "placesMap"))
-        #expect(monitor.completeIntentToPaint(appliedScope: .people, surface: "people"))
     }
 }

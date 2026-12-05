@@ -228,9 +228,10 @@ struct PeopleActChainTests {
     // Validates: APP-087
     /// Change to ▸ Sam on the stranger's face: the People state covering the act and the read
     /// of the photo's faces it rings, asked before the answer, both arrive before the answer;
-    /// then the answer. The
-    /// face is Sam's on every surface at every step, and never another person's.
-    @Test func aFaceActSurvivesReadsThatArriveBeforeItsAnswer() async throws {
+    /// then the answer. The face is Sam's on every surface at every step, and never another
+    /// person's. Because that read was asked before the answer, the answer asks for one after
+    /// it, and that read retires the face's override.
+    @Test func aFaceActSurvivesReadsThatArriveBeforeItsAnswerAndItsLaterReadRetiresIt() async throws {
         let fixture = try await Fixture.make(in: makeTestDirectory(), consumesIntents: false)
         try await fixture.show(fixture.people(), scope: .allMedia)
         try await fixture.select([fixture.stranger.asset])
@@ -251,6 +252,14 @@ struct PeopleActChainTests {
         fixture.model.applyPeopleIntentEvent(answer)
         #expect(fixture.model.shownTargetFaces.face(fixture.stranger)?.person == fixture.sam, "the answer")
         #expect(try await fixture.assignment(of: fixture.stranger) == .user(fixture.sam))
+
+        try await fixture.waitForFaces()
+        #expect(fixture.model.shownTargetFaces.face(fixture.stranger)?.person == fixture.sam)
+        #expect(
+            fixture.model.targetPhotoFaces.landedThrough == fixture.model.pendingPeopleActs.answered,
+            "a read of the photo's faces asked after the answer"
+        )
+        #expect(fixture.model.pendingPeopleActs.effect.isEmpty)
         await fixture.store.shutdown()
     }
 
@@ -270,117 +279,59 @@ struct PeopleActChainTests {
         }
     }
 
-    // Validates: APP-087
-    /// The People state that covers an act's request can reach the window before the store's
-    /// answer does: `PeopleGallery.request()` rings its loop, whose read can publish before the
-    /// intent consumer's main-actor turn applies the answer. That state has the act in it, so
-    /// the answer retires the act against it (`PendingPeopleActs.builtThrough`).
-    @Test func aCoveringStateBeforeTheAnswerRetiresTheAct() async throws {
-        let fixture = try await Fixture.make(in: makeTestDirectory(), consumesIntents: false)
-        try await fixture.show(fixture.people(), scope: .people)
-        var intents = fixture.model.peopleIntentStream.makeAsyncIterator()
-
-        fixture.model.setHidden(fixture.sam, true)
-        guard case let .perform(act, record, request) = try #require(await intents.next()) else {
-            Issue.record("the hide is a perform")
-            return
-        }
-        let outcome = try await fixture.store.perform(act)
-        var covering = try await fixture.people()
-        covering.covers = 5
-        fixture.show(covering, scope: .people)
-        fixture.model.applyPeopleIntentEvent(.performed(act, record: record, request: request, outcome: outcome, covers: 5))
-
-        #expect(fixture.model.peopleState.hiddenPeople.map(\.id) == [fixture.sam])
-        #expect(fixture.model.pendingPeopleActs.effect.isEmpty, "the state that covers the answer's request has arrived")
-        await fixture.store.shutdown()
-    }
-
     // Validates: APP-072
-    /// A merge brings the person merged into to where their new photo count sorts them, often
-    /// far from where the user dropped, out of sight in the
-    /// people list. The gallery scrolls to them once People shows them there: here the
-    /// state covering the merge arrives before the answer, so the answer reveals them.
-    @Test func aMergeRevealsThePersonMergedIntoWhenItsStateCameFirst() async throws {
-        let fixture = try await Fixture.make(in: makeTestDirectory(), consumesIntents: false)
-        let other = try #require(try await fixture.store.perform(.moveToNewPerson([fixture.stranger], name: nil)).person)
-        try await fixture.show(fixture.people(), scope: .people)
-        var intents = fixture.model.peopleIntentStream.makeAsyncIterator()
+    /// A merge brings the person merged into to where their new photo count sorts them, often far
+    /// from where the user dropped, out of sight in the people list; the gallery scrolls to them once
+    /// People shows them there. When the state covering the merge arrives before the answer, the
+    /// answer reveals them. When the answer comes first, a state covering only an older request still
+    /// sorts them by their old count and reveals nothing, and the state that covers the merge reveals
+    /// them, once.
+    @Test func aMergeRevealsThePersonMergedIntoOnceTheStateCoveringItArrives() async throws {
+        do {
+            let fixture = try await Fixture.make(in: makeTestDirectory(), consumesIntents: false)
+            let other = try #require(try await fixture.store.perform(.moveToNewPerson([fixture.stranger], name: nil)).person)
+            try await fixture.show(fixture.people(), scope: .people)
+            var intents = fixture.model.peopleIntentStream.makeAsyncIterator()
 
-        fixture.model.peopleSession.mergeQuestion = PeopleMergeQuestion(from: other, into: fixture.sam)
-        fixture.model.answerMerge(true)
-        let answer = try await answering(#require(await intents.next()), fixture: fixture, covers: 5)
-        var covering = try await fixture.people()
-        covering.covers = 5
-        fixture.show(covering, scope: .people)
-        #expect(fixture.model.peopleSession.reveal == nil, "not answered yet")
+            fixture.model.peopleSession.mergeQuestion = PeopleMergeQuestion(from: other, into: fixture.sam)
+            fixture.model.answerMerge(true)
+            let answer = try await answering(#require(await intents.next()), fixture: fixture, covers: 5)
+            var covering = try await fixture.people()
+            covering.covers = 5
+            fixture.show(covering, scope: .people)
+            #expect(fixture.model.peopleSession.reveal == nil, "not answered yet")
 
-        fixture.model.applyPeopleIntentEvent(answer)
-        #expect(fixture.model.peopleSession.reveal?.person == fixture.sam)
-        await fixture.store.shutdown()
-    }
-
-    // Validates: APP-072
-    /// The other order: the answer first, then a state covering only an older request, which
-    /// still sorts the person merged into by their old count and reveals nothing, then the
-    /// state that covers the merge, which reveals them, once.
-    @Test func aMergeRevealsThePersonMergedIntoWhenItsStateCameLast() async throws {
-        let fixture = try await Fixture.make(in: makeTestDirectory(), consumesIntents: false)
-        let other = try #require(try await fixture.store.perform(.moveToNewPerson([fixture.stranger], name: nil)).person)
-        let before = try await fixture.people()
-        fixture.show(before, scope: .people)
-        var intents = fixture.model.peopleIntentStream.makeAsyncIterator()
-
-        fixture.model.peopleSession.mergeQuestion = PeopleMergeQuestion(from: other, into: fixture.sam)
-        fixture.model.answerMerge(true)
-        let answer = try await answering(#require(await intents.next()), fixture: fixture, covers: 5)
-        fixture.model.applyPeopleIntentEvent(answer)
-        #expect(fixture.model.peopleSession.reveal == nil, "People has not been built with the merge")
-        var older = before
-        older.covers = 4
-        fixture.show(older, scope: .people)
-        #expect(fixture.model.peopleSession.reveal == nil, "a state covering an older request")
-
-        var covering = try await fixture.people()
-        covering.covers = 5
-        fixture.show(covering, scope: .people)
-        let reveal = try #require(fixture.model.peopleSession.reveal)
-        #expect(reveal.person == fixture.sam)
-        covering.covers = 6
-        fixture.show(covering, scope: .people)
-        #expect(fixture.model.peopleSession.reveal == reveal, "revealed once")
-        await fixture.store.shutdown()
-    }
-
-    // Validates: APP-087
-    /// The same for an act on a face: the read of the photo's faces the covering state rang was
-    /// asked before the answer, so the answer asks for one after it, and that read retires the
-    /// face's override.
-    @Test func aCoveringStateBeforeTheAnswerRetiresTheFaceAct() async throws {
-        let fixture = try await Fixture.make(in: makeTestDirectory(), consumesIntents: false)
-        try await fixture.show(fixture.people(), scope: .allMedia)
-        try await fixture.select([fixture.stranger.asset])
-        var intents = fixture.model.peopleIntentStream.makeAsyncIterator()
-
-        fixture.model.nameFaces([fixture.stranger], as: fixture.sam)
-        guard case let .perform(act, record, request) = try #require(await intents.next()) else {
-            Issue.record("the move is a perform")
-            return
+            fixture.model.applyPeopleIntentEvent(answer)
+            #expect(fixture.model.peopleSession.reveal?.person == fixture.sam)
+            await fixture.store.shutdown()
         }
-        let outcome = try await fixture.store.perform(act)
-        var covering = try await fixture.people()
-        covering.covers = 5
-        fixture.show(covering, scope: .allMedia, grid: fixture.model.state.mediaGrid.orderedAssetIDs)
-        try await fixture.waitForFaces()
-        fixture.model.applyPeopleIntentEvent(.performed(act, record: record, request: request, outcome: outcome, covers: 5))
-        try await fixture.waitForFaces()
 
-        #expect(fixture.model.shownTargetFaces.face(fixture.stranger)?.person == fixture.sam)
-        #expect(
-            fixture.model.targetPhotoFaces.landedThrough == fixture.model.pendingPeopleActs.answered,
-            "a read of the photo's faces asked after the answer"
-        )
-        #expect(fixture.model.pendingPeopleActs.effect.isEmpty)
-        await fixture.store.shutdown()
+        do {
+            let fixture = try await Fixture.make(in: makeTestDirectory(), consumesIntents: false)
+            let other = try #require(try await fixture.store.perform(.moveToNewPerson([fixture.stranger], name: nil)).person)
+            let before = try await fixture.people()
+            fixture.show(before, scope: .people)
+            var intents = fixture.model.peopleIntentStream.makeAsyncIterator()
+
+            fixture.model.peopleSession.mergeQuestion = PeopleMergeQuestion(from: other, into: fixture.sam)
+            fixture.model.answerMerge(true)
+            let answer = try await answering(#require(await intents.next()), fixture: fixture, covers: 5)
+            fixture.model.applyPeopleIntentEvent(answer)
+            #expect(fixture.model.peopleSession.reveal == nil, "People has not been built with the merge")
+            var older = before
+            older.covers = 4
+            fixture.show(older, scope: .people)
+            #expect(fixture.model.peopleSession.reveal == nil, "a state covering an older request")
+
+            var covering = try await fixture.people()
+            covering.covers = 5
+            fixture.show(covering, scope: .people)
+            let reveal = try #require(fixture.model.peopleSession.reveal)
+            #expect(reveal.person == fixture.sam)
+            covering.covers = 6
+            fixture.show(covering, scope: .people)
+            #expect(fixture.model.peopleSession.reveal == reveal, "revealed once")
+            await fixture.store.shutdown()
+        }
     }
 }

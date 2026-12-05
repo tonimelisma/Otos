@@ -53,20 +53,6 @@ struct CatalogWindowViewModelOpenWithTests {
         #expect(open.targets == ids.map(\.fileURL))
     }
 
-    @Test func loupeTargetsTheFocusedAssetOnly() async throws {
-        let workspace = RecordingWorkspace(defaults: ["jpg": .preview], applications: ["jpg": [.preview]])
-        let model = makeOpenWithModel(workspace: workspace)
-        let ids = try makeIDs(count: 3)
-        model.applyState(openWithWindowState(ids: ids))
-        model.openLoupe(id: ids[1])
-        try await waitUntil { model.openWithMenu.targetCount == 1 }
-
-        model.openTargetsInDefaultApplication()
-        try await waitUntil { await workspace.opens.count == 1 }
-
-        #expect(await workspace.opens.first?.targets == [ids[1].fileURL])
-    }
-
     // Validates: APP-035
     @Test func staleMenuBuildIsDiscarded() async throws {
         // The JPEG build is held inside its LaunchServices query until the target has

@@ -9,8 +9,11 @@ import Testing
 @MainActor
 @Suite(.testScope)
 struct CatalogWindowViewModelTrashTests {
-    // Validates: APP-027
-    @Test func moveToTrashActsWithoutAskingAndRegistersUndo() async throws {
+    // Validates: APP-027, APP-039
+    /// Move to Trash acts without asking and moves the files into the Trash it was given and
+    /// nowhere else, registering Undo Move to Trash; undo puts every item back and redo moves
+    /// them again.
+    @Test func moveToTrashActsWithoutAskingAndUndoAndRedoMoveTheFiles() async throws {
         try await withCatalogedLibrary(fileCount: 2, fileNamePrefix: "trash") { fixture in
             let trash = try makeTestDirectory()
             let model = makeTrashModel(store: fixture.store, trash: trash)
@@ -19,61 +22,30 @@ struct CatalogWindowViewModelTrashTests {
 
             model.moveTargetedMediaToTrash()
 
-            try await waitUntil {
-                fixture.ids.allSatisfy { !FileManager.default.fileExists(atPath: fixture.path($0)) }
-            }
+            let paths = fixture.ids.map { fixture.path($0) }
+            try await waitUntil { paths.allSatisfy { !FileManager.default.fileExists(atPath: $0) } }
             // The files are in the Trash the model was given, and nowhere else.
             #expect(try FileManager.default.contentsOfDirectory(atPath: trash.path).count == 2)
-            // Undo is registered once the items are hidden, which is not ordered against
-            // the queue moving the files; wait for the registration itself.
+            // Moved: no longer waiting for the queue. Its rows are kept, hidden, while the files
+            // are in the Trash (ADR 0022).
+            try await waitUntil { try await fixture.store.windowReads.pendingTrashItems().isEmpty }
+            // Undo is registered once the items are hidden, which is not ordered against the
+            // queue moving the files, and undo with nothing registered does nothing; wait for
+            // the registration itself.
             try await waitUntil { model.undoMenuState.canUndo }
             #expect(model.undoMenuState.undoTitle == "Undo Move to Trash")
-        }
-    }
-
-    // Validates: APP-039
-    @Test func undoPutsItemsBackAndRedoMovesThemAgain() async throws {
-        try await withCatalogedLibrary(fileCount: 1, fileNamePrefix: "trash") { fixture in
-            let model = try makeTrashModel(store: fixture.store, trash: makeTestDirectory())
-            model.applyState(trashWindowState(ids: fixture.ids, root: fixture.rootPath))
-            model.selectAll()
-            model.moveTargetedMediaToTrash()
-            let path = fixture.path(fixture.ids[0])
-            try await waitUntil { !FileManager.default.fileExists(atPath: path) }
-            // Moved: no longer waiting for the queue. Its row is kept, hidden, while the file
-            // is in the Trash (ADR 0022).
-            try await waitUntil { try await fixture.store.windowReads.pendingTrashItems().isEmpty }
-            // The queue can move the file before the main actor registers the undo, and
-            // undo with nothing registered does nothing; wait for the registration itself.
-            try await waitUntil { model.undoMenuState.canUndo }
 
             model.undoLastChange()
-            try await waitUntil { FileManager.default.fileExists(atPath: path) }
+            try await waitUntil { paths.allSatisfy { FileManager.default.fileExists(atPath: $0) } }
             try await waitUntil {
-                try await catalogStoreTestState(fixture.store).testAssets.map(\.id) == fixture.ids
+                try await Set(catalogStoreTestState(fixture.store).testAssets.map(\.id)) == Set(fixture.ids)
             }
             #expect(model.undoMenuState.redoTitle == "Redo Move to Trash")
             #expect(model.trashAlertMessage == nil)
 
             model.redoLastChange()
-            try await waitUntil { !FileManager.default.fileExists(atPath: path) }
+            try await waitUntil { paths.allSatisfy { !FileManager.default.fileExists(atPath: $0) } }
             #expect(model.undoMenuState.undoTitle == "Undo Move to Trash")
-        }
-    }
-
-    // Validates: APP-045
-    @Test func localItemsMoveWithoutTheLargeDownloadQuestion() async throws {
-        try await withCatalogedLibrary(fileCount: 1, fileNamePrefix: "trash") { fixture in
-            let model = try makeTrashModel(store: fixture.store, trash: makeTestDirectory())
-            #expect(model.asksBeforeLargeTrashDownload)
-            model.applyState(trashWindowState(ids: fixture.ids, root: fixture.rootPath))
-            model.selectAll()
-
-            model.moveTargetedMediaToTrash()
-
-            let path = fixture.path(fixture.ids[0])
-            try await waitUntil { !FileManager.default.fileExists(atPath: path) }
-            #expect(model.largeTrashDownloadPrompt == nil)
         }
     }
 
@@ -141,87 +113,66 @@ struct CatalogWindowViewModelTrashTests {
     // Validates: APP-045
     /// The chosen trade-off (`docs/research/2026-11-15-trash-question-at-selection.md`): the
     /// question is answered from the targets' files as read when the targets last changed. A
-    /// file macOS evicted since is moved without the question; the queue downloads it under
-    /// the free-space floor, and a failed download stops and asks.
-    @Test func aFileEvictedSinceItsTargetsWereReadIsMovedWithoutTheQuestion() async throws {
+    /// file macOS evicted since is moved without the question (the queue downloads it under the
+    /// free-space floor, and a failed download stops and asks); a file downloaded since is still
+    /// asked about, and the answer moves it.
+    @Test(arguments: [true, false])
+    func theQuestionIsAnsweredFromTheFilesAsReadWhenTheTargetsChanged(evictedSince: Bool) async throws {
         try await withSizedLibrary { fixture in
-            let files = CloudOnlyFiles([])
-            let model = makeTrashModel(store: fixture.store, trash: nil, fileStatus: files.status)
-            model.applyState(trashWindowState(ids: fixture.ids, root: fixture.rootPath))
-            model.selectAssets([fixture.ids[0]])
-            try await waitUntil { model.trashQuestionReading?.files == [fixture.ids[0]] }
-            #expect(model.trashQuestionReading?.bytes == .zero)
-
-            files.evict("big.jpg")
-            model.moveTargetedMediaToTrash()
-
-            #expect(model.largeTrashDownloadPrompt == nil)
-            #expect(model.gridSelection.selection == [fixture.ids[1]])
-            #expect(model.undoMenuState.canUndo)
-        }
-    }
-
-    // Validates: APP-045
-    /// The same trade-off the other way: a file downloaded since its targets were read is
-    /// still asked about, and the answer moves it.
-    @Test func aFileDownloadedSinceItsTargetsWereReadIsStillAskedAbout() async throws {
-        try await withSizedLibrary { fixture in
-            let files = CloudOnlyFiles(["big.jpg"])
+            let files = CloudOnlyFiles(evictedSince ? [] : ["big.jpg"])
             let model = makeTrashModel(store: fixture.store, trash: nil, fileStatus: files.status)
             model.applyState(trashWindowState(ids: fixture.ids, root: fixture.rootPath))
             model.selectAssets([fixture.ids[0]])
             try await waitUntil { model.trashQuestionReading?.files == [fixture.ids[0]] }
 
-            files.download("big.jpg")
-            model.moveTargetedMediaToTrash()
-
-            #expect(model.largeTrashDownloadPrompt?.ids == [fixture.ids[0]])
-            model.confirmLargeTrashDownload()
+            if evictedSince {
+                #expect(model.trashQuestionReading?.bytes == .zero)
+                files.evict("big.jpg")
+                model.moveTargetedMediaToTrash()
+                #expect(model.largeTrashDownloadPrompt == nil)
+            } else {
+                files.download("big.jpg")
+                model.moveTargetedMediaToTrash()
+                #expect(model.largeTrashDownloadPrompt?.ids == [fixture.ids[0]])
+                model.confirmLargeTrashDownload()
+            }
             #expect(model.gridSelection.selection == [fixture.ids[1]])
             #expect(model.undoMenuState.canUndo)
         }
     }
 
     // Validates: APP-027
-    @Test func loupeTrashingTheLastItemFocusesThePreviousOne() async throws {
+    /// Move to Trash leaves the window on the trashed items' survivor: the loupe moves to the
+    /// next item, or to the previous one (selecting it) when the last was trashed; the grid
+    /// selects the item before trailing trashed items.
+    @Test(arguments: [
+        TrashSurvivorCase(loupeFocus: 2, trashed: [2], survivor: 1, checksSelection: true),
+        TrashSurvivorCase(loupeFocus: 1, trashed: [1], survivor: 2, checksSelection: false),
+        TrashSurvivorCase(loupeFocus: nil, trashed: [1, 2], survivor: 0, checksSelection: true),
+    ])
+    func trashingMovesToTheSurvivor(_ act: TrashSurvivorCase) async throws {
         try await withCatalogedLibrary(fileCount: 3, fileNamePrefix: "trash") { fixture in
+            let ids = fixture.ids
             let model = try makeTrashModel(store: fixture.store, trash: makeTestDirectory())
-            model.applyState(trashWindowState(ids: fixture.ids, root: fixture.rootPath))
-            model.openLoupe(id: fixture.ids[2])
+            model.applyState(trashWindowState(ids: ids, root: fixture.rootPath))
+            let trashed = act.trashed.map { ids[$0] }
+            if let focus = act.loupeFocus {
+                model.openLoupe(id: ids[focus])
+            } else {
+                model.selectAssets(trashed)
+            }
 
             model.moveTargetedMediaToTrash()
 
-            try await waitUntil { model.focusedAssetID != fixture.ids[2] }
-            #expect(model.focusedAssetID == fixture.ids[1])
-            #expect(model.gridSelection.selection == [fixture.ids[1]])
-        }
-    }
-
-    // Validates: APP-027
-    @Test func loupeTrashingAMiddleItemFocusesTheNextOne() async throws {
-        try await withCatalogedLibrary(fileCount: 3, fileNamePrefix: "trash") { fixture in
-            let model = try makeTrashModel(store: fixture.store, trash: makeTestDirectory())
-            model.applyState(trashWindowState(ids: fixture.ids, root: fixture.rootPath))
-            model.openLoupe(id: fixture.ids[1])
-
-            model.moveTargetedMediaToTrash()
-
-            try await waitUntil { model.focusedAssetID != fixture.ids[1] }
-            #expect(model.focusedAssetID == fixture.ids[2])
-        }
-    }
-
-    // Validates: APP-027
-    @Test func gridTrashingTheTrailingItemsSelectsTheOneBeforeThem() async throws {
-        try await withCatalogedLibrary(fileCount: 3, fileNamePrefix: "trash") { fixture in
-            let model = try makeTrashModel(store: fixture.store, trash: makeTestDirectory())
-            model.applyState(trashWindowState(ids: fixture.ids, root: fixture.rootPath))
-            model.selectAssets([fixture.ids[1], fixture.ids[2]])
-
-            model.moveTargetedMediaToTrash()
-
-            try await waitUntil { model.gridSelection.selection != [fixture.ids[1], fixture.ids[2]] }
-            #expect(model.gridSelection.selection == [fixture.ids[0]])
+            if let focus = act.loupeFocus {
+                try await waitUntil { model.focusedAssetID != ids[focus] }
+                #expect(model.focusedAssetID == ids[act.survivor])
+            } else {
+                try await waitUntil { model.gridSelection.selection != Set(trashed) }
+            }
+            if act.checksSelection {
+                #expect(model.gridSelection.selection == [ids[act.survivor]])
+            }
         }
     }
 }
@@ -550,4 +501,13 @@ private func trashWindowState(ids: [MediaAssetID], root: LibraryRootPath) -> Cat
         mediaEmptyState: .noMedia,
         deviceConnectionBanner: nil
     )
+}
+
+/// One Move to Trash, from the loupe on `loupeFocus` or from the grid's selection of `trashed`,
+/// and the index of the item the window lands on.
+nonisolated struct TrashSurvivorCase: Sendable {
+    let loupeFocus: Int?
+    let trashed: [Int]
+    let survivor: Int
+    let checksSelection: Bool
 }

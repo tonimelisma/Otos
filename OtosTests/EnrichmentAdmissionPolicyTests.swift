@@ -9,22 +9,18 @@ struct EnrichmentAdmissionPolicyTests {
         enrichCount: 2, enrichBytes: 2 * 1024 * 1024, videoEnrichCount: 2
     )
 
-    @Test func aBackgroundVideoWaitsBehindTheVideoCap() {
-        let candidate = EnrichmentAdmissionPolicy.Candidate(sourceSize: 1024 * 1024, isVideo: true, isViewportOrDevice: false)
-        let admission = EnrichmentAdmissionPolicy.production.canDispatchEnrichment(candidate: candidate, inFlight: busyWithTwoVideos)
-        guard case .failure(.videoEnrichCap) = admission else {
-            Issue.record("expected the video cap, got \(admission)")
-            return
-        }
-    }
-
     // Validates: ENR-009
-    @Test func aVideoOnScreenIsNeverHeldByTheVideoCap() {
-        let candidate = EnrichmentAdmissionPolicy.Candidate(sourceSize: 1024 * 1024, isVideo: true, isViewportOrDevice: true)
+    /// With two background videos reading, the video cap holds back another background video
+    /// and admits one on screen.
+    @Test(arguments: [false, true])
+    func theVideoCapHoldsOnlyABackgroundVideo(onScreen: Bool) {
+        let candidate = EnrichmentAdmissionPolicy.Candidate(sourceSize: 1024 * 1024, isVideo: true, isViewportOrDevice: onScreen)
         let admission = EnrichmentAdmissionPolicy.production.canDispatchEnrichment(candidate: candidate, inFlight: busyWithTwoVideos)
-        guard case .success = admission else {
-            Issue.record("expected admission, got \(admission)")
-            return
+        switch (onScreen, admission) {
+        case (false, .failure(.videoEnrichCap)), (true, .success):
+            break
+        default:
+            Issue.record("on screen \(onScreen): got \(admission)")
         }
     }
 }

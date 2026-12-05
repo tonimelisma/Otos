@@ -60,34 +60,36 @@ struct MediaGridStructureRemovalTests {
         }
     }
 
-    @Test func aRemovalInsideDaysFollowsTheRemovedPositions() throws {
-        let shown = Self.grid([5, 8, 3, 6])
-        #expect(MediaGridStructure(grid: shown).keysAreUnique)
-        try Self.expectFollowsTheRemoval(shown, shown.hiding([Self.id(0), Self.id(7), Self.id(9), Self.id(21)]))
-    }
-
     // Validates: ARC-023
-    /// A day losing its every photo is gone, and a removal from the unknown-date run
-    /// keeps that run's section.
-    @Test func aDayLeftEmptyIsDroppedAndTheUnknownRunKeepsItsSection() throws {
-        let shown = Self.grid([2, 3, 2], unknownLast: 3)
-        let hidden = shown.hiding([Self.id(2), Self.id(3), Self.id(4), Self.id(8)])
-        try Self.expectFollowsTheRemoval(shown, hidden)
-        let followed = MediaGridStructure(grid: hidden, following: MediaGridStructure(grid: shown))
-        #expect(followed.sections.map(\.items.count) == [2, 2, 2])
-        #expect(followed.sections.last?.key == .day(nil))
-    }
+    /// A removal is followed incrementally exactly as a fresh build would make it: inside days; when
+    /// a day loses its every photo it is gone, while a removal from the unknown-date run keeps that
+    /// run's section; removing every photo leaves the one empty ungrouped section; and an order with no
+    /// day buckets (any sort but Date) stays one ungrouped section.
+    @Test func aRemovalFollowsTheRemovedPositionsInDaysAndOutOfThem() throws {
+        do {
+            let shown = Self.grid([5, 8, 3, 6])
+            #expect(MediaGridStructure(grid: shown).keysAreUnique)
+            try Self.expectFollowsTheRemoval(shown, shown.hiding([Self.id(0), Self.id(7), Self.id(9), Self.id(21)]))
+        }
 
-    /// Removing every photo leaves the one empty ungrouped section a fresh build makes.
-    @Test func removingEveryPhotoLeavesTheEmptyGrid() throws {
-        let shown = Self.grid([2, 2])
-        try Self.expectFollowsTheRemoval(shown, shown.hiding(Set((0 ..< 4).map(Self.id))))
-    }
+        do {
+            let shown = Self.grid([2, 3, 2], unknownLast: 3)
+            let hidden = shown.hiding([Self.id(2), Self.id(3), Self.id(4), Self.id(8)])
+            try Self.expectFollowsTheRemoval(shown, hidden)
+            let followed = MediaGridStructure(grid: hidden, following: MediaGridStructure(grid: shown))
+            #expect(followed.sections.map(\.items.count) == [2, 2, 2])
+            #expect(followed.sections.last?.key == .day(nil))
+        }
 
-    /// An order with no day buckets (any sort but Date) is one ungrouped section.
-    @Test func anUngroupedOrderFollowsTheRemoval() throws {
-        let shown = CatalogMediaGridState(scope: .allMedia, orderedAssetIDs: (0 ..< 20).map(Self.id))
-        try Self.expectFollowsTheRemoval(shown, shown.hiding([Self.id(3), Self.id(19)]))
+        do {
+            let shown = Self.grid([2, 2])
+            try Self.expectFollowsTheRemoval(shown, shown.hiding(Set((0 ..< 4).map(Self.id))))
+        }
+
+        do {
+            let shown = CatalogMediaGridState(scope: .allMedia, orderedAssetIDs: (0 ..< 20).map(Self.id))
+            try Self.expectFollowsTheRemoval(shown, shown.hiding([Self.id(3), Self.id(19)]))
+        }
     }
 
     /// A day met twice in the order (never under Date sort) has no batch; removing what

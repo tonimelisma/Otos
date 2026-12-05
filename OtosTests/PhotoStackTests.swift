@@ -102,18 +102,6 @@ struct PhotoStackTests {
         #expect(result.grid.files(reachedThrough: id("DSC1.ARW")) == [id("DSC1.ARW")])
     }
 
-    // Validates: APP-075
-    /// A filter that leaves one member shows it as an ordinary photo, and a filter that hides
-    /// the key shows the other member.
-    @Test func aStackWithOneMemberPresentIsNotOneHere() throws {
-        let pair = try #require(stacks([candidate("DSC1.ARW", .raw), candidate("DSC1.JPG", .image)]).first)
-        let result = PhotoStackCollapse.collapse(
-            ids: [id("DSC1.ARW")], dayBuckets: [], coordinates: [], stacks: CatalogStacks([pair]), expanded: []
-        )
-        #expect(result.ids == [id("DSC1.ARW")])
-        #expect(result.grid == .empty)
-    }
-
     // Validates: APP-076
     /// A collapsed pair is one photo and is not marked; expanded, each file
     /// shows its own type.
@@ -260,10 +248,19 @@ struct PhotoStackTests {
     }
 
     // Validates: APP-075
-    /// A burst with one frame present is no burst here, even when that frame is an expanded
-    /// pair whose two files are both present: the pair is one frame, so the burst neither
-    /// collapses its files to one tile nor carries Move to Trash to frames the scope hides.
-    @Test func aBurstWithOneFramePresentIsNotOneHereThoughThatFrameIsTwoFiles() throws {
+    /// A stack with one member present is no stack here. A filter that leaves one member of a
+    /// pair shows it as an ordinary photo. A burst with one frame present is no burst, even
+    /// when that frame is an expanded pair whose two files are both present: the pair is one
+    /// frame, so the burst neither collapses its files to one tile nor carries Move to Trash to
+    /// frames the scope hides.
+    @Test func aStackWithOneMemberPresentIsNotOneHere() throws {
+        let lone = try #require(stacks([candidate("DSC1.ARW", .raw), candidate("DSC1.JPG", .image)]).first)
+        let alone = PhotoStackCollapse.collapse(
+            ids: [id("DSC1.ARW")], dayBuckets: [], coordinates: [], stacks: CatalogStacks([lone]), expanded: []
+        )
+        #expect(alone.ids == [id("DSC1.ARW")])
+        #expect(alone.grid == .empty)
+
         let found = stacks([
             frame("IMG_1.DNG", .raw, burst: nil, at: 1), frame("IMG_1.JPG", at: 1), frame("IMG_2.JPG", at: 2),
             frame("IMG_3.JPG", at: 3),

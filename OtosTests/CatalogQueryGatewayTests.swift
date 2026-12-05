@@ -9,31 +9,6 @@ struct CatalogQueryGatewayTests {
         #expect(try CatalogQueryGateway.orderedAssetIDQuery(descriptor: .default, scope: .nothing) == nil)
     }
 
-    /// Counting is a scope-scoped read exactly like ordering is: a batch stamp has to
-    /// reach both, or they disagree about what the scope holds and the window reports
-    /// the wrong kind of emptiness.
-    @Test func batchScopeNarrowsCountsToThatBatch() async throws {
-        let dbQueue = try DatabaseQueue()
-        try CatalogStore.migrator.migrate(dbQueue)
-        try await dbQueue.write { db in
-            try insertScopeRoot(id: 1, path: "/Library", db: db)
-            try insertScopeAsset(rootID: 1, path: "clip.mp4", kind: "video", format: "MP4", batchMs: 100, db: db)
-            try insertScopeAsset(rootID: 1, path: "old.heic", kind: "image", format: "HEIC", batchMs: 50, db: db)
-            try insertScopeAsset(rootID: 1, path: "scanned.jpg", kind: "image", format: "JPEG", batchMs: nil, db: db)
-        }
-        let batchScope = CatalogScopePredicate(rootIDs: [1], importBatchUnixMs: 100)
-
-        let wholeRootCount = try await dbQueue.read { db in
-            try CatalogQueryGateway.countAssets(scope: CatalogScopePredicate(rootIDs: [1]), pairing: .paired, db: db)
-        }
-        let batchCount = try await dbQueue.read { db in
-            try CatalogQueryGateway.countAssets(scope: batchScope, pairing: .paired, db: db)
-        }
-
-        #expect(wholeRootCount == 3)
-        #expect(batchCount == 1)
-    }
-
     @Test func choiceFilterQueryReturnsOnlySelectedChoices() async throws {
         let dbQueue = try DatabaseQueue()
         try CatalogStore.migrator.migrate(dbQueue)

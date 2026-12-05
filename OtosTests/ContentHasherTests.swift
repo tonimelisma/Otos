@@ -7,8 +7,11 @@ import Testing
 @Suite(.testScope)
 struct ContentHasherTests {
     // Validates: ENR-013
-    @Test func fipsVectorsAndDigestRoundTrip() throws {
-        // FIPS 180 examples: the empty message, "abc", and the 448-bit two-block message.
+    /// A file's streamed digest is SHA-1's: the FIPS 180 examples (the empty message, "abc" and
+    /// the 448-bit two-block message) hash to their published values and round-trip through
+    /// `ContentDigest(data:)`, and at every chunk boundary the streamed digest equals a one-shot
+    /// hash of the same bytes.
+    @Test func theStreamedDigestIsSHA1AtEveryChunkBoundary() throws {
         let vectors: [(Data, String)] = [
             (Data(), "da39a3ee5e6b4b0d3255bfef95601890afd80709"),
             (Data("abc".utf8), "a9993e364706816aba3e25717850c26c9cd0d89d"),
@@ -27,9 +30,7 @@ struct ContentHasherTests {
             #expect(digest.hexString == expectedHex)
             #expect(try #require(ContentDigest(data: digest.data)) == digest)
         }
-    }
 
-    @Test func fileStreamingMatchesSingleUpdateAtChunkBoundaries() throws {
         let lengths = [0, 1, ContentHasher.chunkSize - 1, ContentHasher.chunkSize,
                        ContentHasher.chunkSize + 1, ContentHasher.chunkSize * 2 + 123]
         for length in lengths {

@@ -273,7 +273,9 @@ of merged PRs. That information belongs in the PR and its comments.
   `Otos/`, `OtosKit/`, `Otos.xcodeproj/` or `Config/` changed. That gate skipped the shards
   only when the PR's CI passed this exact tree, and ran them otherwise. The installed app
   installs it by Sparkle within the hour (`release` skill, ADR 0059, ADR 0062, ADR 0070).
-- The weekly runs: CI on `main` every Tuesday; Capture The App (every view on a generated
+- The weekly runs: CI on `main` every Tuesday, which also compiles and runs the weekly tests
+  (`#if !OTOS_SKIP_WEEKLY_TESTS`: benchmarks, memory, scale, live, frozen migrations, extra
+  seeds), left out of pull requests (ADR 0078); Capture The App (every view on a generated
   library) and Repeat A Suite (the suites in `docs/lessons.md` that have flaked) every Wednesday.
   A red weekly run is fixed first.
 - The cloud sessions' GitHub proxy refuses tag pushes, branch deletion and GraphQL: use the REST

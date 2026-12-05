@@ -469,35 +469,36 @@ struct ImmichClientTests {
     }
 
     // Validates: APP-066
-    /// A ranged read's status is judged when its headers arrive: a server that ignores
-    /// `Range` and starts sending the whole file (a 200) is refused at once, and its
-    /// transfer cancelled before the body is received.
-    @Test func aRangedReadAnsweredInFullIsRefusedAtItsHeaders() async throws {
-        let transfer = HeldTransfer(status: 200)
-        let client = try ImmichClient(
-            server: #require(URL(string: "http://range-full.test")), session: transfer.session(host: "range-full.test")
-        )
-        let result = await withCheckedContinuation { (settled: CheckedContinuation<Result<Data, any Error>, Never>) in
-            _ = client.originalRange(assetID: "a", token: "tok", offset: 0, length: 100) { settled.resume(returning: $0) }
+    /// A ranged read's status is judged when its headers arrive: a 206 is the range asked for
+    /// and its body is the read, while a server that ignores `Range` and starts sending the
+    /// whole file (a 200) is refused at once and its transfer cancelled before the body is
+    /// received.
+    @Test func aRangedReadIsItsBodyOnlyWhenTheServerAnswersPartially() async throws {
+        do {
+            let body = Data((0 ..< 100).map { UInt8($0) })
+            let session = ImmichStubProtocol.session(host: "range-partial.test") { request, _ in
+                #expect(request.value(forHTTPHeaderField: "Range") == "bytes=10-109")
+                return (206, body)
+            }
+            let client = try ImmichClient(server: #require(URL(string: "http://range-partial.test")), session: session)
+            let result = await withCheckedContinuation { (settled: CheckedContinuation<Result<Data, any Error>, Never>) in
+                _ = client.originalRange(assetID: "a", token: "tok", offset: 10, length: 100) { settled.resume(returning: $0) }
+            }
+            #expect(try result.get() == body)
         }
-        #expect(throws: ImmichClientError.refused(status: 200)) { try result.get() }
-        try await waitUntil { transfer.stopped }
-        #expect(transfer.range == "bytes=0-99")
-    }
 
-    // Validates: APP-066
-    /// A 206 is the range asked for: its body is the read.
-    @Test func aRangedReadAnsweredPartiallyIsItsBody() async throws {
-        let body = Data((0 ..< 100).map { UInt8($0) })
-        let session = ImmichStubProtocol.session(host: "range-partial.test") { request, _ in
-            #expect(request.value(forHTTPHeaderField: "Range") == "bytes=10-109")
-            return (206, body)
+        do {
+            let transfer = HeldTransfer(status: 200)
+            let client = try ImmichClient(
+                server: #require(URL(string: "http://range-full.test")), session: transfer.session(host: "range-full.test")
+            )
+            let result = await withCheckedContinuation { (settled: CheckedContinuation<Result<Data, any Error>, Never>) in
+                _ = client.originalRange(assetID: "a", token: "tok", offset: 0, length: 100) { settled.resume(returning: $0) }
+            }
+            #expect(throws: ImmichClientError.refused(status: 200)) { try result.get() }
+            try await waitUntil { transfer.stopped }
+            #expect(transfer.range == "bytes=0-99")
         }
-        let client = try ImmichClient(server: #require(URL(string: "http://range-partial.test")), session: session)
-        let result = await withCheckedContinuation { (settled: CheckedContinuation<Result<Data, any Error>, Never>) in
-            _ = client.originalRange(assetID: "a", token: "tok", offset: 10, length: 100) { settled.resume(returning: $0) }
-        }
-        #expect(try result.get() == body)
     }
 
     // Validates: APP-066
@@ -541,18 +542,21 @@ struct ImmichClientTests {
         #expect(seen.map(\.received) == seen.map(\.received).sorted())
     }
 
-    // Validates: APP-063
-    /// The token round-trips through the Keychain under a service only this test uses,
-    /// and the test removes its item.
-    @Test func aSessionTokenRoundTripsThroughTheKeychain() throws {
-        let store = ImmichKeychainSessionStore(service: "net.melisma.Otos.tests.immich-session.\(UUID().uuidString)")
-        let account = DeviceIdentity(rawValue: "immich:https://photos.example.com#user-1")
-        defer { try? store.deleteToken(for: account) }
-        #expect(try store.token(for: account) == nil)
-        try store.saveToken("first", for: account)
-        try store.saveToken("second", for: account)
-        #expect(try store.token(for: account) == "second")
-        try store.deleteToken(for: account)
-        #expect(try store.token(for: account) == nil)
-    }
+    // Weekly (ADR 0078): pull requests leave it out of the build.
+    #if !OTOS_SKIP_WEEKLY_TESTS
+        // Validates: APP-063
+        /// The token round-trips through the Keychain under a service only this test uses,
+        /// and the test removes its item.
+        @Test func aSessionTokenRoundTripsThroughTheKeychain() throws {
+            let store = ImmichKeychainSessionStore(service: "net.melisma.Otos.tests.immich-session.\(UUID().uuidString)")
+            let account = DeviceIdentity(rawValue: "immich:https://photos.example.com#user-1")
+            defer { try? store.deleteToken(for: account) }
+            #expect(try store.token(for: account) == nil)
+            try store.saveToken("first", for: account)
+            try store.saveToken("second", for: account)
+            #expect(try store.token(for: account) == "second")
+            try store.deleteToken(for: account)
+            #expect(try store.token(for: account) == nil)
+        }
+    #endif
 }

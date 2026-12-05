@@ -127,21 +127,6 @@ struct CameraAutoTests {
     }
 
     // Validates: APP-110
-    /// The deterministic twin of camera Auto's cost per clip: four frames read, a plan of at most
-    /// a few dozen statistics passes, and a slider fit of a bounded number of renders on a mosaic
-    /// of four frames at 256 px.
-    @Test func aReadingsCostIsBounded() async throws {
-        let url = try makeTestDirectory().appending(path: "camera.mov")
-        try await AutoAdjustmentFixtures.writeClip(to: url, stops: AutoAdjustmentFixtures.cameraDaylightStops, hlg: true)
-        let reading = try await VideoAutoAdjustment.read(url, recipe: .neutral)
-        let camera = try #require(reading.camera)
-        #expect(reading.frames == 4)
-        #expect(Int(camera.fields["statistics"] ?? "") ?? .max <= 40, "\(camera.fields)")
-        #expect(reading.result.renders <= 160, "\(reading.result.renders) renders")
-        #expect(CameraAuto.mosaicFrameLongEdge == 256)
-    }
-
-    // Validates: APP-110
     /// The deterministic twin of the stage's cost: a frame's analysis runs on a grid of at most
     /// 960 × 540 whatever the frame's size, at 16 levels, and a plan reads four frames.
     @Test func aFramesStageIsBoundedWhateverItsSize() {

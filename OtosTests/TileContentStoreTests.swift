@@ -59,29 +59,23 @@ struct TileContentStoreTests {
         #expect(store.currentImage(for: edited.id) === after)
     }
 
-    @Test func mergeDetailSameKeyUpdatesBadgeFieldsAsDetailOnly() {
+    /// A detail whose image key is unchanged is a detail-only change: a new badge field
+    /// (a video's duration) is taken, and a detail that lost its thumbnail path after an image
+    /// was painted keeps that image.
+    @Test func mergeDetailWithAnUnchangedKeyOrNoThumbnailIsDetailOnlyAndKeepsThePaintedImage() throws {
         let store = TileContentStore()
         let first = makeDetail(path: "a.jpg", thumbnailPath: "t.jpg", kind: .video, duration: nil)
         let second = makeDetail(path: "a.jpg", thumbnailPath: "t.jpg", kind: .video, duration: 12)
         _ = store.mergeDetail(first)
 
-        let change = store.mergeDetail(second)
-
-        #expect(change == .detailOnly)
+        #expect(store.mergeDetail(second) == .detailOnly)
         #expect(store.content(for: first.id)?.detail.durationSeconds == 12)
-    }
 
-    @Test func mergeDetailNilThumbnailAfterPaintedImageReturnsDetailOnly() throws {
-        let store = TileContentStore()
-        let first = makeDetail(path: "a.jpg", thumbnailPath: "t.jpg")
-        let second = makeDetail(path: "a.jpg", thumbnailPath: nil)
-        _ = store.mergeDetail(first)
         let image = makeImage()
-        _ = store.applyDecoded(image, key: MediaAssetTilePresentation.imageContentKey(first), for: first.id)
+        _ = store.applyDecoded(image, key: MediaAssetTilePresentation.imageContentKey(second), for: second.id)
+        let withoutThumbnail = makeDetail(path: "a.jpg", thumbnailPath: nil, kind: .video, duration: 12)
 
-        let change = store.mergeDetail(second)
-
-        #expect(change == .detailOnly)
+        #expect(store.mergeDetail(withoutThumbnail) == .detailOnly)
         let content = try #require(store.content(for: first.id))
         #expect(content.image === image)
     }
@@ -118,112 +112,119 @@ struct TileContentStoreTests {
         #expect(store.content(for: detail.id)?.image === secondImage)
     }
 
-    @Test func pruneRemovesNonLiveNonPinnedAndPreservesPinned() {
-        let store = TileContentStore()
-        let keep = makeDetail(path: "keep.jpg", thumbnailPath: "k.jpg")
-        let drop = makeDetail(path: "drop.jpg", thumbnailPath: "d.jpg")
-        let pinned = makeDetail(path: "pin.jpg", thumbnailPath: "p.jpg")
-        _ = store.mergeDetail(keep)
-        _ = store.mergeDetail(drop)
-        _ = store.mergeDetail(pinned)
-        store.pinVisible([pinned.id])
+    /// A pinned tile survives what drops the others: a prune keeps the live and the pinned
+    /// entries and drops the rest; an additive pin protects its image from the byte budget and
+    /// from a prune; and a visible set that replaces it makes the once-additive tile evictable
+    /// and prunable again.
+    @Test func pinsProtectTilesFromPruneAndBudgetUntilTheyAreReplaced() {
+        do {
+            let store = TileContentStore()
+            let keep = makeDetail(path: "keep.jpg", thumbnailPath: "k.jpg")
+            let drop = makeDetail(path: "drop.jpg", thumbnailPath: "d.jpg")
+            let pinned = makeDetail(path: "pin.jpg", thumbnailPath: "p.jpg")
+            _ = store.mergeDetail(keep)
+            _ = store.mergeDetail(drop)
+            _ = store.mergeDetail(pinned)
+            store.pinVisible([pinned.id])
 
-        store.prune { $0 == keep.id }
+            store.prune { $0 == keep.id }
 
-        #expect(store.content(for: keep.id) != nil)
-        #expect(store.content(for: pinned.id) != nil)
-        #expect(store.content(for: drop.id) == nil)
-    }
+            #expect(store.content(for: keep.id) != nil)
+            #expect(store.content(for: pinned.id) != nil)
+            #expect(store.content(for: drop.id) == nil)
+        }
+        do {
+            let image = makeImage(width: 8)
+            let cost = TileContentStore.byteCost(of: image)
+            let store = TileContentStore(imageByteBudget: cost)
+            let additive = makeDetail(path: "additive.jpg", thumbnailPath: "a.jpg")
+            let pressure = makeDetail(path: "pressure.jpg", thumbnailPath: "p.jpg")
+            _ = store.mergeDetail(additive)
+            _ = store.mergeDetail(pressure)
+            store.pin(additive.id)
+            _ = store.applyDecoded(image, key: MediaAssetTilePresentation.imageContentKey(additive), for: additive.id)
+            _ = store.applyDecoded(image, key: MediaAssetTilePresentation.imageContentKey(pressure), for: pressure.id)
 
-    @Test func imageBudgetDropsLRUUnpinnedImagesButNeverPinned() {
-        let small = makeImage(width: 8)
-        let cost = TileContentStore.byteCost(of: small)
-        let store = TileContentStore(imageByteBudget: cost * 2)
-        let pinned = makeDetail(path: "pin.jpg", thumbnailPath: "p.jpg")
-        let older = makeDetail(path: "older.jpg", thumbnailPath: "o.jpg")
-        let newer = makeDetail(path: "newer.jpg", thumbnailPath: "n.jpg")
-        _ = store.mergeDetail(pinned)
-        _ = store.mergeDetail(older)
-        _ = store.mergeDetail(newer)
-        store.pinVisible([pinned.id])
-        _ = store.applyDecoded(small, key: MediaAssetTilePresentation.imageContentKey(pinned), for: pinned.id)
-        _ = store.applyDecoded(small, key: MediaAssetTilePresentation.imageContentKey(older), for: older.id)
-        // Touch older so it is LRU among unpinned when newer arrives over budget.
-        _ = store.content(for: older.id)
-        _ = store.applyDecoded(small, key: MediaAssetTilePresentation.imageContentKey(newer), for: newer.id)
+            #expect(store.content(for: additive.id)?.image != nil)
+            #expect(store.content(for: pressure.id)?.image == nil)
 
-        #expect(store.content(for: pinned.id)?.image != nil)
-        #expect(store.content(for: older.id)?.image == nil)
-        #expect(store.content(for: older.id)?.detail.thumbnailPath == "o.jpg")
-        #expect(store.content(for: newer.id)?.image != nil)
-        #expect(store.imageBytes == cost * 2)
+            store.prune { $0 == pressure.id }
+            #expect(store.content(for: additive.id)?.image != nil)
+        }
+        do {
+            let image = makeImage(width: 8)
+            let cost = TileContentStore.byteCost(of: image)
+            let store = TileContentStore(imageByteBudget: cost)
+            let wasAdditive = makeDetail(path: "was.jpg", thumbnailPath: "w.jpg")
+            let keep = makeDetail(path: "keep.jpg", thumbnailPath: "k.jpg")
+            _ = store.mergeDetail(wasAdditive)
+            _ = store.mergeDetail(keep)
+            store.pin(wasAdditive.id)
+            _ = store.applyDecoded(image, key: MediaAssetTilePresentation.imageContentKey(wasAdditive), for: wasAdditive.id)
+            store.pinVisible([keep.id])
+            _ = store.applyDecoded(image, key: MediaAssetTilePresentation.imageContentKey(keep), for: keep.id)
+
+            #expect(store.content(for: keep.id)?.image != nil)
+            #expect(store.content(for: wasAdditive.id)?.image == nil)
+
+            store.prune { $0 == keep.id }
+            #expect(store.content(for: wasAdditive.id) == nil)
+            #expect(store.content(for: keep.id) != nil)
+        }
     }
 
     // Validates: APP-015
-    /// Off screen the store keeps `offscreenLimit` tiles, the most recently used, entry and
-    /// image: tiles scrolled further away are dropped, the visible ones never.
-    @Test func offScreenTilesBeyondTheLimitAreDroppedLeastRecentFirst() {
-        let image = makeImage(width: 8)
-        let store = TileContentStore()
-        let visible = (0 ..< 100).map { makeDetail(path: "v\($0).jpg", thumbnailPath: "v\($0).t") }
-        for detail in visible {
-            store.mergeDetail(detail)
-            store.applyDecoded(image, key: MediaAssetTilePresentation.imageContentKey(detail), for: detail.id)
+    /// The image budget drops the least recently used unpinned images, keeping their details,
+    /// and never a pinned one. Off screen the store keeps `offscreenLimit` tiles, the most
+    /// recently used, entry and image: tiles scrolled further away are dropped, the visible
+    /// ones never.
+    @Test func theBudgetAndTheOffScreenLimitDropLeastRecentFirstButNeverAVisibleTile() {
+        do {
+            let small = makeImage(width: 8)
+            let cost = TileContentStore.byteCost(of: small)
+            let store = TileContentStore(imageByteBudget: cost * 2)
+            let pinned = makeDetail(path: "pin.jpg", thumbnailPath: "p.jpg")
+            let older = makeDetail(path: "older.jpg", thumbnailPath: "o.jpg")
+            let newer = makeDetail(path: "newer.jpg", thumbnailPath: "n.jpg")
+            _ = store.mergeDetail(pinned)
+            _ = store.mergeDetail(older)
+            _ = store.mergeDetail(newer)
+            store.pinVisible([pinned.id])
+            _ = store.applyDecoded(small, key: MediaAssetTilePresentation.imageContentKey(pinned), for: pinned.id)
+            _ = store.applyDecoded(small, key: MediaAssetTilePresentation.imageContentKey(older), for: older.id)
+            // Touch older so it is LRU among unpinned when newer arrives over budget.
+            _ = store.content(for: older.id)
+            _ = store.applyDecoded(small, key: MediaAssetTilePresentation.imageContentKey(newer), for: newer.id)
+
+            #expect(store.content(for: pinned.id)?.image != nil)
+            #expect(store.content(for: older.id)?.image == nil)
+            #expect(store.content(for: older.id)?.detail.thumbnailPath == "o.jpg")
+            #expect(store.content(for: newer.id)?.image != nil)
+            #expect(store.imageBytes == cost * 2)
         }
-        store.pinVisible(Set(visible.map(\.id)))
-        #expect(store.offscreenLimit == TileContentStore.offscreenScreens * 100)
-        let scrolledPast = (0 ..< 3000).map { makeDetail(path: "s\($0).jpg", thumbnailPath: "s\($0).t") }
-        for detail in scrolledPast {
-            store.mergeDetail(detail)
-            store.applyDecoded(image, key: MediaAssetTilePresentation.imageContentKey(detail), for: detail.id)
+        do {
+            let image = makeImage(width: 8)
+            let store = TileContentStore()
+            let visible = (0 ..< 100).map { makeDetail(path: "v\($0).jpg", thumbnailPath: "v\($0).t") }
+            for detail in visible {
+                store.mergeDetail(detail)
+                store.applyDecoded(image, key: MediaAssetTilePresentation.imageContentKey(detail), for: detail.id)
+            }
+            store.pinVisible(Set(visible.map(\.id)))
+            #expect(store.offscreenLimit == TileContentStore.offscreenScreens * 100)
+            let scrolledPast = (0 ..< 3000).map { makeDetail(path: "s\($0).jpg", thumbnailPath: "s\($0).t") }
+            for detail in scrolledPast {
+                store.mergeDetail(detail)
+                store.applyDecoded(image, key: MediaAssetTilePresentation.imageContentKey(detail), for: detail.id)
+            }
+
+            #expect(store.count >= 100 + store.offscreenLimit)
+            #expect(store.count <= 100 + store.offscreenLimit * 5 / 4)
+            #expect(visible.allSatisfy { store.content(for: $0.id)?.image != nil })
+            #expect(store.content(for: scrolledPast[0].id) == nil)
+            #expect(store.content(for: scrolledPast[scrolledPast.count - 1].id)?.image != nil)
+            #expect(store.imageBytes == store.count * TileContentStore.byteCost(of: image))
         }
-
-        #expect(store.count >= 100 + store.offscreenLimit)
-        #expect(store.count <= 100 + store.offscreenLimit * 5 / 4)
-        #expect(visible.allSatisfy { store.content(for: $0.id)?.image != nil })
-        #expect(store.content(for: scrolledPast[0].id) == nil)
-        #expect(store.content(for: scrolledPast[scrolledPast.count - 1].id)?.image != nil)
-        #expect(store.imageBytes == store.count * TileContentStore.byteCost(of: image))
-    }
-
-    @Test func additivePinProtectsImageFromBudgetEvictionAndPrune() {
-        let image = makeImage(width: 8)
-        let cost = TileContentStore.byteCost(of: image)
-        let store = TileContentStore(imageByteBudget: cost)
-        let additive = makeDetail(path: "additive.jpg", thumbnailPath: "a.jpg")
-        let pressure = makeDetail(path: "pressure.jpg", thumbnailPath: "p.jpg")
-        _ = store.mergeDetail(additive)
-        _ = store.mergeDetail(pressure)
-        store.pin(additive.id)
-        _ = store.applyDecoded(image, key: MediaAssetTilePresentation.imageContentKey(additive), for: additive.id)
-        _ = store.applyDecoded(image, key: MediaAssetTilePresentation.imageContentKey(pressure), for: pressure.id)
-
-        #expect(store.content(for: additive.id)?.image != nil)
-        #expect(store.content(for: pressure.id)?.image == nil)
-
-        store.prune { $0 == pressure.id }
-        #expect(store.content(for: additive.id)?.image != nil)
-    }
-
-    @Test func pinVisibleReplacementMakesPreviouslyAdditiveIdEvictable() {
-        let image = makeImage(width: 8)
-        let cost = TileContentStore.byteCost(of: image)
-        let store = TileContentStore(imageByteBudget: cost)
-        let wasAdditive = makeDetail(path: "was.jpg", thumbnailPath: "w.jpg")
-        let keep = makeDetail(path: "keep.jpg", thumbnailPath: "k.jpg")
-        _ = store.mergeDetail(wasAdditive)
-        _ = store.mergeDetail(keep)
-        store.pin(wasAdditive.id)
-        _ = store.applyDecoded(image, key: MediaAssetTilePresentation.imageContentKey(wasAdditive), for: wasAdditive.id)
-        store.pinVisible([keep.id])
-        _ = store.applyDecoded(image, key: MediaAssetTilePresentation.imageContentKey(keep), for: keep.id)
-
-        #expect(store.content(for: keep.id)?.image != nil)
-        #expect(store.content(for: wasAdditive.id)?.image == nil)
-
-        store.prune { $0 == keep.id }
-        #expect(store.content(for: wasAdditive.id) == nil)
-        #expect(store.content(for: keep.id) != nil)
     }
 
     /// A new visible set reports once every one of its tiles holds a thumbnail; repinning the

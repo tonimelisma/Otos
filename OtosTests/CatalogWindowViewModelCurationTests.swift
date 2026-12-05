@@ -29,7 +29,9 @@ struct CatalogWindowViewModelCurationTests {
     }
 
     // Validates: APP-026
-    @Test func acceptedSameValueChoiceAdvancesOnlyWhenEnabled() async throws {
+    /// With advancing on, an accepted choice — even one that keeps the value the item had —
+    /// moves the selection to the next item; at the last item it stays, never wrapping.
+    @Test func anAcceptedChoiceAdvancesAndDoesNotWrapAtTheEnd() async throws {
         try await withCatalogedLibrary(fileCount: 2) { library in
             let model = makeCurationModel()
             model.applyState(curationWindowState(ids: library.ids))
@@ -42,26 +44,14 @@ struct CatalogWindowViewModelCurationTests {
 
             try await waitUntil { model.hasSettledMediaChoices }
             #expect(model.gridSelection.selection == [library.ids[1]])
-            let choice = try await library.store.windowReads.mediaAssets(for: library.ids)[library.ids[0]]?.mediaChoice
-            #expect(choice == .notRated)
-        }
-    }
-
-    // Validates: APP-026
-    @Test func acceptedChoiceAtEndDoesNotWrap() async throws {
-        try await withCatalogedLibrary(fileCount: 2) { library in
-            let model = makeCurationModel()
-            model.applyState(curationWindowState(ids: library.ids))
-            _ = model.applyGridClick(hit: library.ids[1], modifiers: [], orderedIDs: library.ids)
-            model.setAdvanceAfterMediaChoice(true)
-            model.startMediaChoiceForwarding(writer: .store(library.store))
-            defer { model.mediaChoiceForwardingTask?.cancel() }
+            let first = try await library.store.windowReads.mediaAssets(for: library.ids)[library.ids[0]]?.mediaChoice
+            #expect(first == .notRated)
 
             model.submitMediaChoice(.liked, origin: .keyboard)
 
             try await waitUntil { model.hasSettledMediaChoices }
-            let choice = try await library.store.windowReads.mediaAssets(for: library.ids)[library.ids[1]]?.mediaChoice
-            #expect(choice == .liked)
+            let last = try await library.store.windowReads.mediaAssets(for: library.ids)[library.ids[1]]?.mediaChoice
+            #expect(last == .liked)
             #expect(model.gridSelection.selection == [library.ids[1]])
         }
     }

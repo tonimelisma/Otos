@@ -70,10 +70,11 @@ struct CaptureLocalTimeTests {
         return (store, rootPath)
     }
 
-    // Validates: ENR-003
+    // Validates: ENR-003, APP-030
     /// A floating Exif time has no instant. The photo is still on the day its clock read,
     /// not the day its file was created (today, for a file just written), and it is ordered
-    /// and matched by On This Day on that day.
+    /// and matched by On This Day on that day. A date sort pairs each ID with the start of
+    /// its day; a filename sort carries no day buckets.
     @Test func aFloatingPhotoIsOnTheDayItsClockRead() async throws {
         let temp = try makeTestDirectory()
         defer { try? FileManager.default.removeItem(at: temp) }
@@ -90,6 +91,10 @@ struct CaptureLocalTimeTests {
             for: CatalogQueryDescriptor(scope: .onThisDay(CalendarDay(year: 2026, month: 4, day: 25))),
             availableLibraryPaths: available
         )
+        let byName = try await store.windowReads.orderedAssetIDs(
+            for: CatalogQueryDescriptor(scope: .allMedia, sort: .filenameAscending),
+            availableLibraryPaths: available
+        )
         let floating = MediaAssetID(libraryRootPath: rootPath, relativePath: MediaRelativePath(rawValue: "floating.jpg"))
         let asset = try #require(try await store.windowReads.mediaAssets(for: [floating])[floating])
         await store.shutdown()
@@ -99,6 +104,8 @@ struct CaptureLocalTimeTests {
             CalendarDay(year: 2024, month: 4, day: 26),
             CalendarDay(year: 2024, month: 4, day: 25),
         ])
+        #expect(grid.dayBuckets.allSatisfy { $0.map { Calendar.current.startOfDay(for: $0) == $0 } == true })
+        #expect(byName.dayBuckets.isEmpty)
         #expect(onThisDay.ids.map(\.relativePath.rawValue) == ["floating.jpg"])
         #expect(asset.captureLocalTime == CaptureLocalTime(seconds: Self.localSeconds(2024, 4, 25, 14, 51)))
     }

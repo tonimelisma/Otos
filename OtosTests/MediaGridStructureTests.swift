@@ -9,17 +9,26 @@ import Testing
 struct MediaGridStructureTests {
     // MARK: - Grouping
 
-    @Test func noDayBucketsIsOneUngroupedSection() {
-        let ids = Self.ids("a", "b", "c")
-        let structure = MediaGridStructure(orderedIDs: ids)
-        #expect(structure.sections == [.init(key: .ungrouped, items: 0 ..< 3)])
-        #expect(structure.day(inSection: 0) == nil)
-    }
+    /// An order with no day buckets, an empty order, and buckets that do not pair with the order are
+    /// each one ungrouped section, with no day; the empty structure has no sections.
+    @Test func anOrderWithoutPairedDayBucketsIsOneUngroupedSection() {
+        do {
+            let ids = Self.ids("a", "b", "c")
+            let structure = MediaGridStructure(orderedIDs: ids)
+            #expect(structure.sections == [.init(key: .ungrouped, items: 0 ..< 3)])
+            #expect(structure.day(inSection: 0) == nil)
+        }
 
-    @Test func anEmptyOrderIsOneEmptyUngroupedSection() {
-        let structure = MediaGridStructure(orderedIDs: [], dayBuckets: [])
-        #expect(structure.sections == [.init(key: .ungrouped, items: 0 ..< 0)])
-        #expect(MediaGridStructure.empty.numberOfSections == 0)
+        do {
+            let structure = MediaGridStructure(orderedIDs: [], dayBuckets: [])
+            #expect(structure.sections == [.init(key: .ungrouped, items: 0 ..< 0)])
+            #expect(MediaGridStructure.empty.numberOfSections == 0)
+        }
+
+        do {
+            let structure = MediaGridStructure(orderedIDs: Self.ids("a", "b"), dayBuckets: [Self.dayOne])
+            #expect(structure.sections.map(\.key) == [.ungrouped])
+        }
     }
 
     // Validates: APP-030
@@ -41,38 +50,38 @@ struct MediaGridStructureTests {
         #expect(structure.day(inSection: 1) == MediaGridDayBarPolicy.Day(date: nil, itemCount: 2))
     }
 
-    @Test func bucketsThatDoNotPairWithTheOrderAreUngrouped() {
-        let structure = MediaGridStructure(orderedIDs: Self.ids("a", "b"), dayBuckets: [Self.dayOne])
-        #expect(structure.sections.map(\.key) == [.ungrouped])
-    }
-
     // MARK: - Index paths
 
-    @Test func everyItemRoundTripsBetweenIdentityAndIndexPath() {
-        let ids = Self.ids("a", "b", "c", "d", "e", "f")
-        let structure = MediaGridStructure(
-            orderedIDs: ids,
-            dayBuckets: [Self.dayThree, Self.dayTwo, Self.dayTwo, Self.dayTwo, Self.dayOne, Self.dayOne]
-        )
-        // AppKit holds the order as one section: an item's path is its position.
-        #expect(structure.indexPath(of: ids[0]) == IndexPath(item: 0, section: 0))
-        #expect(structure.indexPath(of: ids[3]) == IndexPath(item: 3, section: 0))
-        #expect(structure.indexPath(of: ids[5]) == IndexPath(item: 5, section: 0))
-        for id in ids {
-            #expect(structure.indexPath(of: id).flatMap(structure.id(at:)) == id)
+    /// AppKit holds the order as one section, so an item's index path is its position: every item
+    /// round-trips between its identity and its path, and a path or identity outside the structure
+    /// names nothing.
+    @Test func everyItemRoundTripsBetweenIdentityAndIndexPathAndPathsOutsideNameNothing() {
+        do {
+            let ids = Self.ids("a", "b", "c", "d", "e", "f")
+            let structure = MediaGridStructure(
+                orderedIDs: ids,
+                dayBuckets: [Self.dayThree, Self.dayTwo, Self.dayTwo, Self.dayTwo, Self.dayOne, Self.dayOne]
+            )
+            // AppKit holds the order as one section: an item's path is its position.
+            #expect(structure.indexPath(of: ids[0]) == IndexPath(item: 0, section: 0))
+            #expect(structure.indexPath(of: ids[3]) == IndexPath(item: 3, section: 0))
+            #expect(structure.indexPath(of: ids[5]) == IndexPath(item: 5, section: 0))
+            for id in ids {
+                #expect(structure.indexPath(of: id).flatMap(structure.id(at:)) == id)
+            }
+            #expect(structure.numberOfItems == 6)
+            #expect((0 ..< 6).map { structure.section(containing: $0) } == [0, 1, 1, 1, 2, 2])
         }
-        #expect(structure.numberOfItems == 6)
-        #expect((0 ..< 6).map { structure.section(containing: $0) } == [0, 1, 1, 1, 2, 2])
-    }
 
-    @Test func pathsOutsideTheStructureNameNothing() {
-        let structure = MediaGridStructure(orderedIDs: Self.ids("a", "b"), dayBuckets: [Self.dayTwo, Self.dayOne])
-        #expect(structure.id(at: IndexPath(item: 2, section: 0)) == nil)
-        #expect(structure.id(at: IndexPath(item: 0, section: 1)) == nil)
-        #expect(structure.id(at: IndexPath(item: -1, section: 0)) == nil)
-        #expect(structure.indexPath(of: Self.id("zzz")) == nil)
-        #expect(structure.section(containing: 2) == nil)
-        #expect(structure.day(inSection: -1) == nil)
+        do {
+            let structure = MediaGridStructure(orderedIDs: Self.ids("a", "b"), dayBuckets: [Self.dayTwo, Self.dayOne])
+            #expect(structure.id(at: IndexPath(item: 2, section: 0)) == nil)
+            #expect(structure.id(at: IndexPath(item: 0, section: 1)) == nil)
+            #expect(structure.id(at: IndexPath(item: -1, section: 0)) == nil)
+            #expect(structure.indexPath(of: Self.id("zzz")) == nil)
+            #expect(structure.section(containing: 2) == nil)
+            #expect(structure.day(inSection: -1) == nil)
+        }
     }
 
     // MARK: - Day headers
@@ -120,20 +129,24 @@ struct MediaGridStructureTests {
 
     // MARK: - Batch updates
 
-    @Test func anInsertIsOneInsertedItem() throws {
-        let old = Self.structure([("a", Self.dayOne), ("b", Self.dayOne)])
-        let new = Self.structure([("a", Self.dayOne), ("n", Self.dayOne), ("b", Self.dayOne)])
-        let updates = try #require(MediaGridBatchUpdates.between(old, new))
-        #expect(updates == MediaGridBatchUpdates(insertedItems: [IndexPath(item: 1, section: 0)]))
-        try Self.replay(updates, from: old, to: new)
-    }
+    /// An insert is one inserted item and a removal one deleted item, each batch replaying to the new
+    /// structure.
+    @Test func anInsertOrARemovalIsOneItemsBatch() throws {
+        do {
+            let old = Self.structure([("a", Self.dayOne), ("b", Self.dayOne)])
+            let new = Self.structure([("a", Self.dayOne), ("n", Self.dayOne), ("b", Self.dayOne)])
+            let updates = try #require(MediaGridBatchUpdates.between(old, new))
+            #expect(updates == MediaGridBatchUpdates(insertedItems: [IndexPath(item: 1, section: 0)]))
+            try Self.replay(updates, from: old, to: new)
+        }
 
-    @Test func aRemovalIsOneDeletedItem() throws {
-        let old = Self.structure([("a", Self.dayOne), ("b", Self.dayOne), ("c", Self.dayOne)])
-        let new = Self.structure([("a", Self.dayOne), ("c", Self.dayOne)])
-        let updates = try #require(MediaGridBatchUpdates.between(old, new))
-        #expect(updates == MediaGridBatchUpdates(deletedItems: [IndexPath(item: 1, section: 0)]))
-        try Self.replay(updates, from: old, to: new)
+        do {
+            let old = Self.structure([("a", Self.dayOne), ("b", Self.dayOne), ("c", Self.dayOne)])
+            let new = Self.structure([("a", Self.dayOne), ("c", Self.dayOne)])
+            let updates = try #require(MediaGridBatchUpdates.between(old, new))
+            #expect(updates == MediaGridBatchUpdates(deletedItems: [IndexPath(item: 1, section: 0)]))
+            try Self.replay(updates, from: old, to: new)
+        }
     }
 
     // Validates: ARC-023
@@ -225,23 +238,27 @@ struct MediaGridStructureTests {
         try Self.replay(fromUngrouped, from: ungroupedEmpty, to: new)
     }
 
-    @Test func anEqualStructureIsAnEmptyBatch() throws {
-        let structure = Self.structure([("a", Self.dayTwo), ("b", Self.dayOne), ("c", Self.dayOne)])
-        let same = Self.structure([("a", Self.dayTwo), ("b", Self.dayOne), ("c", Self.dayOne)])
-        let updates = try #require(MediaGridBatchUpdates.between(structure, same))
-        #expect(updates.isEmpty)
-    }
+    /// An equal structure is an empty batch; surviving days that swap order, or a day met twice, have
+    /// no batch at all.
+    @Test func anEqualStructureIsAnEmptyBatchAndSwappedOrRepeatedDaysHaveNone() throws {
+        do {
+            let structure = Self.structure([("a", Self.dayTwo), ("b", Self.dayOne), ("c", Self.dayOne)])
+            let same = Self.structure([("a", Self.dayTwo), ("b", Self.dayOne), ("c", Self.dayOne)])
+            let updates = try #require(MediaGridBatchUpdates.between(structure, same))
+            #expect(updates.isEmpty)
+        }
 
-    @Test func survivingDaysThatSwapOrderHaveNoBatch() {
-        let old = Self.structure([("a", Self.dayTwo), ("b", Self.dayOne)])
-        let new = Self.structure([("b", Self.dayOne), ("a", Self.dayTwo)])
-        #expect(MediaGridBatchUpdates.between(old, new) == nil)
-    }
+        do {
+            let old = Self.structure([("a", Self.dayTwo), ("b", Self.dayOne)])
+            let new = Self.structure([("b", Self.dayOne), ("a", Self.dayTwo)])
+            #expect(MediaGridBatchUpdates.between(old, new) == nil)
+        }
 
-    @Test func aRepeatedDayHasNoBatch() {
-        let old = Self.structure([("a", Self.dayOne)])
-        let new = Self.structure([("a", Self.dayOne), ("b", Self.dayTwo), ("c", Self.dayOne)])
-        #expect(MediaGridBatchUpdates.between(old, new) == nil)
+        do {
+            let old = Self.structure([("a", Self.dayOne)])
+            let new = Self.structure([("a", Self.dayOne), ("b", Self.dayTwo), ("c", Self.dayOne)])
+            #expect(MediaGridBatchUpdates.between(old, new) == nil)
+        }
     }
 
     // Validates: ARC-023

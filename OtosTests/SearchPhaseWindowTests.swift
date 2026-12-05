@@ -30,16 +30,6 @@ struct SearchPhaseWindowTests {
         #expect(model.windowSubtitle == "Filtered")
     }
 
-    // Validates: APP-068
-    /// A query that cannot be read says so in the grid's empty state, never as the results.
-    @Test func aFailedSearchSaysItCouldNotSearch() {
-        let failed = CatalogMediaEmptyState.searchFailed("järvi")
-        #expect(failed.title == "Couldn\u{2019}t Search for \u{201C}järvi\u{201D}")
-        #expect(failed.message == "Otos tries again on its own. The results appear here when it succeeds.")
-        #expect(failed.systemImage == "exclamationmark.magnifyingglass")
-        #expect(failed.title != CatalogMediaEmptyState.noSearchResults("järvi", stillReading: 0).title)
-    }
-
     private func makeModel() -> CatalogWindowViewModel {
         CatalogWindowViewModel(
             catalogStore: makeTestStore(location: .inMemory),

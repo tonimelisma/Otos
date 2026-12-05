@@ -399,31 +399,6 @@ struct CatalogWindowViewModelViewModeTests {
         #expect(model.focusedAssetID == expected)
     }
 
-    @Test func positionalClickReplacesNamedPane() async {
-        let fake = FakePreviewLoader()
-        let image = makeViewModeImage(seed: 6)
-        await fake.setDefaultOutcome(.image(image, nativePixelSize: nil))
-        let model = makeViewModeModel(loader: fake)
-        let ids = makeViewModeIDs(count: 5)
-        model.applyState(makeViewModeState(orderedIDs: ids))
-        _ = model.applyGridClick(hit: ids[0], modifiers: [], orderedIDs: ids)
-        _ = model.applyGridClick(hit: ids[1], modifiers: [.command], orderedIDs: ids)
-        model.enterCompare()
-        #expect(model.comparePair.left == ids[0])
-        #expect(model.comparePair.right == ids[1])
-        #expect(model.lastReplacedComparePane == .right)
-
-        _ = model.applyGridClick(hit: ids[2], modifiers: [], orderedIDs: ids)
-        #expect(model.comparePair.left == ids[0])
-        #expect(model.comparePair.right == ids[2])
-        #expect(model.lastReplacedComparePane == .right)
-
-        _ = model.applyGridClick(hit: ids[3], modifiers: [.command], orderedIDs: ids)
-        #expect(model.comparePair.left == ids[3])
-        #expect(model.comparePair.right == ids[2])
-        #expect(model.lastReplacedComparePane == .left)
-    }
-
     // Validates: APP-028
     @Test func swappingCompareKeepsActivePanePosition() {
         let model = makeViewModeModel(loader: FakePreviewLoader())

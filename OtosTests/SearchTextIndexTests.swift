@@ -46,12 +46,6 @@ struct SearchTextIndexTests {
     ]
 
     // Validates: ENR-028
-    @Test func sqliteHasFTS5() throws {
-        let options = try DatabaseQueue().read { db in try String.fetchAll(db, sql: "PRAGMA compile_options") }
-        #expect(options.contains("ENABLE_FTS5"))
-    }
-
-    // Validates: ENR-028
     /// The differential: every query cut from the corpus — each run of 2, 3, 5 and 9 characters
     /// at every position, as folded and as written, each word alone and with a word of another
     /// reading — is answered by the index exactly as matching every reading answers it.

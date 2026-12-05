@@ -9,14 +9,9 @@ import Testing
 @Suite(.testScope)
 @MainActor
 struct CatalogWindowViewModelGridZoomTests {
-    @Test func garbageStoredPreferenceFallsBackToDefault() {
-        let temp = PreferencesDomain.suite(UUID().uuidString)
-        temp.makeDefaults().set(999, forKey: "mediaGridColumnCount")
-        let model = makeViewModel(domain: temp)
-        #expect(model.gridColumnCount == 6)
-    }
-
-    @Test func setGridColumnCountClampsPersistsAndPublishes() {
+    /// The column count clamps to its range, persists and comes back in a new view model; a
+    /// stored count out of range falls back to the default.
+    @Test func setGridColumnCountClampsPersistsAndRoundTrips() {
         let temp = PreferencesDomain.suite(UUID().uuidString)
         let model = makeViewModel(domain: temp)
 
@@ -27,15 +22,13 @@ struct CatalogWindowViewModelGridZoomTests {
         model.setGridColumnCount(10) // one above maximum
         #expect(model.gridColumnCount == 9)
         #expect(temp.makeDefaults().integer(forKey: "mediaGridColumnCount") == 9)
-    }
-
-    @Test func setGridColumnCountRoundTripsThroughANewViewModelInstance() {
-        let temp = PreferencesDomain.suite(UUID().uuidString)
-        let first = makeViewModel(domain: temp)
-        first.setGridColumnCount(9)
 
         let second = makeViewModel(domain: temp)
         #expect(second.gridColumnCount == 9)
+
+        let garbage = PreferencesDomain.suite(UUID().uuidString)
+        garbage.makeDefaults().set(999, forKey: "mediaGridColumnCount")
+        #expect(makeViewModel(domain: garbage).gridColumnCount == 6)
     }
 
     // Validates: APP-013

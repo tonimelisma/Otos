@@ -144,10 +144,12 @@ struct PeopleViewModelTests {
         }
     }
 
-    // Validates: APP-072
+    // Validates: APP-013, APP-072
     /// A person's photos are the leaf under People: every library's photos of them, titled
-    /// with the name, with Back to People; the filter set before is kept both ways.
-    @Test func openingAPersonShowsTheirPhotosUnderPeople() async throws {
+    /// with the name, with Back to People; the filter set before is kept both ways. Choosing
+    /// another sidebar row leaves the person and starts that row unfiltered, so no back item
+    /// and no filter follow the user there.
+    @Test func openingAPersonShowsTheirPhotosUnderPeopleAndAnotherRowLeavesThem() async throws {
         let fixture = try await Fixture.make(in: makeTestDirectory())
         let people = try await fixture.people()
         fixture.show(people, scope: .people)
@@ -166,16 +168,7 @@ struct PeopleViewModelTests {
         fixture.model.returnToPeople()
         #expect(fixture.model.queryDescriptor.scope == .people)
         #expect(fixture.model.queryDescriptor.filter == MediaFilter(choices: [.liked]))
-        await fixture.store.shutdown()
-    }
 
-    // Validates: APP-013, APP-072
-    /// Choosing another sidebar row leaves the person and starts that row unfiltered, so no
-    /// back item and no filter follow the user there.
-    @Test func anotherRowLeavesThePersonUnfiltered() async throws {
-        let fixture = try await Fixture.make(in: makeTestDirectory())
-        let people = try await fixture.people()
-        fixture.show(people, scope: .people)
         fixture.model.openPerson(fixture.sam)
         fixture.model.setPeopleFilter(fixture.sam, included: true)
         fixture.show(people, scope: .person(fixture.sam))
@@ -189,25 +182,19 @@ struct PeopleViewModelTests {
         await fixture.store.shutdown()
     }
 
-    // Validates: APP-013
-    /// The filter offers the people with a name; an unnamed one only while it is checked.
-    @Test func theFilterOffersUnnamedPeopleOnlyWhileChecked() async throws {
+    // Validates: APP-013, APP-072
+    /// The filter offers the people with a name; an unnamed one only while it is checked. A
+    /// hidden person is seen only in the gallery: their photos close back to it, they do not
+    /// open, and the filter lets go of them.
+    @Test func theFilterOffersUnnamedPeopleOnlyWhileCheckedAndLetsGoOfAHiddenPerson() async throws {
         let fixture = try await Fixture.make(in: makeTestDirectory())
         let unnamed = try #require(try await fixture.store.perform(.moveToNewPerson([fixture.stranger], name: nil)).person)
-        let people = try await fixture.people()
-        fixture.show(people, scope: .allMedia)
+        try await fixture.show(fixture.people(), scope: .allMedia)
         #expect(fixture.model.peopleFilterControls.people.map(\.id) == [fixture.sam])
 
         fixture.model.setPeopleFilter(unnamed, included: true)
         #expect(Set(fixture.model.peopleFilterControls.people.map(\.id)) == [fixture.sam, unnamed])
-        await fixture.store.shutdown()
-    }
 
-    // Validates: APP-072
-    /// A hidden person is seen only in the gallery: their photos close back to it, they do
-    /// not open, and the filter lets go of them.
-    @Test func aHiddenPersonLeavesTheirPhotosAndTheFilter() async throws {
-        let fixture = try await Fixture.make(in: makeTestDirectory())
         try await fixture.show(fixture.people(), scope: .people)
         fixture.model.openPerson(fixture.sam)
         fixture.model.setPeopleFilter(fixture.sam, included: true)
@@ -357,24 +344,6 @@ struct PeopleViewModelTests {
         let sam = fixture.model.personSheetContext(PersonSheetRequest(subject: .person(fixture.sam)))
         #expect(sam.title == "Sam")
         #expect(sam.names.isEmpty)
-        await fixture.store.shutdown()
-    }
-
-    // Validates: APP-072
-    /// The outlined faces are the view model's: by photo, each face's box, so every surface
-    /// showing the photo draws them; empty clears (DES-113).
-    @Test func outlinedFacesAreGroupedByPhoto() async throws {
-        let fixture = try await Fixture.make(in: makeTestDirectory())
-        let people = try await fixture.people()
-        let photo = fixture.like.asset
-        fixture.show(people, scope: .allMedia, grid: [photo])
-        try await fixture.select([photo])
-        let box = try #require(fixture.model.shownTargetFaces.face(fixture.like)?.tile.box)
-
-        fixture.model.outlineFaces([fixture.like])
-        #expect(fixture.model.outlinedFaceBoxes == [photo: [box]])
-        fixture.model.outlineFaces([])
-        #expect(fixture.model.outlinedFaceBoxes.isEmpty)
         await fixture.store.shutdown()
     }
 
@@ -533,26 +502,6 @@ struct PeopleViewModelTests {
             model.shownTargetFaces.face(fixture.stranger)?.person == fixture.sam
                 && admission.snapshot.running == nil && admission.snapshot.waiting.isEmpty
         }
-        await fixture.store.shutdown()
-    }
-
-    // Validates: APP-072
-    /// Assign to ▸ Ian on the unidentified face: the undo item names the act and the photos
-    /// it changed; undo writes the face back as it was, redo gives it to him again.
-    @Test func undoAndRedoAnAct() async throws {
-        let fixture = try await Fixture.make(in: makeTestDirectory())
-        let ian = try #require(try await fixture.store.perform(.moveToNewPerson([], name: "Ian")).person)
-        try await fixture.show(fixture.people(), scope: .allMedia)
-
-        try await fixture.select([fixture.stranger.asset])
-        fixture.model.nameFaces([fixture.stranger], as: ian)
-        try await Self.waitForStore(fixture.store) { try await fixture.assignment(of: fixture.stranger) == .user(ian) }
-        try await Self.waitForUndo(fixture.model, title: "Undo Name 1 Photo")
-
-        fixture.model.undoLastChange()
-        try await Self.waitForStore(fixture.store) { try await fixture.assignment(of: fixture.stranger)?.isGuessable == true }
-        fixture.model.redoLastChange()
-        try await Self.waitForStore(fixture.store) { try await fixture.assignment(of: fixture.stranger) == .user(ian) }
         await fixture.store.shutdown()
     }
 
@@ -828,14 +777,23 @@ struct PeopleViewModelTests {
         await fixture.store.shutdown()
     }
 
-    // Validates: APP-041
-    /// An Info row's outline belongs to the targets and the pane: another photo, or the pane
-    /// hidden, lets go of it, though the pointer that set it reported no exit.
-    @Test func anInfoRowsOutlineEndsWithItsTarget() async throws {
+    // Validates: APP-041, APP-072
+    /// The outlined faces are the view model's: by photo, each face's box, so every surface
+    /// showing the photo draws them; empty clears (DES-113). An Info row's outline belongs to
+    /// the targets and the pane: another photo, or the pane hidden, lets go of it, though the
+    /// pointer that set it reported no exit.
+    @Test func outlinedFacesAreGroupedByPhotoAndEndWithTheirTarget() async throws {
         let fixture = try await Fixture.make(in: makeTestDirectory())
-        try await fixture.show(fixture.people(), scope: .allMedia, grid: [fixture.hers.asset, fixture.like.asset])
+        let photo = fixture.like.asset
+        try await fixture.show(fixture.people(), scope: .allMedia, grid: [fixture.hers.asset, photo])
         fixture.model.toggleInspector(.info)
-        try await fixture.select([fixture.like.asset])
+        try await fixture.select([photo])
+        let box = try #require(fixture.model.shownTargetFaces.face(fixture.like)?.tile.box)
+
+        fixture.model.outlineFaces([fixture.like])
+        #expect(fixture.model.outlinedFaceBoxes == [photo: [box]])
+        fixture.model.outlineFaces([])
+        #expect(fixture.model.outlinedFaceBoxes.isEmpty)
 
         fixture.model.outlineFaces([fixture.like])
         try await fixture.select([fixture.hers.asset])

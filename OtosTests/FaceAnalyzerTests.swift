@@ -12,8 +12,9 @@ struct FaceAnalyzerTests {
     // MARK: - Alignment
 
     /// Points that are the template moved by a known rotation, scale and shift align back onto
-    /// the template exactly.
-    @Test func alignmentUndoesAKnownSimilarity() throws {
+    /// the template exactly; points that all coincide have no shape to align, so there is no
+    /// alignment rather than an identity one that could pass the admission check.
+    @Test func alignmentUndoesASimilarityAndRefusesPointsWithNoShape() throws {
         let moved = CGAffineTransform(rotationAngle: 0.35).scaledBy(x: 4.2, y: 4.2).translatedBy(x: 310, y: -45)
         let photoPoints = FaceAlignment.template.applying(moved)
 
@@ -23,16 +24,12 @@ struct FaceAnalyzerTests {
             #expect(abs(point.x - target.x) < 1e-9 && abs(point.y - target.y) < 1e-9)
         }
         #expect(abs(FaceAlignment.scale(of: transform) - 1 / 4.2) < 1e-12)
-    }
 
-    /// Points that all coincide have no shape to align, so there is no alignment rather than
-    /// an identity one that could pass the admission check.
-    @Test func coincidentPointsHaveNoAlignment() {
         let point = CGPoint(x: 10, y: 10)
-        let points = FaceAlignment.Landmarks(
+        let coincident = FaceAlignment.Landmarks(
             leftEye: point, rightEye: point, nose: point, leftMouth: point, rightMouth: point
         )
-        #expect(FaceAlignment.similarity(from: points, to: FaceAlignment.template) == nil)
+        #expect(FaceAlignment.similarity(from: coincident, to: FaceAlignment.template) == nil)
     }
 
     // Validates: ENR-022
@@ -87,31 +84,34 @@ struct FaceAnalyzerTests {
         ))
     }
 
-    // Validates: ENR-022
-    /// Vision's classifier sees a person around a real face and none around a pattern: a
-    /// portrait's face box reads at or above `FaceAnalyzer.minimumPersonConfidence`, the same
-    /// box over a patterned image below it.
-    @Test func theClassifierSeesAPersonAroundAFaceAndNoneAroundAnObject() async throws {
-        let portrait = try Self.portrait("williams-2018")
-        let pattern = try Self.patternImage(seed: 3, size: 640)
-        // Vision off the pool, as `FaceAnalyzer`'s queue runs it (`offThePool`).
-        let found = try await offThePool {
-            let request = VNDetectFaceRectanglesRequest()
-            try VNImageRequestHandler(cgImage: portrait).perform([request])
-            return request.results?.first?.boundingBox
-        }
-        let box = try #require(found)
+    // Weekly (ADR 0078): pull requests leave it out of the build.
+    #if !OTOS_SKIP_WEEKLY_TESTS
+        // Validates: ENR-022
+        /// Vision's classifier sees a person around a real face and none around a pattern: a
+        /// portrait's face box reads at or above `FaceAnalyzer.minimumPersonConfidence`, the same
+        /// box over a patterned image below it.
+        @Test func theClassifierSeesAPersonAroundAFaceAndNoneAroundAnObject() async throws {
+            let portrait = try Self.portrait("williams-2018")
+            let pattern = try Self.patternImage(seed: 3, size: 640)
+            // Vision off the pool, as `FaceAnalyzer`'s queue runs it (`offThePool`).
+            let found = try await offThePool {
+                let request = VNDetectFaceRectanglesRequest()
+                try VNImageRequestHandler(cgImage: portrait).perform([request])
+                return request.results?.first?.boundingBox
+            }
+            let box = try #require(found)
 
-        let (face, object) = try await offThePool {
-            try (
-                FaceAnalyzer.personConfidence(around: box, in: portrait),
-                FaceAnalyzer.personConfidence(around: box, in: pattern)
-            )
-        }
+            let (face, object) = try await offThePool {
+                try (
+                    FaceAnalyzer.personConfidence(around: box, in: portrait),
+                    FaceAnalyzer.personConfidence(around: box, in: pattern)
+                )
+            }
 
-        #expect(face >= FaceAnalyzer.minimumPersonConfidence, "face \(face)")
-        #expect(object < FaceAnalyzer.minimumPersonConfidence, "object \(object)")
-    }
+            #expect(face >= FaceAnalyzer.minimumPersonConfidence, "face \(face)")
+            #expect(object < FaceAnalyzer.minimumPersonConfidence, "object \(object)")
+        }
+    #endif
 
     // Validates: ENR-025
     /// The model cannot tell anyone by a face blurred to nothing: a portrait's aligned crop,
@@ -157,37 +157,40 @@ struct FaceAnalyzerTests {
 
     // MARK: - Real faces
 
-    // Validates: ENR-022
-    /// The whole analysis on real portraits (`OtosTests/Fixtures/Faces`, public domain, sources in its `SOURCES.md`): each
-    /// has one face, admitted, with its box and points on the face. One person twelve years
-    /// apart reaches the threshold a suggestion needs; a different person stays below it.
-    @Test func realPortraitsReadAsTheirPeople() async throws {
-        let analyzer = FaceAnalyzer(bundle: Bundle(for: CatalogWindowViewModel.self))
-        var faces: [String: DetectedFace] = [:]
-        for name in ["williams-2006", "williams-2018", "obama-2013"] {
-            let analysis = try await analyzer.analyze(Self.portrait(name))
-            #expect(analysis.rejectedForQuality == 0, "\(name)")
-            #expect(analysis.rejectedAsNoPerson == 0, "\(name)")
-            #expect(analysis.rejectedForAlignment == 0, "\(name)")
-            #expect(analysis.rejectedForLandmarks == 0, "\(name)")
-            let face = try #require(analysis.faces.count == 1 ? analysis.faces.first : nil, "\(name)")
-            // A portrait's face sits in the frame's middle, its eyes above its mouth.
-            #expect(face.box.midX > 0.3 && face.box.midX < 0.7 && face.box.height > 0.1, "\(name)")
-            #expect(face.landmarks.leftEye.x < face.landmarks.rightEye.x, "\(name)")
-            #expect(face.landmarks.leftEye.y < face.landmarks.leftMouth.y, "\(name)")
-            #expect(face.landmarks.rightEye.y < face.landmarks.rightMouth.y, "\(name)")
-            #expect(FaceRecognisability.isRecognisable(face.embedding), "\(name)")
-            faces[name] = face
-        }
-        let earlier = try #require(faces["williams-2006"]).embedding
-        let later = try #require(faces["williams-2018"]).embedding
-        let other = try #require(faces["obama-2013"]).embedding
+    // Weekly (ADR 0078): pull requests leave it out of the build.
+    #if !OTOS_SKIP_WEEKLY_TESTS
+        // Validates: ENR-022
+        /// The whole analysis on real portraits (`OtosTests/Fixtures/Faces`, public domain, sources in its `SOURCES.md`): each
+        /// has one face, admitted, with its box and points on the face. One person twelve years
+        /// apart reaches the threshold a suggestion needs; a different person stays below it.
+        @Test func realPortraitsReadAsTheirPeople() async throws {
+            let analyzer = FaceAnalyzer(bundle: Bundle(for: CatalogWindowViewModel.self))
+            var faces: [String: DetectedFace] = [:]
+            for name in ["williams-2006", "williams-2018", "obama-2013"] {
+                let analysis = try await analyzer.analyze(Self.portrait(name))
+                #expect(analysis.rejectedForQuality == 0, "\(name)")
+                #expect(analysis.rejectedAsNoPerson == 0, "\(name)")
+                #expect(analysis.rejectedForAlignment == 0, "\(name)")
+                #expect(analysis.rejectedForLandmarks == 0, "\(name)")
+                let face = try #require(analysis.faces.count == 1 ? analysis.faces.first : nil, "\(name)")
+                // A portrait's face sits in the frame's middle, its eyes above its mouth.
+                #expect(face.box.midX > 0.3 && face.box.midX < 0.7 && face.box.height > 0.1, "\(name)")
+                #expect(face.landmarks.leftEye.x < face.landmarks.rightEye.x, "\(name)")
+                #expect(face.landmarks.leftEye.y < face.landmarks.leftMouth.y, "\(name)")
+                #expect(face.landmarks.rightEye.y < face.landmarks.rightMouth.y, "\(name)")
+                #expect(FaceRecognisability.isRecognisable(face.embedding), "\(name)")
+                faces[name] = face
+            }
+            let earlier = try #require(faces["williams-2006"]).embedding
+            let later = try #require(faces["williams-2018"]).embedding
+            let other = try #require(faces["obama-2013"]).embedding
 
-        let same = earlier.cosine(with: later)
-        #expect(same >= FaceAssignmentPolicy.threshold, "same person \(same)")
-        #expect(earlier.cosine(with: other) < FaceAssignmentPolicy.threshold)
-        #expect(later.cosine(with: other) < FaceAssignmentPolicy.threshold)
-    }
+            let same = earlier.cosine(with: later)
+            #expect(same >= FaceAssignmentPolicy.threshold, "same person \(same)")
+            #expect(earlier.cosine(with: other) < FaceAssignmentPolicy.threshold)
+            #expect(later.cosine(with: other) < FaceAssignmentPolicy.threshold)
+        }
+    #endif
 
     static func portrait(_ name: String) throws -> CGImage {
         let url = SourceTree.root.appending(path: "OtosTests/Fixtures/Faces/\(name).jpg")

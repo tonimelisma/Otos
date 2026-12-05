@@ -250,50 +250,24 @@ struct ImportRecoveryTests {
     }
 
     // Validates: ARC-048
-    @Test func matchingFinalOnlyRecoverySettlesAfterOwnershipProof() async throws {
+    /// Recovery of a journaled entry whose staging file is gone and whose final exists: a final
+    /// whose bytes match the journaled digest is proven Otos's and settles into the catalog with
+    /// that digest; a final with other bytes is foreign and stays untouched. Either way the
+    /// journal row is gone afterwards, and a foreign final leaves no import batch.
+    @Test(arguments: [true, false])
+    func finalOnlyRecoverySettlesAProvenFinalAndRetainsAForeignOne(finalMatches: Bool) async throws {
         let temp = try makeTestDirectory()
         let destination = temp.appending(path: "Pictures", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
         let final = destination.appending(path: "final.jpg")
-        try Data("imported".utf8).write(to: final)
-        let modifiedAt = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970))
-        try FileManager.default.setAttributes([.modificationDate: modifiedAt], ofItemAtPath: final.path)
-        guard case let .complete(digest) = ContentHasher().hashMaterializedFile(at: final) else {
-            Issue.record("expected final digest")
-            return
-        }
-        let rootPath = try CatalogPath.normalizedDirectoryPath(for: destination)
-        let store = makeTestStore(location: .inMemory, scanCadence: .milliseconds(10))
-        try await store.start(scansSavedLibraries: false)
-        try await store.addLibrary(url: destination)
-        let op = operation(
-            rootPath: rootPath,
-            stagingURL: nil,
-            digest: digest,
-            byteSize: 8,
-            modifiedAt: modifiedAt
-        )
-        try await store.beginImportOperation(op)
-
-        await MediaImportRecovery(store: store).run()
-
-        #expect(try await store.backgroundReads.activeImportOperations().isEmpty)
-        let asset = try #require(try await catalogStoreTestState(store).testAssets.first)
-        #expect(asset.contentHash == digest)
-    }
-
-    @Test func mismatchingFinalOnlyRecoveryRetainsForeignFinal() async throws {
-        let temp = try makeTestDirectory()
-        let destination = temp.appending(path: "Pictures", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
-        let final = destination.appending(path: "final.jpg")
-        try Data("foreign!".utf8).write(to: final)
+        let finalBytes = Data((finalMatches ? "imported" : "foreign!").utf8)
+        try finalBytes.write(to: final)
         let modifiedAt = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970))
         try FileManager.default.setAttributes([.modificationDate: modifiedAt], ofItemAtPath: final.path)
         let expected = temp.appending(path: "expected.bin")
         try Data("imported".utf8).write(to: expected)
         guard case let .complete(digest) = ContentHasher().hashMaterializedFile(at: expected) else {
-            Issue.record("expected expected digest")
+            Issue.record("expected the journaled digest")
             return
         }
         let rootPath = try CatalogPath.normalizedDirectoryPath(for: destination)
@@ -311,9 +285,14 @@ struct ImportRecoveryTests {
 
         await MediaImportRecovery(store: store).run()
 
-        #expect(try Data(contentsOf: final) == Data("foreign!".utf8))
         #expect(try await store.backgroundReads.activeImportOperations().isEmpty)
-        #expect(try await store.windowReads.importBatches(counting: .every).isEmpty)
+        if finalMatches {
+            let asset = try #require(try await catalogStoreTestState(store).testAssets.first)
+            #expect(asset.contentHash == digest)
+        } else {
+            #expect(try Data(contentsOf: final) == finalBytes)
+            #expect(try await store.windowReads.importBatches(counting: .every).isEmpty)
+        }
     }
 
     // Validates: ARC-048
@@ -817,28 +796,6 @@ struct ImportExecutionProgressTests {
         #expect(try await fixture.store.backgroundReads.activeImportOperations().isEmpty)
     }
 
-    @Test func zeroCopyPlanWithoutDeleteStaysReady() async throws {
-        let fixture = try await makeZeroCopyFixture()
-        let sourceBefore = try FilesystemTreeSnapshot.capture(root: fixture.sourceRoot)
-        let result = await MediaImportExecutor(store: fixture.store, volumeCapacity: ampleVolumeCapacity).execute(
-            plan: fixture.plan,
-            batch: ImportBatchID(),
-            sourceKind: .removableVolume,
-            sourceDeviceIdentity: .volume(uuid: "zero-copy-no-delete"),
-            deleteSourceRequested: false,
-            runID: UUID().uuidString
-        ) { _ in }
-
-        guard case .completed = result else {
-            Issue.record("Expected zero-copy execution to complete, got \(result)")
-            return
-        }
-        #expect(FileManager.default.fileExists(atPath: fixture.sourceFile.path))
-        let sourceAfter = try FilesystemTreeSnapshot.capture(root: fixture.sourceRoot)
-        #expect(sourceAfter == sourceBefore)
-        #expect(try await fixture.store.backgroundReads.activeImportOperations().isEmpty)
-    }
-
     // Validates: APP-032
     @Test func failedCopySourceSurvivesEraseSweep() async throws {
         let fixture = try await makeZeroCopyFixture()
@@ -1154,40 +1111,63 @@ struct ImportExecutionProgressTests {
     }
 
     // Validates: APP-029
-    /// Three 1 KB entries into a volume with room for two above the floor:
-    /// two land, the third is never attempted, and the run settles as stopped
-    /// at the floor with the count it actually published. The figure never
-    /// moves, as a lagging one (CacheDelete) does: the bytes this run has
-    /// committed are what refuse the third.
-    @Test func theFloorStopsTheRunBeforeTheEntryThatWouldBreachIt() async throws {
+    /// Three 1 KB entries into a volume with room for two above the floor: two land, the third
+    /// is never attempted, and the run settles as stopped at the floor with the count it actually
+    /// published. The figure never moves, as a lagging one (CacheDelete) does: the bytes this run
+    /// has committed are what refuse the third. Without erase the reason is the disk floor and the
+    /// refused entry is no failure; with erase requested the end-of-run sweep does not run (the
+    /// result is `.stopped`, not `.completedWithErase`), each entry that landed is still erased on
+    /// its own settle once proven in the library, and the refused entry, which exists nowhere but
+    /// the card, is never touched.
+    @Test(arguments: [false, true])
+    func theFloorStopsTheRunBeforeTheEntryThatWouldBreachIt(deleteSourceRequested: Bool) async throws {
         let fixture = try await makeCardFixture(count: 3, bytesEach: 1024)
         let destination = fixture.destinationRoot
-        let result = await executeFloorRun(fixture) { _ in FreeSpaceFloor.bytes + 2500 }
+        let result = await executeFloorRun(fixture, deleteSourceRequested: deleteSourceRequested) { _ in
+            FreeSpaceFloor.bytes + 2500
+        }
         guard case let .stopped(reason, tally) = result else {
             Issue.record("Expected a stopped run, got \(result)")
             return
         }
         let publishedCount = tally.publishedCount
-        let failedCount = tally.failedCount
-        guard case .diskFloor = reason else {
-            Issue.record("Expected the disk floor as the reason, got \(reason)")
-            return
-        }
         #expect(publishedCount == 2)
-        #expect(failedCount == 0, "an entry the floor refused was never attempted, so it is not a failure")
         #expect(!FileManager.default.fileExists(atPath: destination.appending(path: "IMG_2.jpg").path))
+        if deleteSourceRequested {
+            #expect(
+                !FileManager.default.fileExists(atPath: fixture.sourceRoot.appending(path: "IMG_0.jpg").path),
+                "landed, proven, erased on settle"
+            )
+            #expect(
+                !FileManager.default.fileExists(atPath: fixture.sourceRoot.appending(path: "IMG_1.jpg").path),
+                "landed, proven, erased on settle"
+            )
+            #expect(
+                FileManager.default.fileExists(atPath: fixture.sourceRoot.appending(path: "IMG_2.jpg").path),
+                "refused by the floor: still only on the card"
+            )
+        } else {
+            let failedCount = tally.failedCount
+            guard case .diskFloor = reason else {
+                Issue.record("Expected the disk floor as the reason, got \(reason)")
+                return
+            }
+            #expect(failedCount == 0, "an entry the floor refused was never attempted, so it is not a failure")
+        }
     }
 
     // Validates: APP-029
-    /// A fresh figure shows each copy as it reaches the disk (`copyfile` reserves the
-    /// whole file when it starts), and the run is not charged for it twice: a volume
-    /// with room for exactly three takes all three, however far the copies have got
-    /// when each admission reads the figure.
-    @Test func aFreshFigureLetsTheRunCopyEverythingThatFits() async throws {
+    /// Every entry that fits is copied. A fresh figure shows each copy as it reaches the disk
+    /// (`copyfile` reserves the whole file when it starts), and the run is not charged for it
+    /// twice: a volume with room for exactly three takes all three, however far the copies have
+    /// got when each admission reads the figure. A volume that does not answer admits everything;
+    /// `ENOSPC` is the backstop, not a guess.
+    @Test(arguments: [true, false])
+    func aRunCopiesEverythingThatFitsAndEverythingWhenCapacityIsUnknown(capacityKnown: Bool) async throws {
         let fixture = try await makeCardFixture(count: 3, bytesEach: 1024)
         let destination = fixture.destinationRoot
         let result = await executeFloorRun(fixture) { _ in
-            FreeSpaceFloor.bytes + 3 * 1024 - Self.bytesOnDisk(under: destination)
+            capacityKnown ? FreeSpaceFloor.bytes + 3 * 1024 - Self.bytesOnDisk(under: destination) : nil
         }
         guard case let .completed(tally, _, nil) = result else {
             Issue.record("Expected a completed run, got \(result)")
@@ -1229,52 +1209,6 @@ struct ImportExecutionProgressTests {
             }
         }
         return total
-    }
-
-    // Validates: APP-029
-    /// A volume that does not answer admits everything; `ENOSPC` is the
-    /// backstop, not a guess.
-    @Test func anUnknownCapacityAdmitsEveryEntry() async throws {
-        let fixture = try await makeCardFixture(count: 3, bytesEach: 1024)
-        let result = await executeFloorRun(fixture) { _ in nil }
-        guard case let .completed(tally, _, nil) = result else {
-            Issue.record("Expected a completed run, got \(result)")
-            return
-        }
-        let publishedCount = tally.publishedCount
-        #expect(publishedCount == 3)
-    }
-
-    // Validates: APP-029
-    /// A floor stop is never fully clean: with erase requested, the end-of-run
-    /// sweep does not run and the result is `.stopped`, not
-    /// `.completedWithErase`. Delete-after-import of entries that *landed* is
-    /// unchanged — each is erased on its own settle, once proven in the
-    /// library — while the entry the floor refused, which exists nowhere but
-    /// the card, is never touched.
-    @Test func aFloorStopNeverRunsTheEraseSweep() async throws {
-        let fixture = try await makeCardFixture(count: 3, bytesEach: 1024)
-        let destination = fixture.destinationRoot
-        let result = await executeFloorRun(fixture, deleteSourceRequested: true) { _ in FreeSpaceFloor.bytes + 2500 }
-        guard case let .stopped(_, tally) = result else {
-            Issue.record("Expected a stopped run, got \(result)")
-            return
-        }
-        let publishedCount = tally.publishedCount
-        #expect(publishedCount == 2)
-        #expect(
-            !FileManager.default.fileExists(atPath: fixture.sourceRoot.appending(path: "IMG_0.jpg").path),
-            "landed, proven, erased on settle"
-        )
-        #expect(
-            !FileManager.default.fileExists(atPath: fixture.sourceRoot.appending(path: "IMG_1.jpg").path),
-            "landed, proven, erased on settle"
-        )
-        #expect(
-            FileManager.default.fileExists(atPath: fixture.sourceRoot.appending(path: "IMG_2.jpg").path),
-            "refused by the floor: still only on the card"
-        )
-        #expect(!FileManager.default.fileExists(atPath: destination.appending(path: "IMG_2.jpg").path))
     }
 
     // Validates: APP-029

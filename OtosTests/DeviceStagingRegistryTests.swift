@@ -12,28 +12,19 @@ import Testing
 @Suite(.serialized, .testScope)
 struct DeviceStagingRegistryTests {
     // Validates: APP-018
-    /// `stagingRootURL` is a directory URL, so its path already ends in "/". Appending
-    /// another produced a "…/root//" prefix that no requested path could match, so
-    /// every camera file fell through to the cloud materialization path and failed
-    /// there as a permission error on a path that does not exist. MTP staging was
-    /// silently impossible; the misleading error is what made it look environmental.
-    @Test func aDirectoryStyleStagingRootStillMatchesItsFiles() {
+    /// A file matches a staging root only from inside it. `stagingRootURL` is a directory URL
+    /// whose path already ends in "/", and a file under it still matches; a path under another
+    /// root, or under a sibling whose name merely starts the same, does not.
+    @Test func onlyAPathInsideTheStagingRootMatches() {
         let rootWithSlash = URL(fileURLWithPath: "/tmp/Staging/camera-1", isDirectory: true)
         #expect(rootWithSlash.path(percentEncoded: false).hasSuffix("/"))
         let file = rootWithSlash.appending(path: "2026-08-20/DSC08809.ARW", directoryHint: .notDirectory)
+        #expect(DeviceStagingRegistry.stagingRelativePath(of: file, under: rootWithSlash) == "2026-08-20/DSC08809.ARW")
 
-        let relative = DeviceStagingRegistry.stagingRelativePath(of: file, under: rootWithSlash)
-        #expect(relative == "2026-08-20/DSC08809.ARW")
-    }
-
-    // Validates: APP-018
-    @Test func aPathOutsideTheRootDoesNotMatch() {
-        let root = URL(fileURLWithPath: "/tmp/Staging/camera-1", isDirectory: true)
         let outside = URL(fileURLWithPath: "/tmp/Staging/camera-2/2026-08-20/DSC08809.ARW")
-        #expect(DeviceStagingRegistry.stagingRelativePath(of: outside, under: root) == nil)
-        // A sibling whose name merely starts the same must not match either.
+        #expect(DeviceStagingRegistry.stagingRelativePath(of: outside, under: rootWithSlash) == nil)
         let prefixNeighbour = URL(fileURLWithPath: "/tmp/Staging/camera-10/IMG.ARW")
-        #expect(DeviceStagingRegistry.stagingRelativePath(of: prefixNeighbour, under: root) == nil)
+        #expect(DeviceStagingRegistry.stagingRelativePath(of: prefixNeighbour, under: rootWithSlash) == nil)
     }
 
     /// Staged bytes must outlive an eject and be reused on the next attach — they are
@@ -76,97 +67,85 @@ struct DeviceStagingRegistryTests {
         )
     }
 
-    /// The invariant the per-instance path broke. Asset identity *is* the filesystem path,
-    /// so a staging root that changed per launch made every camera item a new asset each
-    /// run and recreated all overlay keyed to it — catalog rows, and thumbnails whose names
-    /// hash the root. Measured on a 991-item card: 9,997 thumbnail files against 9,304 rows.
-    @Test func acameraGetsTheSamePathOnEveryLaunch() throws {
-        let container = try makeTestDirectory().appending(
-            path: "DeviceStaging",
-            directoryHint: .isDirectory
-        )
+    /// A camera's staging root is a path derived from its identity alone, before its tree
+    /// exists: the same camera gets the same path on every launch (asset identity is the path,
+    /// so a root that changed per launch would make every camera item a new asset), different
+    /// cameras get different trees, deriving touches nothing on disk, and only the claim that
+    /// uses the tree makes it.
+    @Test func aCameraGetsTheSamePathOnEveryLaunchWithoutTouchingTheDisk() throws {
+        let container = try makeTestDirectory().appending(path: "DeviceStaging", directoryHint: .isDirectory)
+
         let first = StagingLocation.sessionRootURL(identity: .camera(id: "abc"), inContainer: container)
         let second = StagingLocation.sessionRootURL(identity: .camera(id: "abc"), inContainer: container)
-
         #expect(first == second, "a camera's staging path must not depend on which process asked")
         #expect(
             first != StagingLocation.sessionRootURL(identity: .camera(id: "xyz"), inContainer: container),
             "different cameras must still get different trees"
         )
-    }
-
-    /// A staging root is a path, derived before its tree exists (every launch re-derives the
-    /// roots it loads): deriving it touches nothing on disk, and only the claim that uses
-    /// the tree makes it.
-    @Test func aStagingRootIsDerivedWithoutTouchingTheDisk() throws {
-        let container = try makeTestDirectory().appending(path: "DeviceStaging", directoryHint: .isDirectory)
-
-        let root = StagingLocation.sessionRootURL(identity: .camera(id: "abc"), inContainer: container)
 
         #expect(!FileManager.default.fileExists(atPath: container.path(percentEncoded: false)))
-        #expect(StagingLocation.claimOwnership(of: root))
-        #expect(FileManager.default.fileExists(atPath: root.path(percentEncoded: false)))
-        StagingLocation.releaseOwnership(of: root)
+        #expect(StagingLocation.claimOwnership(of: first))
+        #expect(FileManager.default.fileExists(atPath: first.path(percentEncoded: false)))
+        StagingLocation.releaseOwnership(of: first)
     }
 
-    /// The launch backstop: a tree whose owner is gone is collected. Ownership is asked of
-    /// the kernel rather than encoded in a name, so nothing has to be reconciled.
-    @Test func theSweepRemovesTreesNoLiveInstanceHolds() throws {
-        let container = try makeTestDirectory().appending(
-            path: "DeviceStaging",
-            directoryHint: .isDirectory
-        )
-        let stale = StagingLocation.sessionRootURL(identity: .camera(id: "ended"), inContainer: container)
-            .appending(path: "2020-01-01", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: stale, withIntermediateDirectories: true)
-        let file = stale.appending(path: "STALE.ARW", directoryHint: .notDirectory)
-        try Data(repeating: 1, count: 512).write(to: file)
+    /// A sweep collects every staging tree no live instance holds, and leaves one a live
+    /// instance holds, since that instance may be transferring into it right now. Ownership is
+    /// asked of the kernel rather than encoded in a name, so nothing has to be reconciled, and
+    /// quit is the launch backstop's own operation: release the claims, then sweep.
+    @Test func aSweepRemovesOnlyTheTreesNoLiveInstanceHolds() throws {
+        do {
+            let container = try makeTestDirectory().appending(
+                path: "DeviceStaging",
+                directoryHint: .isDirectory
+            )
+            let stale = StagingLocation.sessionRootURL(identity: .camera(id: "ended"), inContainer: container)
+                .appending(path: "2020-01-01", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: stale, withIntermediateDirectories: true)
+            let file = stale.appending(path: "STALE.ARW", directoryHint: .notDirectory)
+            try Data(repeating: 1, count: 512).write(to: file)
 
-        StagingLocation.sweepUnownedStaging(inContainers: [container])
+            StagingLocation.sweepUnownedStaging(inContainers: [container])
 
-        #expect(!FileManager.default.fileExists(atPath: file.path(percentEncoded: false)))
-    }
+            #expect(!FileManager.default.fileExists(atPath: file.path(percentEncoded: false)))
+        }
 
-    /// And the reason ownership exists at all: a sweep must not delete what a live instance
-    /// is still transferring into. Two instances ran on this machine on 2026-08-30, and a
-    /// whole-container delete would have destroyed the first's card transfer.
-    @Test func theSweepLeavesATreeALiveInstanceHolds() throws {
-        let container = try makeTestDirectory().appending(
-            path: "DeviceStaging",
-            directoryHint: .isDirectory
-        )
-        #expect(StagingLocation.claimOwnership(of: StagingLocation.sessionRootURL(identity: .camera(id: "live"), inContainer: container)))
-        defer { StagingLocation.releaseOwnership() }
+        do {
+            let container = try makeTestDirectory().appending(
+                path: "DeviceStaging",
+                directoryHint: .isDirectory
+            )
+            #expect(StagingLocation.claimOwnership(of: StagingLocation.sessionRootURL(identity: .camera(id: "live"), inContainer: container)))
+            defer { StagingLocation.releaseOwnership() }
 
-        let held = StagingLocation.sessionRootURL(identity: .camera(id: "live"), inContainer: container)
-        let inFlight = held.appending(path: "DSC00001.ARW", directoryHint: .notDirectory)
-        try Data(repeating: 9, count: 256).write(to: inFlight)
+            let held = StagingLocation.sessionRootURL(identity: .camera(id: "live"), inContainer: container)
+            let inFlight = held.appending(path: "DSC00001.ARW", directoryHint: .notDirectory)
+            try Data(repeating: 9, count: 256).write(to: inFlight)
 
-        StagingLocation.sweepUnownedStaging(inContainers: [container])
+            StagingLocation.sweepUnownedStaging(inContainers: [container])
 
-        #expect(
-            FileManager.default.fileExists(atPath: inFlight.path(percentEncoded: false)),
-            "a claimed tree must survive a sweep — those bytes are being written right now"
-        )
-    }
+            #expect(
+                FileManager.default.fileExists(atPath: inFlight.path(percentEncoded: false)),
+                "a claimed tree must survive a sweep — those bytes are being written right now"
+            )
+        }
 
-    /// Quit is the same operation as the backstop: release the claims, then sweep. An
-    /// instance that has let go of its locks is indistinguishable from one that has exited.
-    @Test func quitReleasesItsClaimsAndThenClearsThem() throws {
-        let container = try makeTestDirectory().appending(
-            path: "DeviceStaging",
-            directoryHint: .isDirectory
-        )
-        StagingLocation.claimOwnership(of: StagingLocation.sessionRootURL(identity: .camera(id: "quitting"), inContainer: container))
-        let root = StagingLocation.sessionRootURL(identity: .camera(id: "quitting"), inContainer: container)
-        let staged = root.appending(path: "A.ARW", directoryHint: .notDirectory)
-        try Data(repeating: 3, count: 128).write(to: staged)
-        #expect(StagingLocation.hasStagedBytes(inContainers: [container]))
+        do {
+            let container = try makeTestDirectory().appending(
+                path: "DeviceStaging",
+                directoryHint: .isDirectory
+            )
+            StagingLocation.claimOwnership(of: StagingLocation.sessionRootURL(identity: .camera(id: "quitting"), inContainer: container))
+            let root = StagingLocation.sessionRootURL(identity: .camera(id: "quitting"), inContainer: container)
+            let staged = root.appending(path: "A.ARW", directoryHint: .notDirectory)
+            try Data(repeating: 3, count: 128).write(to: staged)
+            #expect(StagingLocation.hasStagedBytes(inContainers: [container]))
 
-        StagingLocation.releaseOwnership()
-        StagingLocation.sweepUnownedStaging(inContainers: [container])
+            StagingLocation.releaseOwnership()
+            StagingLocation.sweepUnownedStaging(inContainers: [container])
 
-        #expect(!FileManager.default.fileExists(atPath: staged.path(percentEncoded: false)))
+            #expect(!FileManager.default.fileExists(atPath: staged.path(percentEncoded: false)))
+        }
     }
 
     // Validates: APP-064

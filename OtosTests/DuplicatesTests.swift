@@ -47,23 +47,22 @@ struct DuplicatesTests {
     }
 
     // Validates: APP-060
-    @Test func aCopySuffixLosesToTheOriginalName() throws {
-        let group = try Self.onlyGroup([Self.copy("a/IMG_1 copy.jpg", born: 50), Self.copy("b/IMG_1.jpg", born: 90)])
-        #expect(group.defaultKeep == [Self.copy("b/IMG_1.jpg").copy.id])
-        #expect(group.copies.first?.name == "IMG_1.jpg")
-    }
+    /// The copy kept by default: the original name over a copy suffix, whatever their births;
+    /// between plain names the earliest birth; and the one copy holding authored work, whatever
+    /// its name.
+    @Test func theDefaultKeepPrefersWorkThenTheOriginalNameThenTheEarliestBirth() throws {
+        let suffixed = try Self.onlyGroup([Self.copy("a/IMG_1 copy.jpg", born: 50), Self.copy("b/IMG_1.jpg", born: 90)])
+        #expect(suffixed.defaultKeep == [Self.copy("b/IMG_1.jpg").copy.id])
+        #expect(suffixed.copies.first?.name == "IMG_1.jpg")
 
-    @Test func theEarliestBirthWinsBetweenPlainNames() throws {
-        let group = try Self.onlyGroup([Self.copy("b/IMG_1.jpg", born: 90), Self.copy("a/IMG_1.jpg", born: 50)])
-        #expect(group.defaultKeep == [Self.copy("a/IMG_1.jpg").copy.id])
-    }
+        let plain = try Self.onlyGroup([Self.copy("b/IMG_1.jpg", born: 90), Self.copy("a/IMG_1.jpg", born: 50)])
+        #expect(plain.defaultKeep == [Self.copy("a/IMG_1.jpg").copy.id])
 
-    @Test func theOneCopyWithAuthoredWorkIsKeptWhateverItsName() throws {
-        let group = try Self.onlyGroup([
+        let authored = try Self.onlyGroup([
             Self.copy("IMG_1.jpg", born: 10),
             Self.copy("IMG_1 copy.jpg", born: 90, companions: true),
         ])
-        #expect(group.defaultKeep == [Self.copy("IMG_1 copy.jpg").copy.id])
+        #expect(authored.defaultKeep == [Self.copy("IMG_1 copy.jpg").copy.id])
     }
 
     // Validates: APP-060
@@ -209,6 +208,9 @@ struct DuplicatesTests {
     }
 
     // Validates: APP-060
+    /// The tally counts every active group, what the act moves and what needs a choice; a click
+    /// decides what no rule can, and a pick is forgotten once its copy leaves. Its noun follows
+    /// what the groups hold.
     @Test func theTallyCountsEveryActiveGroupAndWhatTheActMoves() throws {
         let preselected = try Self.onlyGroup([Self.copy("a/IMG_1.jpg"), Self.copy("b/IMG_1 copy.jpg")])
         let waiting = try DuplicateGroupPolicy.group(
@@ -237,6 +239,13 @@ struct DuplicatesTests {
         // A pick is forgotten once its copy has left the group.
         session.forgetPicks(absentFrom: CatalogDuplicatesState(groups: [preselected]))
         #expect(session.picks.isEmpty)
+
+        // The tally's noun follows what the groups hold.
+        #expect(DuplicateItemNoun.covering([.video, .video]) == .videos)
+        #expect(DuplicateItemNoun.covering([.image, .raw]) == .photos)
+        #expect(DuplicateItemNoun.covering([.image, .video]) == .photosAndVideos)
+        #expect(DuplicateItemNoun.covering([.image, nil]) == .items)
+        #expect(DuplicateItemNoun.covering([]) == .items)
     }
 
     // Validates: APP-060
@@ -310,15 +319,6 @@ struct DuplicatesTests {
     }
 
     // Validates: APP-060
-    @Test func theNounFollowsWhatTheGroupsHold() {
-        #expect(DuplicateItemNoun.covering([.video, .video]) == .videos)
-        #expect(DuplicateItemNoun.covering([.image, .raw]) == .photos)
-        #expect(DuplicateItemNoun.covering([.image, .video]) == .photosAndVideos)
-        #expect(DuplicateItemNoun.covering([.image, nil]) == .items)
-        #expect(DuplicateItemNoun.covering([]) == .items)
-    }
-
-    // Validates: APP-060
     /// A group is its date and why it keeps what it keeps, over its photos tagged Keep or
     /// Trash, each with its size; where each copy is goes in its tooltip.
     @Test func aGroupSaysWhyAndTagsEachPhotoKeepOrTrash() throws {
@@ -364,7 +364,11 @@ struct DuplicatesTests {
     }
 
     // Validates: APP-060
-    @Test func versionTilesCarryTheSizeThatTellsThemApart() {
+    /// A group's tiles carry the size that tells its copies apart: versions whose sizes round
+    /// alike show one decimal, a resized version shows its own size and pixels in its tooltip,
+    /// and sizes that tie at the shown precision get the decimals that separate them, while
+    /// identical sizes keep the plain figure.
+    @Test func tilesCarryTheSizesThatTellTheCopiesApart() {
         let ids = ["IMG_1.HEIC", "IMG_1_001.HEIC"].map {
             MediaAssetID(libraryRootPath: Self.photos, relativePath: MediaRelativePath(rawValue: $0))
         }
@@ -395,10 +399,7 @@ struct DuplicatesTests {
             "Photos ▸ IMG_1.HEIC\n4000 × 3000 · 11 MB · Camera original",
             "Photos ▸ IMG_1_001.HEIC\n1000 × 750 · 400 KB",
         ])
-    }
 
-    // Validates: APP-060
-    @Test func sizesThatTieAtTheShownPrecisionGetTheDecimalsThatTellThemApart() {
         let bytes: [Int64] = [39_133_184, 39_100_416, 38_821_888, 38_805_504, 38_801_408, 38_793_216]
         let copies = bytes.enumerated().map { index, size in
             DuplicateCopy(

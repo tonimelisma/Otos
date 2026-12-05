@@ -22,18 +22,16 @@ struct ActivityProgressCountTests {
     }
 
     // Validates: APP-096
-    @Test func enrichmentsCountIsEveryRowItsWalkOwes() async throws {
-        let (store, ids, _) = try await catalogOfThreeStills()
+    /// Each count equals what its walk reads: every new row owes its products under the
+    /// thumbnail it still needs; once rendered it owes its digest under copies, and the
+    /// signature and embedding counts fall as their work is written.
+    @Test func eachCountEqualsWhatItsWalkReadsAndFallsAsWorkIsWritten() async throws {
+        let (store, ids, assets) = try await catalogOfThreeStills()
         #expect(
             try await store.backgroundReads.enrichmentLeft(videoFaces: .admitted)
                 == EnrichmentLeft(byPurpose: [.thumbnail: ids.count]),
             "every new row owes its products, filed under the thumbnail it still needs"
         )
-    }
-
-    // Validates: APP-096
-    @Test func eachCountEqualsWhatItsWalkReadsAndFallsAsWorkIsWritten() async throws {
-        let (store, ids, assets) = try await catalogOfThreeStills()
         _ = await store.applyEnrichmentBatch(assets.map { asset in
             EnrichmentResult(
                 id: asset.id,

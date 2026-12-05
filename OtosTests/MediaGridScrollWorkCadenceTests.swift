@@ -6,11 +6,12 @@ import Testing
 /// rescheduled by each bounds notification, and those arrive faster than its window.
 /// The maximum wait is what serves a sustained fling.
 struct MediaGridScrollWorkCadenceTests {
-    @Test func workThatHasNeverRunRunsNow() {
+    /// Work that has never run runs now, and at the measured tick rate (bounds notifications
+    /// about 6.5 ms apart against a 16 ms window, so every trailing edge is cancelled) the
+    /// maximum wait still fires, about as often as it promises.
+    @Test func scrollWorkRunsNowAndThroughASustainedFling() {
         #expect(MediaGridScrollWorkCadence.runsImmediately(sinceLastRun: nil))
-    }
 
-    @Test func aTickRateFasterThanTheWindowStillGetsServed() {
         // The measured case: bounds notifications ~6.5 ms apart against a 16 ms window,
         // so every trailing edge is cancelled. Walk that rate forward and confirm the
         // maximum wait fires, and roughly as often as it promises.

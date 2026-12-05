@@ -13,7 +13,10 @@ struct PhotoInfoTests {
     )
 
     // Validates: APP-041
-    @Test func unknownFactsReadUnknown() {
+    /// A single item's facts nobody has read say so, while its name, kind and folder are known;
+    /// no single item, none or several, is titled by its count and reads dashes in every row of
+    /// the still layout.
+    @Test func unknownFactsReadUnknownAndNoSingleItemReadsDashes() {
         let info = PhotoInfo.make(PhotoInfo.Source(id: still))
 
         #expect(info.title == "IMG_0001.ARW")
@@ -25,6 +28,14 @@ struct PhotoInfoTests {
         #expect(info.value("Size") == PhotoInfo.unknown)
         #expect(info.value("Folder") == "Pictures ▸ Trip ▸ Day 1")
         #expect(info.coordinate == nil)
+
+        let none = PhotoInfo.none(itemCount: 0)
+        let several = PhotoInfo.none(itemCount: 3)
+        #expect(none.title == "No Selection")
+        #expect(several.title == "3 Items")
+        #expect(none.sections.map(\.id) == [.description, .people, .recognized, .location, .file, .camera, .exposure])
+        #expect(none.sections.flatMap(\.rows).allSatisfy { $0.value == PhotoInfo.notApplicable })
+        #expect(none.captured == PhotoInfo.notApplicable)
     }
 
     // Validates: APP-041
@@ -160,17 +171,6 @@ struct PhotoInfoTests {
         #expect(PhotoFacesRead.line(for: [other], read: none) == PhotoInfo.notApplicable)
         #expect(PhotoFacesRead.line(for: [still, other], read: none) == PhotoInfo.notApplicable)
         #expect(PhotoFacesRead.line(for: [], read: none) == PhotoInfo.notApplicable)
-    }
-
-    // Validates: APP-041
-    @Test func noSingleItemReadsDashesInTheStillLayout() {
-        let none = PhotoInfo.none(itemCount: 0)
-        let several = PhotoInfo.none(itemCount: 3)
-        #expect(none.title == "No Selection")
-        #expect(several.title == "3 Items")
-        #expect(none.sections.map(\.id) == [.description, .people, .recognized, .location, .file, .camera, .exposure])
-        #expect(none.sections.flatMap(\.rows).allSatisfy { $0.value == PhotoInfo.notApplicable })
-        #expect(none.captured == PhotoInfo.notApplicable)
     }
 
     // Validates: APP-077

@@ -13,57 +13,59 @@ struct BrowserPlaceTests {
 
     // MARK: - Stored format
 
-    // Validates: APP-043
-    @Test func aPlaceRoundTripsThroughPreferences() {
-        let preferences = PreferencesDomain.suite(UUID().uuidString).makeDefaults()
-        let ids = makeIDs(3)
-        let place = BrowserPlace(
-            descriptor: CatalogQueryDescriptor(
-                scope: .library(pictures),
-                filter: MediaFilter(
-                    kinds: [.image],
-                    fileTypes: [FilterFileType(kind: .raw, format: MediaFormatToken(rawValue: "ARW"))],
-                    choices: [.liked],
-                    people: [PersonID(rawValue: 3), PersonID(rawValue: 9)],
-                    unassignedFaces: true,
-                    places: PlaceFilter(
-                        language: PlaceNameLanguage(identifier: "en-Latn"),
-                        keys: [PlaceFilterKey(country: "Finland", town: nil), PlaceFilterKey(country: "Australia", town: "Sydney NSW")]
-                    )
-                ),
-                sort: MediaSortOrder(field: .likeness, direction: .ascending)
-            ),
-            viewMode: .loupe,
-            focus: ids[1],
-            selection: [ids[0], ids[2]]
-        )
-
-        place.save(to: preferences)
-
-        #expect(BrowserPlace.load(from: preferences, today: Self.today) == place)
-    }
-
     // Validates: APP-043, APP-057, APP-058
-    @Test func everyScopeKindRoundTrips() {
-        let scopes: [SidebarSelection] = [
-            .allMedia,
-            .places,
-            .mapArea(MapArea(south: 60.1, north: 60.2, west: 24.9, east: 25)),
-            .onThisDay(Self.today),
-            .allImports,
-            .library(pictures),
-            .importBatch(ImportBatchID(unixMilliseconds: 1_790_000_000_000)),
-        ]
-        for scope in scopes {
+    /// A place round-trips through preferences: a full one with its filter, sort, view mode,
+    /// focus and selection, and a bare one for every scope kind.
+    @Test func aPlaceRoundTripsThroughPreferences() {
+        do {
             let preferences = PreferencesDomain.suite(UUID().uuidString).makeDefaults()
+            let ids = makeIDs(3)
             let place = BrowserPlace(
-                descriptor: CatalogQueryDescriptor(scope: scope),
-                viewMode: .grid,
-                focus: nil,
-                selection: []
+                descriptor: CatalogQueryDescriptor(
+                    scope: .library(pictures),
+                    filter: MediaFilter(
+                        kinds: [.image],
+                        fileTypes: [FilterFileType(kind: .raw, format: MediaFormatToken(rawValue: "ARW"))],
+                        choices: [.liked],
+                        people: [PersonID(rawValue: 3), PersonID(rawValue: 9)],
+                        unassignedFaces: true,
+                        places: PlaceFilter(
+                            language: PlaceNameLanguage(identifier: "en-Latn"),
+                            keys: [PlaceFilterKey(country: "Finland", town: nil), PlaceFilterKey(country: "Australia", town: "Sydney NSW")]
+                        )
+                    ),
+                    sort: MediaSortOrder(field: .likeness, direction: .ascending)
+                ),
+                viewMode: .loupe,
+                focus: ids[1],
+                selection: [ids[0], ids[2]]
             )
+
             place.save(to: preferences)
+
             #expect(BrowserPlace.load(from: preferences, today: Self.today) == place)
+        }
+        do {
+            let scopes: [SidebarSelection] = [
+                .allMedia,
+                .places,
+                .mapArea(MapArea(south: 60.1, north: 60.2, west: 24.9, east: 25)),
+                .onThisDay(Self.today),
+                .allImports,
+                .library(pictures),
+                .importBatch(ImportBatchID(unixMilliseconds: 1_790_000_000_000)),
+            ]
+            for scope in scopes {
+                let preferences = PreferencesDomain.suite(UUID().uuidString).makeDefaults()
+                let place = BrowserPlace(
+                    descriptor: CatalogQueryDescriptor(scope: scope),
+                    viewMode: .grid,
+                    focus: nil,
+                    selection: []
+                )
+                place.save(to: preferences)
+                #expect(BrowserPlace.load(from: preferences, today: Self.today) == place)
+            }
         }
     }
 
@@ -131,97 +133,96 @@ struct BrowserPlaceTests {
     }
 
     // Validates: APP-043
-    /// Grid: surviving selection comes back and the grid is told to center on the saved
-    /// middle item, which puts the viewport back where it was. A selected item that is gone
-    /// is dropped, not guessed at.
-    @Test func gridRestoresSelectionAndPosition() {
-        let domain = PreferencesDomain.suite(UUID().uuidString)
-        let ids = makeIDs(6)
-        let gone = makeID("gone.jpg")
-        let place = makePlace(viewMode: .grid, focus: ids[4], selection: [ids[1], gone, ids[2]])
-        place.save(to: domain.makeDefaults())
-        let model = makeViewModel(domain)
+    /// Each view mode reopens where it was. Grid: surviving selection comes back and the grid
+    /// is told to center on the saved middle item, which puts the viewport back where it was;
+    /// a selected item that is gone is dropped, not guessed at. Loupe reopens on the focused
+    /// item, and Compare on the saved pair.
+    @Test func eachViewModeReopensWhereItWas() {
+        do {
+            let domain = PreferencesDomain.suite(UUID().uuidString)
+            let ids = makeIDs(6)
+            let gone = makeID("gone.jpg")
+            let place = makePlace(viewMode: .grid, focus: ids[4], selection: [ids[1], gone, ids[2]])
+            place.save(to: domain.makeDefaults())
+            let model = makeViewModel(domain)
 
-        model.applyState(loadedState(descriptor: place.descriptor, ids: ids))
+            model.applyState(loadedState(descriptor: place.descriptor, ids: ids))
 
-        #expect(model.viewMode == .grid)
-        #expect(model.gridSelection.selection == [ids[1], ids[2]])
-        #expect(model.focusedAssetID == ids[4])
-        #expect(model.pendingPlaceRestore == nil)
+            #expect(model.viewMode == .grid)
+            #expect(model.gridSelection.selection == [ids[1], ids[2]])
+            #expect(model.focusedAssetID == ids[4])
+            #expect(model.pendingPlaceRestore == nil)
+        }
+        do {
+            let domain = PreferencesDomain.suite(UUID().uuidString)
+            let ids = makeIDs(4)
+            let place = makePlace(viewMode: .loupe, focus: ids[2], selection: [ids[2]])
+            place.save(to: domain.makeDefaults())
+            let model = makeViewModel(domain)
+
+            model.applyState(loadedState(descriptor: place.descriptor, ids: ids))
+
+            #expect(model.viewMode == .loupe)
+            #expect(model.focusedAssetID == ids[2])
+        }
+        do {
+            let domain = PreferencesDomain.suite(UUID().uuidString)
+            let ids = makeIDs(5)
+            let place = makePlace(viewMode: .compare, focus: nil, selection: [ids[1], ids[3]])
+            place.save(to: domain.makeDefaults())
+            let model = makeViewModel(domain)
+
+            model.applyState(loadedState(descriptor: place.descriptor, ids: ids))
+
+            #expect(model.viewMode == .compare)
+            #expect(Set(model.comparePair.members) == [ids[1], ids[3]])
+        }
     }
 
     // Validates: APP-043
-    @Test func loupeReopensOnTheFocusedItem() {
-        let domain = PreferencesDomain.suite(UUID().uuidString)
-        let ids = makeIDs(4)
-        let place = makePlace(viewMode: .loupe, focus: ids[2], selection: [ids[2]])
-        place.save(to: domain.makeDefaults())
-        let model = makeViewModel(domain)
+    /// A remembered scope that is gone falls back to the launch default. A restored library
+    /// that was removed is a different collection: the default applies with the sort carried
+    /// over, unfiltered as any other row is entered, and nothing from the old place is
+    /// applied. All Media is only a row with two or more fixed libraries, so a remembered All
+    /// Media in a one-library set is gone too.
+    @Test func aGoneScopeFallsBackToTheDefault() {
+        do {
+            let domain = PreferencesDomain.suite(UUID().uuidString)
+            let ids = makeIDs(3)
+            let place = makePlace(viewMode: .loupe, focus: ids[0], selection: [ids[0]])
+            place.save(to: domain.makeDefaults())
+            let model = makeViewModel(domain)
+            let archive = LibraryRootPath(rawValue: "/Users/example/Archive")
 
-        model.applyState(loadedState(descriptor: place.descriptor, ids: ids))
+            model.applyState(loadedState(descriptor: place.descriptor, ids: [], libraries: [archive]))
 
-        #expect(model.viewMode == .loupe)
-        #expect(model.focusedAssetID == ids[2])
-    }
+            #expect(model.sidebarSelection == .library(archive))
+            #expect(place.descriptor.filter.isActive)
+            #expect(!model.queryDescriptor.filter.isActive)
+            #expect(model.queryDescriptor.sort == place.descriptor.sort)
+            #expect(model.pendingPlaceRestore == nil)
 
-    // Validates: APP-043
-    @Test func compareReopensOnTheSavedPair() {
-        let domain = PreferencesDomain.suite(UUID().uuidString)
-        let ids = makeIDs(5)
-        let place = makePlace(viewMode: .compare, focus: nil, selection: [ids[1], ids[3]])
-        place.save(to: domain.makeDefaults())
-        let model = makeViewModel(domain)
+            let archiveQuery = model.queryDescriptor
+            model.applyState(loadedState(descriptor: archiveQuery, ids: ids, libraries: [archive], generation: 1))
+            #expect(model.viewMode == .grid)
+            #expect(model.gridSelection == .empty)
+        }
+        do {
+            let domain = PreferencesDomain.suite(UUID().uuidString)
+            let place = BrowserPlace(
+                descriptor: CatalogQueryDescriptor(scope: .allMedia),
+                viewMode: .grid,
+                focus: nil,
+                selection: []
+            )
+            place.save(to: domain.makeDefaults())
+            let model = makeViewModel(domain)
 
-        model.applyState(loadedState(descriptor: place.descriptor, ids: ids))
+            model.applyState(loadedState(descriptor: place.descriptor, ids: []))
 
-        #expect(model.viewMode == .compare)
-        #expect(Set(model.comparePair.members) == [ids[1], ids[3]])
-    }
-
-    // Validates: APP-043
-    /// A restored library that was removed is a different collection: the launch default
-    /// applies with the sort carried over, unfiltered as any other row is entered, and
-    /// nothing from the old place is applied.
-    @Test func aRemovedScopeFallsBackToTheDefaultKeepingTheSort() {
-        let domain = PreferencesDomain.suite(UUID().uuidString)
-        let ids = makeIDs(3)
-        let place = makePlace(viewMode: .loupe, focus: ids[0], selection: [ids[0]])
-        place.save(to: domain.makeDefaults())
-        let model = makeViewModel(domain)
-        let archive = LibraryRootPath(rawValue: "/Users/example/Archive")
-
-        model.applyState(loadedState(descriptor: place.descriptor, ids: [], libraries: [archive]))
-
-        #expect(model.sidebarSelection == .library(archive))
-        #expect(place.descriptor.filter.isActive)
-        #expect(!model.queryDescriptor.filter.isActive)
-        #expect(model.queryDescriptor.sort == place.descriptor.sort)
-        #expect(model.pendingPlaceRestore == nil)
-
-        let archiveQuery = model.queryDescriptor
-        model.applyState(loadedState(descriptor: archiveQuery, ids: ids, libraries: [archive], generation: 1))
-        #expect(model.viewMode == .grid)
-        #expect(model.gridSelection == .empty)
-    }
-
-    // Validates: APP-043
-    /// All Media is only a row with two or more fixed libraries; a remembered All Media
-    /// in a one-library set is gone too, so the launch default applies.
-    @Test func aRememberedAllMediaWithOneLibraryFallsBackToTheDefault() {
-        let domain = PreferencesDomain.suite(UUID().uuidString)
-        let place = BrowserPlace(
-            descriptor: CatalogQueryDescriptor(scope: .allMedia),
-            viewMode: .grid,
-            focus: nil,
-            selection: []
-        )
-        place.save(to: domain.makeDefaults())
-        let model = makeViewModel(domain)
-
-        model.applyState(loadedState(descriptor: place.descriptor, ids: []))
-
-        #expect(model.sidebarSelection == .library(pictures))
-        #expect(model.pendingPlaceRestore == nil)
+            #expect(model.sidebarSelection == .library(pictures))
+            #expect(model.pendingPlaceRestore == nil)
+        }
     }
 
     // Validates: APP-043
@@ -327,18 +328,37 @@ struct BrowserPlaceTests {
 
     // Validates: APP-043, APP-044
     /// Before the catalog loads, the sidebar draws no row at all — not even the one the user
-    /// left, whose lone presence would read as the whole sidebar (APP-044).
-    @Test func beforeTheCatalogLoadsTheSidebarDrawsNoRow() {
-        for scope in [SidebarSelection.allMedia, .places, .duplicates, .library(pictures)] {
-            let domain = PreferencesDomain.suite(UUID().uuidString)
-            BrowserPlace(descriptor: CatalogQueryDescriptor(scope: scope), viewMode: .grid, focus: nil, selection: [])
-                .save(to: domain.makeDefaults())
-            let model = makeViewModel(domain)
+    /// left, whose lone presence would read as the whole sidebar (APP-044). Once loaded, the
+    /// rows follow the catalog: All Media with two fixed libraries.
+    @Test func theSidebarDrawsNoRowUntilTheCatalogLoadsThenFollowsTheLibraries() {
+        do {
+            for scope in [SidebarSelection.allMedia, .places, .duplicates, .library(pictures)] {
+                let domain = PreferencesDomain.suite(UUID().uuidString)
+                BrowserPlace(descriptor: CatalogQueryDescriptor(scope: scope), viewMode: .grid, focus: nil, selection: [])
+                    .save(to: domain.makeDefaults())
+                let model = makeViewModel(domain)
 
-            #expect(!model.state.isCatalogLoaded)
-            #expect(model.sidebarSelection == scope)
-            #expect(!model.showsAllMediaRow)
-            #expect(!model.showsPlacesRow)
+                #expect(!model.state.isCatalogLoaded)
+                #expect(model.sidebarSelection == scope)
+                #expect(!model.showsAllMediaRow)
+                #expect(!model.showsPlacesRow)
+                #expect(!model.showsDuplicatesRow)
+            }
+        }
+        do {
+            let domain = PreferencesDomain.suite(UUID().uuidString)
+            let model = makeViewModel(domain)
+            let archive = LibraryRootPath(rawValue: "/Users/example/Archive")
+
+            model.applyState(loadedState(
+                descriptor: CatalogQueryDescriptor(scope: .allMedia),
+                ids: [],
+                libraries: [pictures, archive]
+            ))
+
+            #expect(model.state.isCatalogLoaded)
+            #expect(model.showsAllMediaRow)
+            #expect(model.showsPlacesRow)
             #expect(!model.showsDuplicatesRow)
         }
     }
@@ -424,25 +444,6 @@ struct BrowserPlaceTests {
         #expect(model.duplicatesCount == nil)
         #expect(model.duplicatesTally == nil)
         #expect(!model.canMoveDuplicatesToTrash)
-    }
-
-    // Validates: APP-043
-    /// Once loaded, the rows follow the catalog: All Media with two fixed libraries.
-    @Test func afterTheCatalogLoadsTheRowsFollowTheLibraries() {
-        let domain = PreferencesDomain.suite(UUID().uuidString)
-        let model = makeViewModel(domain)
-        let archive = LibraryRootPath(rawValue: "/Users/example/Archive")
-
-        model.applyState(loadedState(
-            descriptor: CatalogQueryDescriptor(scope: .allMedia),
-            ids: [],
-            libraries: [pictures, archive]
-        ))
-
-        #expect(model.state.isCatalogLoaded)
-        #expect(model.showsAllMediaRow)
-        #expect(model.showsPlacesRow)
-        #expect(!model.showsDuplicatesRow)
     }
 
     // Validates: APP-043

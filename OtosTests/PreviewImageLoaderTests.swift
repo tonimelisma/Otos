@@ -8,7 +8,10 @@ import Testing
 @Suite(.testScope)
 struct PreviewImageLoaderTests {
     // Validates: APP-023
-    @Test func datalessPreviewSubmitsInteractiveRequestThenDecodes() async throws {
+    /// A cloud-only original the pane asks for is requested at interactive priority: decoded
+    /// once the request makes it local, and unavailable, with no byte read, when the request
+    /// brings nothing.
+    @Test func aDatalessPreviewIsRequestedInteractivelyAndDecodedOnlyOnceLocal() async throws {
         let directory = try makeTestDirectory()
         let file = directory.appending(path: "sample.jpg")
         try writeTinyJPEG(to: file)
@@ -37,6 +40,31 @@ struct PreviewImageLoaderTests {
         let request = try #require(recorder.lastRequest())
         #expect(request.id == id)
         #expect(request.priority == .interactive)
+
+        let remote = MediaAssetID(
+            libraryRootPath: LibraryRootPath(rawValue: "/cloud"),
+            relativePath: MediaRelativePath(rawValue: "remote.jpg")
+        )
+        let materializeCalls = Mutex(0)
+        let unanswered = PreviewImageLoader(
+            status: { _ in .dataless },
+            materializationRequester: ClosureMaterializationRequester(status: { _ in .dataless }) { _ in
+                materializeCalls.withLock { $0 += 1 }
+                return MaterializationResult(outcome: .timedOut, rerequestCount: 0, elapsedMs: 1)
+            }
+        )
+        let unavailable = await unanswered.preview(
+            for: PreviewImageLoader.Request(
+                id: remote,
+                detail: nil,
+                targetLongEdge: 512
+            )
+        )
+        guard case .unavailable = unavailable else {
+            Issue.record("Expected unavailable when materialization produced no bytes")
+            return
+        }
+        #expect(materializeCalls.withLock { $0 } == 1)
     }
 
     /// A read-only tour's panes never download: a cloud-only original asked for at full
@@ -208,34 +236,6 @@ struct PreviewImageLoaderTests {
         )
         let callsAfterFullResolution = materializeCalls.withLock { $0 }
         #expect(callsAfterFullResolution == 1)
-    }
-
-    @Test func datalessReturnsDownloadingWithoutByteRead() async {
-        let id = MediaAssetID(
-            libraryRootPath: LibraryRootPath(rawValue: "/cloud"),
-            relativePath: MediaRelativePath(rawValue: "remote.jpg")
-        )
-        let materializeCalls = Mutex(0)
-        let loader = PreviewImageLoader(
-            status: { _ in .dataless },
-            materializationRequester: ClosureMaterializationRequester(status: { _ in .dataless }) { _ in
-                materializeCalls.withLock { $0 += 1 }
-                return MaterializationResult(outcome: .timedOut, rerequestCount: 0, elapsedMs: 1)
-            }
-        )
-
-        let outcome = await loader.preview(
-            for: PreviewImageLoader.Request(
-                id: id,
-                detail: nil,
-                targetLongEdge: 512
-            )
-        )
-        guard case .unavailable = outcome else {
-            Issue.record("Expected unavailable when materialization produced no bytes")
-            return
-        }
-        #expect(materializeCalls.withLock { $0 } == 1)
     }
 
     // Validates: APP-023

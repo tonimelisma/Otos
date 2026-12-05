@@ -4,80 +4,52 @@ import Foundation
 import Testing
 
 struct FilesystemEventFlagsTests {
-    @Test func unknownFlagsRequireFullRootScan() {
-        let flags = FilesystemEventFlags(rawValue: 0)
-        #expect(flags.requiresFullRootScan)
-        #expect(flags.singleFileAction == nil)
-        #expect(flags.scopeKind == .root)
-    }
-
     // Validates: ARC-041
-    @Test func regularFileCreateTargetsSingleFileUpsert() {
-        let flags = FilesystemEventFlags(
-            rawValue: UInt32(kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemIsFile)
-        )
-        #expect(!flags.requiresFullRootScan)
-        #expect(flags.singleFileAction == .upsert)
-        #expect(flags.scopeKind == .file)
-    }
+    /// Each FSEvents flag shape maps to the narrowest scope it safely names: unknown flags,
+    /// dropped events, a changed root and a renamed directory scan the whole root; a directory
+    /// event or `MustScanSubDirs` scans its subtree (the root itself when the event names it);
+    /// a regular file's create upserts that file and its removal deletes it if missing. Only
+    /// the known materialization shape is suppressible, never a create.
+    @Test func eachFlagShapeMapsToTheNarrowestScopeItNames() {
+        func flags(_ bits: Int) -> FilesystemEventFlags {
+            FilesystemEventFlags(rawValue: UInt32(bits))
+        }
+        let file = kFSEventStreamEventFlagItemIsFile
+        let directory = kFSEventStreamEventFlagItemIsDir
+        let created = kFSEventStreamEventFlagItemCreated
+        struct Shape {
+            let name: String
+            let flags: FilesystemEventFlags
+            let scope: FilesystemDirtyScopeKind
+            let action: SingleFileReconcileOperation?
+            init(_ name: String, _ flags: FilesystemEventFlags, _ scope: FilesystemDirtyScopeKind, _ action: SingleFileReconcileOperation?) {
+                (self.name, self.flags, self.scope, self.action) = (name, flags, scope, action)
+            }
+        }
+        let shapes: [Shape] = [
+            Shape("unknown", flags(0), .root, nil),
+            Shape("file created", flags(created | file), .file, .upsert),
+            Shape("file removed", flags(kFSEventStreamEventFlagItemRemoved | file), .file, .deleteIfMissing),
+            Shape("directory created", flags(created | directory), .subtree, nil),
+            Shape("must scan subdirs", flags(kFSEventStreamEventFlagMustScanSubDirs | directory), .subtree, nil),
+            Shape("kernel dropped", flags(kFSEventStreamEventFlagKernelDropped), .root, nil),
+            Shape("root changed", flags(kFSEventStreamEventFlagRootChanged), .root, nil),
+            Shape("directory renamed", flags(kFSEventStreamEventFlagItemRenamed | directory), .root, nil),
+        ]
+        for shape in shapes {
+            #expect(shape.flags.scopeKind == shape.scope, "\(shape.name)")
+            #expect(shape.flags.requiresFullRootScan == (shape.scope == .root), "\(shape.name)")
+            #expect(shape.flags.singleFileAction == shape.action, "\(shape.name)")
+        }
 
-    @Test func regularFileRemoveTargetsDeleteIfMissing() {
-        let flags = FilesystemEventFlags(
-            rawValue: UInt32(kFSEventStreamEventFlagItemRemoved | kFSEventStreamEventFlagItemIsFile)
-        )
-        #expect(!flags.requiresFullRootScan)
-        #expect(flags.singleFileAction == .deleteIfMissing)
-    }
+        let newDirectory = flags(created | directory)
+        let month = MediaRelativePath(rawValue: "2026/03")
+        #expect(newDirectory.classifiedScope(relativePath: month, isRootPath: false) == .subtree(month))
+        #expect(newDirectory.classifiedScope(relativePath: nil, isRootPath: true) == .root)
+        let renamed = flags(kFSEventStreamEventFlagItemRenamed | directory)
+        #expect(renamed.classifiedScope(relativePath: MediaRelativePath(rawValue: "old"), isRootPath: false) == .root)
 
-    @Test func directoryEventsBecomeSubtreeUnlessRootPath() {
-        let flags = FilesystemEventFlags(
-            rawValue: UInt32(kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemIsDir)
-        )
-        #expect(flags.scopeKind == .subtree)
-        #expect(
-            flags.classifiedScope(
-                relativePath: MediaRelativePath(rawValue: "2026/03"),
-                isRootPath: false
-            ) == .subtree(MediaRelativePath(rawValue: "2026/03"))
-        )
-        #expect(flags.classifiedScope(relativePath: nil, isRootPath: true) == .root)
-    }
-
-    @Test func mustScanSubDirsBecomesSubtree() {
-        let flags = FilesystemEventFlags(
-            rawValue: UInt32(kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagItemIsDir)
-        )
-        #expect(flags.scopeKind == .subtree)
-    }
-
-    @Test func droppedAndRootChangedRequireRoot() {
-        #expect(
-            FilesystemEventFlags(rawValue: UInt32(kFSEventStreamEventFlagKernelDropped)).scopeKind == .root
-        )
-        #expect(
-            FilesystemEventFlags(rawValue: UInt32(kFSEventStreamEventFlagRootChanged)).scopeKind == .root
-        )
-    }
-
-    @Test func directoryRenameEscalatesToRoot() {
-        let flags = FilesystemEventFlags(
-            rawValue: UInt32(kFSEventStreamEventFlagItemRenamed | kFSEventStreamEventFlagItemIsDir)
-        )
-        #expect(flags.scopeKind == .root)
-        #expect(
-            flags.classifiedScope(
-                relativePath: MediaRelativePath(rawValue: "old"),
-                isRootPath: false
-            ) == .root
-        )
-    }
-
-    @Test func knownMaterializationShapeIsSuppressible() {
-        let flags = FilesystemEventFlags(rawValue: 0x1D400)
-        #expect(flags.isKnownMaterializationSuppressibleShape)
-        let create = FilesystemEventFlags(
-            rawValue: UInt32(kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemIsFile)
-        )
-        #expect(!create.isKnownMaterializationSuppressibleShape)
+        #expect(FilesystemEventFlags(rawValue: 0x1D400).isKnownMaterializationSuppressibleShape)
+        #expect(!flags(created | file).isKnownMaterializationSuppressibleShape)
     }
 }

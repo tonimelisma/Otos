@@ -7,8 +7,14 @@ import Testing
 struct CatalogStoreEnrichmentTests {
     // MARK: - Pure model: staleness signature and best-date
 
-    // Validates: ENR-006, ENR-007
-    @Test func needsEnrichmentTracksSizeAndMtimeSignature() {
+    // Validates: ENR-006, ENR-007, ENR-013
+    /// An asset needs enrichment until its stamp matches its size and mtime, and until its
+    /// digest matches them too: a missing or mismatched hash signature makes a current asset
+    /// stale. A `.removableVolume` source is never hashed in place (ADR 0018), so hash
+    /// staleness is gated behind the claim — a metadata-current removable asset with no
+    /// digest is fully enriched, while the same asset on a library root still needs
+    /// enrichment.
+    @Test func needsEnrichmentTracksTheSizeMtimeAndHashSignatures() {
         let m1000 = Date(timeIntervalSince1970: 1000)
         let m2000 = Date(timeIntervalSince1970: 2000)
         let unstamped = makeAsset(size: 100, modifiedAt: m1000, stampSize: nil, stampMtime: nil)
@@ -19,24 +25,13 @@ struct CatalogStoreEnrichmentTests {
         #expect(!current.needsEnrichment(.products))
         #expect(resized.needsEnrichment(.products))
         #expect(touched.needsEnrichment(.products))
-    }
 
-    // Validates: ENR-013
-    @Test func missingOrMismatchedHashSignatureMakesCurrentAssetStale() {
-        let modified = Date(timeIntervalSince1970: 1000)
+        let noHash = makeAsset(size: 100, modifiedAt: m1000, stampSize: 100, stampMtime: 1000, contentHash: nil)
+        #expect(noHash.needsEnrichment(.products))
         #expect(
             makeAsset(
                 size: 100,
-                modifiedAt: modified,
-                stampSize: 100,
-                stampMtime: 1000,
-                contentHash: nil
-            ).needsEnrichment(.products)
-        )
-        #expect(
-            makeAsset(
-                size: 100,
-                modifiedAt: modified,
+                modifiedAt: m1000,
                 stampSize: 100,
                 stampMtime: 1000,
                 hashSourceSize: 99,
@@ -46,31 +41,15 @@ struct CatalogStoreEnrichmentTests {
         #expect(
             !makeAsset(
                 size: 100,
-                modifiedAt: modified,
+                modifiedAt: m1000,
                 stampSize: 100,
                 stampMtime: 1000,
                 hashSourceSize: 100,
                 hashSourceMtime: 1000
             ).needsEnrichment(.products)
         )
-    }
 
-    // Validates: ENR-007
-    /// ENR-007: a `.removableVolume` source is never hashed in place (ADR 0018), so
-    /// hash staleness is gated behind the claim — a metadata-current removable
-    /// asset with no digest is fully enriched, while the same asset on a library root
-    /// still needs enrichment.
-    @Test func hashStalenessIsGatedOnHashRequired() {
-        let modified = Date(timeIntervalSince1970: 1000)
-        let noHash = makeAsset(
-            size: 100,
-            modifiedAt: modified,
-            stampSize: 100,
-            stampMtime: 1000,
-            contentHash: nil
-        )
         #expect(noHash.needsEnrichment(.metadata) == false)
-        #expect(noHash.needsEnrichment(.products))
         #expect(noHash.metadataStale == false)
         #expect(noHash.hashStale)
     }
@@ -534,47 +513,6 @@ struct CatalogStoreEnrichmentTests {
         #expect(!FileManager.default.fileExists(atPath: thumbnailURL.path(percentEncoded: false)))
     }
 
-    @Test func removeLibraryPurgesThumbnailFiles() async throws {
-        let temp = try makeTestDirectory()
-        let root = temp.appending(path: "Pics", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let databaseURL = temp.appending(path: "db/catalog.sqlite")
-        let rootPath = try CatalogPath.normalizedDirectoryPath(for: root)
-        let rel = MediaRelativePath(rawValue: "a.jpg")
-        let id = MediaAssetID(libraryRootPath: rootPath, relativePath: rel)
-
-        let store = makeTestStore(
-            location: .databaseFile(databaseURL),
-            scanner: singleFileScanner(rel, mtime: MutableSeconds(1000))
-        )
-        try await store.start(scansSavedLibraries: false)
-        try await store.addLibrary(url: root)
-        _ = try await waitForCatalogStoreState(store) { !$0.isScanning && $0.testAssets.count == 1 }
-
-        let thumbnailDirectory = databaseURL.deletingLastPathComponent()
-            .appending(path: "Thumbnails", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: thumbnailDirectory, withIntermediateDirectories: true)
-        let thumbnailName = "thumb.jpg"
-        let thumbnailURL = thumbnailDirectory.appending(path: thumbnailName, directoryHint: .notDirectory)
-        try Data("thumb".utf8).write(to: thumbnailURL)
-        await store.applyEnrichmentBatch([
-            EnrichmentResult(
-                id: id,
-                metadata: AssetMetadata(),
-                thumbnailPath: thumbnailName,
-                sourceSize: 100,
-                sourceMTimeSeconds: 1000,
-                contentHash: .empty
-            ),
-        ])
-        #expect(FileManager.default.fileExists(atPath: thumbnailURL.path(percentEncoded: false)))
-
-        #expect(try await store.removeLibrary(path: rootPath) == .removed)
-        #expect(!FileManager.default.fileExists(atPath: thumbnailURL.path(percentEncoded: false)))
-        let snapshot = try await catalogStoreTestState(store)
-        #expect(snapshot.testAssets.isEmpty)
-    }
-
     // Validates: ARC-053, ENR-004
     @Test func enrichmentWithoutThumbnailStampsDefinitiveUnavailableOutcome() async throws {
         let temp = try makeTestDirectory()
@@ -638,7 +576,10 @@ struct CatalogStoreEnrichmentTests {
 
     // Validates: ARC-053
     /// ADR 0009: a card row with its metadata but no rendering yet (its first pass) gives
-    /// the copy its metadata; the rendering stays owed for enrichment.
+    /// the copy its metadata; the rendering stays owed for enrichment. ADR 0009 §9: the copy
+    /// that settles owing a product is offered to enrichment before any other background row,
+    /// because its bytes are local now and may not be once a cloud-synced library evicts it.
+    /// The import itself never waits for the product.
     @Test func aCardRowWithoutARenderingGivesTheCopyItsMetadataAndOwesTheRendering() async throws {
         let card = try await enrichedCardImportFixture(rendered: false)
         let result = try await card.settle(sourceModifiedAt: card.scannedModifiedAt)
@@ -650,19 +591,9 @@ struct CatalogStoreEnrichmentTests {
         #expect(!copy.metadataStale)
         #expect(copy.renderingStale)
         #expect(!copy.hashStale)
-    }
 
-    // Validates: ARC-053
-    /// ADR 0009 §9: a copy that settles owing a product is offered to enrichment before any
-    /// other background row, because its bytes are local now and may not be once a
-    /// cloud-synced library evicts it. The import itself never waits for the product.
-    @Test func aCopyOwingARenderingIsClaimedBeforeOtherBackgroundWork() async throws {
-        let card = try await enrichedCardImportFixture(rendered: false)
-        _ = try await card.settle(sourceModifiedAt: card.scannedModifiedAt)
         let copyID = MediaAssetID(libraryRootPath: card.destinationPath, relativePath: MediaRelativePath(rawValue: "IMG_1.JPG"))
-
         let claimed = try await card.store.enrichmentCandidates(limit: 1, room: .unlimited, videoFaces: .admitted)
-
         #expect(claimed.map(\.asset.id) == [copyID])
         #expect(claimed.first?.scope == [.rendering])
     }

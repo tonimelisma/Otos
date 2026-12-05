@@ -122,7 +122,10 @@ struct CatalogWindowViewModelStoryTests {
     // MARK: - Today
 
     // Validates: APP-069
-    @Test func aReportedDayChangeMovesOnThisDayToTheNewDay() async throws {
+    /// Today follows the platform's reports: a day change moves On This Day, while it is the
+    /// scope, to the new day; a time-zone change while another scope shows updates today and
+    /// leaves that scope alone.
+    @Test func aReportedDayChangeMovesOnThisDayAndLeavesAnotherScopeAlone() async throws {
         let day = DayBox(Self.today)
         let center = NotificationCenter()
         let model = makeModel(day: day, center: center)
@@ -135,26 +138,14 @@ struct CatalogWindowViewModelStoryTests {
         day.set(tomorrow)
         center.post(name: .NSCalendarDayChanged, object: nil)
         try await waitUntil { model.today == tomorrow }
-
-        #expect(model.today == tomorrow)
         #expect(model.queryDescriptor.scope == .onThisDay(tomorrow))
         #expect(model.sidebarSelection == .onThisDay(tomorrow))
-    }
 
-    // Validates: APP-069
-    @Test func aDayChangeElsewhereLeavesTheScopeAlone() async throws {
-        let day = DayBox(Self.today)
-        let center = NotificationCenter()
-        let model = makeModel(day: day, center: center)
-        model.startCalendarDayMonitoring()
         model.selectSidebar(.allMedia)
-
         let elsewhere = CalendarDay(year: 2026, month: 11, day: 8)
         day.set(elsewhere)
         center.post(name: .NSSystemTimeZoneDidChange, object: nil)
         try await waitUntil { model.today == elsewhere }
-
-        #expect(model.today == elsewhere)
         #expect(model.queryDescriptor.scope == .allMedia)
     }
 
@@ -181,11 +172,17 @@ struct CatalogWindowViewModelStoryTests {
     // MARK: - Moving
 
     // Validates: APP-070
-    @Test func aStoryStartsAtTheChosenYearAndMovesAcrossYearsBothWays() async throws {
+    /// Play Story from the menu starts at the newest year; a story started at a chosen year
+    /// starts there, in the loupe, and moves across years both ways.
+    @Test func aStoryStartsAtTheNewestOrChosenYearAndMovesAcrossYearsBothWays() async throws {
         try await withEditableLibrary(fileCount: 5) { library in
             let ids = library.ids
             let model = makeModel(store: library.store)
             enterOnThisDay(model, ids: ids)
+
+            model.playStory()
+            #expect(model.storyItem == ids[0])
+            model.closeStory()
 
             model.playStory(anniversary: Self.today.inYear(2023))
             #expect(model.storyItem == ids[2])
@@ -201,18 +198,6 @@ struct CatalogWindowViewModelStoryTests {
             model.storyNext()
             #expect(model.storyItem == ids[3])
             #expect(model.canStoryNext)
-        }
-    }
-
-    // Validates: APP-070
-    @Test func playStoryFromTheMenuStartsAtTheNewestYear() async throws {
-        try await withEditableLibrary(fileCount: 4) { library in
-            let model = makeModel(store: library.store)
-            enterOnThisDay(model, ids: library.ids)
-
-            model.playStory()
-
-            #expect(model.storyItem == library.ids[0])
         }
     }
 
@@ -300,7 +285,10 @@ struct CatalogWindowViewModelStoryTests {
     }
 
     // Validates: APP-071
-    @Test func anItemWithNoPictureHoldsLikeAStill() async throws {
+    /// An item the story cannot show holds like a still: one the loader answers has no
+    /// picture holds with no pane, and a video the player cannot play reports its failure, the
+    /// player goes, and the item holds on its poster.
+    @Test func anItemWithNoPictureOrAVideoThatFailsHoldsLikeAStill() async throws {
         try await withEditableLibrary(fileCount: 4) { library in
             let model = makeModel(store: library.store)
             enterOnThisDay(model, ids: library.ids)
@@ -309,6 +297,21 @@ struct CatalogWindowViewModelStoryTests {
             // The loader answers that there is no picture.
             try await waitUntil { model.story?.hold != nil }
             #expect(model.story?.pane == StoryPane.none)
+        }
+
+        try await withEditableLibrary(
+            fileCount: 3,
+            fileExtension: "mp4",
+            write: { url in try Data("not a movie".utf8).write(to: url) }
+        ) { library in
+            let model = await makeModel(store: library.store, loader: picturingLoader())
+            enterOnThisDay(model, ids: library.ids)
+            model.playStory(anniversary: Self.today.inYear(2025))
+
+            try await waitUntil { model.story?.video == .unavailable && model.story?.hold != nil }
+            #expect(model.focusedAssetKind == .video)
+            #expect(model.loupeVideoState == nil)
+            #expect(model.storyItem == library.ids[0])
         }
     }
 
@@ -357,26 +360,6 @@ struct CatalogWindowViewModelStoryTests {
 
             #expect(model.story?.hold == nil)
             #expect(model.story?.video == .playing)
-        }
-    }
-
-    // Validates: APP-071
-    /// A video the player cannot play reports its failure; the player goes and the item
-    /// holds like a still on its poster.
-    @Test func aVideoThatFailsToPlayHoldsLikeAStill() async throws {
-        try await withEditableLibrary(
-            fileCount: 3,
-            fileExtension: "mp4",
-            write: { url in try Data("not a movie".utf8).write(to: url) }
-        ) { library in
-            let model = await makeModel(store: library.store, loader: picturingLoader())
-            enterOnThisDay(model, ids: library.ids)
-            model.playStory(anniversary: Self.today.inYear(2025))
-
-            try await waitUntil { model.story?.video == .unavailable && model.story?.hold != nil }
-            #expect(model.focusedAssetKind == .video)
-            #expect(model.loupeVideoState == nil)
-            #expect(model.storyItem == library.ids[0])
         }
     }
 
@@ -527,7 +510,9 @@ struct CatalogWindowViewModelStoryTests {
     }
 
     // Validates: APP-071
-    @Test func aRemovedItemMovesTheStoryToItsSurvivorAndAnEmptyScopeClosesIt() async throws {
+    /// A removed item moves the story to its survivor, and the story closes back to the grid
+    /// when its scope empties or the user leaves it.
+    @Test func aRemovedItemMovesTheStoryAndLeavingOrEmptyingTheScopeClosesIt() async throws {
         try await withEditableLibrary(fileCount: 5) { library in
             let ids = library.ids
             let model = makeModel(store: library.store)
@@ -543,6 +528,28 @@ struct CatalogWindowViewModelStoryTests {
             #expect(model.storyItem == ids[3])
 
             model.applyState(onThisDayState(model, ids: [], years: []))
+            #expect(model.story == nil)
+            #expect(model.viewMode == .grid)
+        }
+
+        try await withEditableLibrary(fileCount: 4) { library in
+            let model = makeModel(store: library.store)
+            enterOnThisDay(model, ids: library.ids)
+            model.playStory(anniversary: Self.today.inYear(2025))
+
+            model.selectSidebar(.allMedia)
+            model.applyState(CatalogWindowState(
+                title: "All Media",
+                libraries: [],
+                removableSources: [],
+                mediaGrid: CatalogMediaGridState(scope: .allMedia, orderedAssetIDs: library.ids),
+                filterOptions: .empty,
+                resolvedSidebarSelection: .allMedia,
+                mediaEmptyState: .noMedia,
+                deviceConnectionBanner: nil,
+                queryGeneration: model.queryGeneration
+            ))
+
             #expect(model.story == nil)
             #expect(model.viewMode == .grid)
         }
@@ -576,31 +583,6 @@ struct CatalogWindowViewModelStoryTests {
             #expect(model.storyItem == renamed)
             model.storyNext()
             #expect(model.storyItem == ids[3])
-        }
-    }
-
-    // Validates: APP-071
-    @Test func leavingTheScopeClosesTheStory() async throws {
-        try await withEditableLibrary(fileCount: 4) { library in
-            let model = makeModel(store: library.store)
-            enterOnThisDay(model, ids: library.ids)
-            model.playStory(anniversary: Self.today.inYear(2025))
-
-            model.selectSidebar(.allMedia)
-            model.applyState(CatalogWindowState(
-                title: "All Media",
-                libraries: [],
-                removableSources: [],
-                mediaGrid: CatalogMediaGridState(scope: .allMedia, orderedAssetIDs: library.ids),
-                filterOptions: .empty,
-                resolvedSidebarSelection: .allMedia,
-                mediaEmptyState: .noMedia,
-                deviceConnectionBanner: nil,
-                queryGeneration: model.queryGeneration
-            ))
-
-            #expect(model.story == nil)
-            #expect(model.viewMode == .grid)
         }
     }
 }

@@ -738,8 +738,15 @@ struct PeopleReferenceModelTests {
         return found.isEmpty ? ["states differ (\(act))"] : found
     }
 
+    // The walks' seeds: one in a pull request, six in the weekly run (ADR 0078).
+    #if OTOS_SKIP_WEEKLY_TESTS
+        nonisolated static let walkSeeds: [UInt64] = [1]
+    #else
+        nonisolated static let walkSeeds: [UInt64] = [1, 2, 3, 4, 5, 6]
+    #endif
+
     // Validates: ENR-024
-    @Test(arguments: [1, 2, 3, 4, 5, 6] as [UInt64])
+    @Test(arguments: walkSeeds)
     func theCatalogFollowsTheModel(seed: UInt64) async throws {
         let walk = try await walk(seed: seed, steps: 60)
         // The walk compared acts on people, not an empty catalog.

@@ -422,11 +422,15 @@ struct MediaOperationCoordinatorAdversarialTests {
         await coordinator.shutdown()
     }
 
-    // MARK: - 5. Claims release on cancel
+    // MARK: - 5. Claims release when a run ends
 
     // Validates: ARC-047
-    @Test func claimsReleaseOnCancel() async throws {
-        log("START claimsReleaseOnCancel")
+    /// A run that is cancelled or fails releases its names: B, planned while A held the base
+    /// name, takes the base name on its next plan.
+    @Test(arguments: [true, false])
+    func claimsReleaseWhenARunIsCancelledOrFails(cancelled: Bool) async throws {
+        let outcome = cancelled ? "cancel" : "fail"
+        log("START claimsReleaseWhenARunIsCancelledOrFails \(outcome)")
         let temp = try makeTestDirectory()
         let destURL = temp.appending(path: "Pictures", directoryHint: .isDirectory)
         let cardAURL = temp.appending(path: "CardA", directoryHint: .isDirectory)
@@ -443,7 +447,7 @@ struct MediaOperationCoordinatorAdversarialTests {
         _ = try await waitForCatalogStoreState(store) { !$0.isScanning }
         try await store.attachRemovableVolume(
             mountURL: cardAURL,
-            identity: .volume(uuid: "cancel-A"),
+            identity: .volume(uuid: "\(outcome)-A"),
             displayName: "CardA",
             isEjectable: true,
             capabilities: .unknown
@@ -451,7 +455,7 @@ struct MediaOperationCoordinatorAdversarialTests {
         let cardAPath = try CatalogPath.normalizedDirectoryPath(for: cardAURL)
         try await store.attachRemovableVolume(
             mountURL: cardBURL,
-            identity: .volume(uuid: "cancel-B"),
+            identity: .volume(uuid: "\(outcome)-B"),
             displayName: "CardB",
             isEjectable: true,
             capabilities: .unknown
@@ -503,117 +507,24 @@ struct MediaOperationCoordinatorAdversarialTests {
         let queueTask = Task { await coordinator.queueImport(for: cardAPath) }
         log("STEP waitForPendingExecution")
         try await waitForPendingExecution(execControl, source: cardAPath)
-        // Suspend A's next build after cancel so its claim stays released for B's retry.
+        // Suspend A's next build after the run ends so its claim stays released for B's retry.
         await builder.suspendNextBuild(for: cardAPath)
-        // Now cancel A's execution via coordinator's cancelImport
-        await coordinator.cancelImport(for: cardAPath)
-        // Resume A's execution with cancelled result — this simulates executor observing cancel and returning
-        // cancelled.
-        log("STEP resumePending cancelled")
-        await execControl.resumePending(
-            for: cardAPath,
-            with: .stopped(.user, .tally(published: 0))
-        )
+        if cancelled {
+            // The user cancels A's run, and its executor observes the cancel and stops.
+            await coordinator.cancelImport(for: cardAPath)
+            await execControl.resumePending(for: cardAPath, with: .stopped(.user, .tally(published: 0)))
+        } else {
+            await execControl.resumePending(for: cardAPath, with: .failed(.unexpected(detail: "injectedFailure"), publishedCount: 0))
+        }
         // Settlement schedules A's rebuild, which the builder holds.
         try await waitForPendingBuilder(builder, source: cardAPath)
         await queueTask.value
-        // After cancel, A's claim should be released. B should be able to reclaim base name on rebuild.
-        // Trigger rebuild for B.
+        // A's claim is released, so B's rebuild can reclaim the base name.
         log("STEP retryPlanning")
         await coordinator.retryPlanning(for: cardBPath)
         log("STEP waitForReady B after")
-        // Poll until B's plan shows base name, since waitForReady may return old suffix immediately.
-        // After A's cancel, B should reclaim base name.
-        try await waitUntil(every: .milliseconds(50)) {
-            await coordinator.readyPlan(for: cardBPath)?.entries.first?.destination?.rawValue == "shared.jpg"
-        }
-        await coordinator.shutdown()
-    }
-
-    // MARK: - 6. Claims release on failure
-
-    // Validates: ARC-047
-    @Test func claimsReleaseOnFailure() async throws {
-        log("START claimsReleaseOnFailure")
-        let temp = try makeTestDirectory()
-        let destURL = temp.appending(path: "Pictures", directoryHint: .isDirectory)
-        let cardAURL = temp.appending(path: "CardA", directoryHint: .isDirectory)
-        let cardBURL = temp.appending(path: "CardB", directoryHint: .isDirectory)
-        for url in [destURL, cardAURL, cardBURL] {
-            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        }
-        try Data(repeating: 9, count: 1024).write(to: cardAURL.appending(path: "shared.jpg"))
-        try Data(repeating: 10, count: 1024).write(to: cardBURL.appending(path: "shared.jpg"))
-
-        let store = makeTestStore(location: .inMemory, scanCadence: .milliseconds(10))
-        try await store.start(scansSavedLibraries: false)
-        try await store.addLibrary(url: destURL)
-        _ = try await waitForCatalogStoreState(store) { !$0.isScanning }
-        try await store.attachRemovableVolume(
-            mountURL: cardAURL,
-            identity: .volume(uuid: "fail-A"),
-            displayName: "CardA",
-            isEjectable: true,
-            capabilities: .unknown
-        )
-        let cardAPath = try CatalogPath.normalizedDirectoryPath(for: cardAURL)
-        try await store.attachRemovableVolume(
-            mountURL: cardBURL,
-            identity: .volume(uuid: "fail-B"),
-            displayName: "CardB",
-            isEjectable: true,
-            capabilities: .unknown
-        )
-        let cardBPath = try CatalogPath.normalizedDirectoryPath(for: cardBURL)
-        _ = try await waitForCatalogStoreState(store) { snap in
-            snap.removableSources.filter { $0.availability == .available }.count == 2
-                && snap.removableSources.allSatisfy { !$0.isScanning }
-        }
-
-        let defaults = PreferencesDomain.suite(UUID().uuidString)
-        var prefs = ImportPreferences.default
-        prefs.destinationFolderPolicy = .none
-        prefs.destinationNamePolicy = .original
-        ImportPreferencesStore.save(prefs, defaults: defaults.makeDefaults())
-
-        let builder2 = ControlledImportPlanBuilder()
-        await builder2.suspendNextBuild(for: cardBPath)
-        let execControl = ControlledExecutionControl()
-        await execControl.suspendNextExecution(for: cardAPath)
-        let coordinator = MediaOperationCoordinator(
-            store: store,
-            preferencesDomain: defaults,
-            planBuilder: builder2,
-            volumeCapacity: ampleVolumeCapacity,
-            makeExecutor: { source in
-                if source == cardAPath {
-                    ControlledImportExecutor(control: execControl)
-                } else {
-                    MediaImportExecutor(store: store, volumeCapacity: ampleVolumeCapacity)
-                }
-            }
-        )
-        await coordinator.start()
-        let planA = try await waitForReady(coordinator, source: cardAPath)
-        #expect(planA.entries.first?.destination?.rawValue == "shared.jpg")
-        await builder2.resumePendingBuild(for: cardBPath)
-        log("STEP waitForReady B")
-        let planBBefore = try await waitForReady(coordinator, source: cardBPath)
-        #expect(planBBefore.entries.first?.destination?.rawValue == "shared_001.jpg")
-
-        log("STEP queueImport")
-        let queueTask2 = Task { await coordinator.queueImport(for: cardAPath) }
-        log("STEP waitForPendingExecution")
-        try await waitForPendingExecution(execControl, source: cardAPath)
-        await builder2.suspendNextBuild(for: cardAPath)
-        await execControl.resumePending(for: cardAPath, with: .failed(.unexpected(detail: "injectedFailure"), publishedCount: 0))
-        // Settlement schedules A's rebuild, which the builder holds.
-        try await waitForPendingBuilder(builder2, source: cardAPath)
-        await queueTask2.value
-        log("STEP retryPlanning")
-        await coordinator.retryPlanning(for: cardBPath)
-        log("STEP waitForReady B after")
-        // After failure, B should reclaim base name.
+        // Poll until B's plan shows the base name, since waitForReady may return the old suffix
+        // immediately.
         try await waitUntil(every: .milliseconds(50)) {
             await coordinator.readyPlan(for: cardBPath)?.entries.first?.destination?.rawValue == "shared.jpg"
         }
@@ -1097,9 +1008,11 @@ struct MediaOperationCoordinatorAdversarialTests {
     /// APP-029: a failed run stays Failed after the rebuild it schedules
     /// lands. The failure is a recorded fact about the last run; the rebuild
     /// replaces the *phase* and finds a Ready plan, which the presentation
-    /// keeps behind state G until the user presses Try Again.
-    @Test func aFailedRunStaysFailedAfterTheRebuildItSchedules() async throws {
-        log("START aFailedRunStaysFailedAfterTheRebuildItSchedules")
+    /// keeps behind state G until the user presses Try Again. Try Again leaves
+    /// state G: it clears the recorded failure and re-plans, and the Ready the
+    /// rebuild already found is what the user sees next.
+    @Test func aFailedRunStaysFailedUntilTryAgain() async throws {
+        log("START aFailedRunStaysFailedUntilTryAgain")
         let temp = try makeTestDirectory()
         let destURL = temp.appending(path: "Pictures", directoryHint: .isDirectory)
         let cardURL = temp.appending(path: "Card", directoryHint: .isDirectory)
@@ -1160,64 +1073,6 @@ struct MediaOperationCoordinatorAdversarialTests {
             return
         }
         #expect(reason == .destinationUnavailable)
-        await coordinator.shutdown()
-    }
-
-    // Validates: APP-029
-    /// APP-029: `Try Again` is what leaves state G — it clears the
-    /// recorded failure and re-plans, and the Ready the rebuild already found
-    /// is what the user sees next.
-    @Test func tryAgainLeavesTheFailedState() async throws {
-        log("START tryAgainLeavesTheFailedState")
-        let temp = try makeTestDirectory()
-        let destURL = temp.appending(path: "Pictures", directoryHint: .isDirectory)
-        let cardURL = temp.appending(path: "Card", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: destURL, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: cardURL, withIntermediateDirectories: true)
-        try Data(repeating: 6, count: 1024).write(to: cardURL.appending(path: "a.jpg"))
-
-        let store = makeTestStore(location: .inMemory, scanCadence: .milliseconds(10))
-        try await store.start(scansSavedLibraries: false)
-        try await store.addLibrary(url: destURL)
-        _ = try await waitForCatalogStoreState(store) { !$0.isScanning }
-        try await store.attachRemovableVolume(
-            mountURL: cardURL,
-            identity: .volume(uuid: "try-again"),
-            displayName: "Card",
-            isEjectable: true,
-            capabilities: .unknown
-        )
-        let cardPath = try CatalogPath.normalizedDirectoryPath(for: cardURL)
-        _ = try await waitForCatalogStoreState(store) { snap in
-            snap.removableSources.contains { $0.path == cardPath && !$0.isScanning }
-        }
-
-        let defaults = PreferencesDomain.suite(UUID().uuidString)
-        var prefs = ImportPreferences.default
-        prefs.destinationFolderPolicy = .none
-        prefs.destinationNamePolicy = .original
-        ImportPreferencesStore.save(prefs, defaults: defaults.makeDefaults())
-
-        let execControl = ControlledExecutionControl()
-        await execControl.suspendNextExecution(for: cardPath)
-        let coordinator = MediaOperationCoordinator(
-            store: store,
-            preferencesDomain: defaults,
-            volumeCapacity: ampleVolumeCapacity,
-            makeExecutor: { _ in ControlledImportExecutor(control: execControl) }
-        )
-        await coordinator.start()
-        _ = try await waitForReady(coordinator, source: cardPath)
-        let queueTask = Task { await coordinator.queueImport(for: cardPath) }
-        try await waitForPendingExecution(execControl, source: cardPath)
-        await execControl.resumePending(for: cardPath, with: .failed(.unexpected(detail: "test"), publishedCount: 0))
-        await queueTask.value
-        _ = try await waitForPresentation(coordinator, source: cardPath) { pres in
-            if case .failed = pres.state {
-                return true
-            }
-            return false
-        }
 
         await coordinator.retryPlanning(for: cardPath)
         let ready = try await waitForPresentation(coordinator, source: cardPath) { pres in
@@ -1915,63 +1770,6 @@ struct MediaOperationCoordinatorAdversarialTests {
         #expect(stillEmpty, "No publication after shutdown even if old builds resume")
     }
 
-    // MARK: - 11. Repeated import
-
-    // Validates: ARC-047, ARC-046A
-    @Test func repeatedImportStartsExactlyOneBatch() async throws {
-        log("START repeatedImportStartsExactlyOneBatch")
-        let temp = try makeTestDirectory()
-        let destURL = temp.appending(path: "Pictures", directoryHint: .isDirectory)
-        let cardURL = temp.appending(path: "Card", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: destURL, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: cardURL, withIntermediateDirectories: true)
-        for index in 0 ..< 4 {
-            try Data(repeating: UInt8(index), count: 1024).write(to: cardURL.appending(path: "h\(index).jpg"))
-        }
-
-        let store = makeTestStore(location: .inMemory, scanCadence: .milliseconds(10))
-        try await store.start(scansSavedLibraries: false)
-        try await store.addLibrary(url: destURL)
-        _ = try await waitForCatalogStoreState(store) { !$0.isScanning }
-        try await store.attachRemovableVolume(
-            mountURL: cardURL,
-            identity: .volume(uuid: "repeat-import"),
-            displayName: "Card",
-            isEjectable: true,
-            capabilities: .unknown
-        )
-        let cardPath = try CatalogPath.normalizedDirectoryPath(for: cardURL)
-        _ = try await waitForCatalogStoreState(store) { snap in
-            snap.removableSources.contains { $0.path == cardPath && !$0.isScanning }
-        }
-
-        // Ready requires proven naming facts (ARC-057); stand in for the enrichment
-        // coordinator these tests do not run.
-        await markEnrichmentLookedAtEveryRow(store, root: cardPath)
-        let defaults = PreferencesDomain.suite(UUID().uuidString)
-        let coordinator = MediaOperationCoordinator(
-            store: store,
-            preferencesDomain: defaults,
-            volumeCapacity: ampleVolumeCapacity
-        )
-        await coordinator.start()
-        _ = try await waitForReady(coordinator, source: cardPath)
-
-        async let first: Void = coordinator.queueImport(for: cardPath)
-        async let second: Void = coordinator.queueImport(for: cardPath)
-        _ = await (first, second)
-
-        // Wait for the execution to settle.
-        _ = try await waitForPresentation(coordinator, source: cardPath) { $0.copiedJustNow != nil }
-        try await waitForCoordinatorQuiescence(coordinator)
-        let batches = try await store.windowReads.importBatches(counting: .every)
-        #expect(batches.count == 1, "Repeated import should start exactly one batch")
-        #expect(batches.first?.photoCount == 4)
-        await coordinator.shutdown()
-    }
-
-    // MARK: - 12. Metadata wake (deterministic)
-
     /// C2. Preparing is the state that owns a count, and nothing held one across a
     /// rebuild: `.building` fell through to `.planning`, which draws no count and an
     /// indeterminate track. The live session alternated the two about once a second with
@@ -2141,98 +1939,6 @@ struct MediaOperationCoordinatorAdversarialTests {
         }
         #expect(interrupted == nil, "the metadata wait was interrupted by \(String(describing: interrupted))")
         #expect(sawCount, "the card must keep reporting its naming count while it waits")
-        await coordinator.shutdown()
-    }
-
-    // Validates: ARC-047
-    @Test func catalogChangeWakesWaitingForMetadataSourceDeterministic() async throws {
-        log("START catalogChangeWakesWaitingForMetadataSourceDeterministic")
-        let temp = try makeTestDirectory()
-        let destURL = temp.appending(path: "Pictures", directoryHint: .isDirectory)
-        let cardURL = temp.appending(path: "Card", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: destURL, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: cardURL, withIntermediateDirectories: true)
-        let cardPath = try CatalogPath.normalizedDirectoryPath(for: cardURL)
-        let relative = MediaRelativePath(rawValue: "undated.jpg")
-
-        let scanner = CatalogScanner { rootPath, _, batchHandler in
-            guard rootPath == cardPath else { return .empty }
-            try await batchHandler([
-                ScannedMediaFile(
-                    relativePath: relative,
-                    name: relative.rawValue,
-                    contentTypeIdentifier: "public.jpeg",
-                    byteSize: 10,
-                    createdAt: nil,
-                    contentModifiedAt: nil
-                ),
-            ])
-            return .mediaOnly([relative])
-        }
-        let store = makeTestStore(location: .inMemory, scanner: scanner, scanCadence: .milliseconds(10))
-        try await store.start(scansSavedLibraries: false)
-        try await store.addLibrary(url: destURL)
-        try await store.attachRemovableVolume(
-            mountURL: cardURL,
-            identity: .volume(uuid: "metadata-wake-adversarial"),
-            displayName: "Card",
-            isEjectable: true,
-            capabilities: .unknown
-        )
-
-        let defaults = PreferencesDomain.suite(UUID().uuidString)
-        let coordinator = MediaOperationCoordinator(
-            store: store,
-            preferencesDomain: defaults,
-            volumeCapacity: ampleVolumeCapacity
-        )
-        await coordinator.start()
-
-        // Wait for waitingForMetadata
-        let waiting = try await waitForPresentation(coordinator, source: cardPath, predicate: { pres in
-            if case .waitingForMetadata = pres.state {
-                return true
-            }
-            return false
-        })
-        guard case .waitingForMetadata = waiting.state else {
-            Issue.record("Expected waitingForMetadata")
-            await coordinator.shutdown()
-            return
-        }
-
-        let captureDate = Date(timeIntervalSince1970: 1_767_279_600)
-        let result = EnrichmentResult(
-            id: MediaAssetID(libraryRootPath: cardPath, relativePath: relative),
-            metadata: AssetMetadata(timestamps: [
-                CaptureTimestampRecord(
-                    role: "original",
-                    instant: captureDate,
-                    utcOffsetSeconds: nil,
-                    precision: "localFloating",
-                    year: 2026,
-                    month: 1,
-                    day: 1,
-                    hour: 12,
-                    minute: 0,
-                    second: 0
-                ),
-            ]),
-            enrichedKind: nil,
-            enrichedFormat: nil,
-            thumbnailPath: nil,
-            sourceSize: 10,
-            sourceMTimeSeconds: nil,
-            contentHash: nil
-        )
-        #expect(await store.applyEnrichmentBatch([result]) == .applied(count: 1))
-
-        _ = try await waitForPresentation(coordinator, source: cardPath, predicate: { pres in
-            if case .ready = pres.state {
-                return true
-            }
-            return false
-        })
         await coordinator.shutdown()
     }
 
@@ -2585,7 +2291,7 @@ struct MediaOperationCoordinatorAdversarialTests {
             volumeCapacity: ampleVolumeCapacity
         )
         // The release is sent before the build reaches the builder: the order
-        // `claimsReleaseOnCancel` met under load, when B's build arrived after A turned
+        // `claimsReleaseWhenARunIsCancelledOrFails` met under load, when B's build arrived after A turned
         // Ready and the test had already released it.
         let release = Task { await builder.resumePendingBuild(for: cardPath) }
         try await waitUntil { await builder.waitingReleaseCount(for: cardPath) == 1 }

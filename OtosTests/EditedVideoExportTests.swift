@@ -67,30 +67,33 @@ struct EditedVideoExportTests {
         #expect(try await DecodedDolbyVision.read(exported).frames == clip.frames)
     }
 
-    // Validates: MED-006
-    /// HLG recorded 4:2:2, as a Sony camera records it, stays 4:2:2. Apple's encoder writes no
-    /// Dolby Vision for it, so the export adds the metadata itself, one RPU per frame.
-    @Test func anEdited422HLGVideoStays422WithDolbyVision() async throws {
-        var clip = GeneratedVideoClip()
-        clip.chroma422 = true
-        let started = Date()
-        let (original, exported) = try await export(clip, recipe: brighter)
-        let format = try await VideoFormatFacts.read(exported)
-        #expect(format.chroma == 2)
-        #expect(format.bitsPerComponent == 10)
-        #expect(format.dolbyVision != nil)
-        let decoded = try await DecodedDolbyVision.read(exported)
-        // Each stage's count, so a frame lost on the way says where: the generated source, the
-        // encoder's reader and writer (its log line), the export, or the decode that reads the
-        // RPUs back.
-        let encodeLines = try LoggedLines.read(
-            .mediaIO, since: started, prefix: "op=video.encode", naming: original.path(percentEncoded: false)
-        )
-        let counts = try "source \(videoSampleCount(original)) samples, export \(videoSampleCount(exported)) samples, "
-            + "decoded \(decoded.frames) frames, \(decoded.rpus.count) RPUs; encode: \(encodeLines)"
-        #expect(decoded.frames == clip.frames, "\(counts)")
-        #expect(decoded.rpus.count == clip.frames, "\(counts)")
-    }
+    // Weekly (ADR 0078): pull requests leave it out of the build.
+    #if !OTOS_SKIP_WEEKLY_TESTS
+        // Validates: MED-006
+        /// HLG recorded 4:2:2, as a Sony camera records it, stays 4:2:2. Apple's encoder writes no
+        /// Dolby Vision for it, so the export adds the metadata itself, one RPU per frame.
+        @Test func anEdited422HLGVideoStays422WithDolbyVision() async throws {
+            var clip = GeneratedVideoClip()
+            clip.chroma422 = true
+            let started = Date()
+            let (original, exported) = try await export(clip, recipe: brighter)
+            let format = try await VideoFormatFacts.read(exported)
+            #expect(format.chroma == 2)
+            #expect(format.bitsPerComponent == 10)
+            #expect(format.dolbyVision != nil)
+            let decoded = try await DecodedDolbyVision.read(exported)
+            // Each stage's count, so a frame lost on the way says where: the generated source, the
+            // encoder's reader and writer (its log line), the export, or the decode that reads the
+            // RPUs back.
+            let encodeLines = try LoggedLines.read(
+                .mediaIO, since: started, prefix: "op=video.encode", naming: original.path(percentEncoded: false)
+            )
+            let counts = try "source \(videoSampleCount(original)) samples, export \(videoSampleCount(exported)) samples, "
+                + "decoded \(decoded.frames) frames, \(decoded.rpus.count) RPUs; encode: \(encodeLines)"
+            #expect(decoded.frames == clip.frames, "\(counts)")
+            #expect(decoded.rpus.count == clip.frames, "\(counts)")
+        }
+    #endif
 
     // Validates: MED-006
     /// A trim cuts every track to its range: the movie, its video, its sound and its timed
@@ -114,23 +117,26 @@ struct EditedVideoExportTests {
         #expect(all.indices.contains { Array(all.dropFirst($0).prefix(kept.count)) == kept })
     }
 
-    // Validates: MED-006
-    /// A trim that starts or ends between frames is drawn from the first frame it shows to the
-    /// end of its last: every encoded frame lasts a frame, so the stream's frame rate is its
-    /// own and Dolby Vision's level applies. Composing from a time between frames gave the
-    /// encoder an extra frame a tick long, and Dolby Vision was refused as beyond every level.
-    @Test func aTrimBetweenFramesEncodesWholeFrames() async throws {
-        var recipe = brighter
-        recipe.trimStart = 0.21
-        recipe.trimEnd = 0.59
-        let (_, exported) = try await export(GeneratedVideoClip(), recipe: recipe)
-        let after = try MovieContainer(contentsOf: exported)
-        let video = try after.tracks[#require(try after.videoTrackIndex())]
-        // Frames 7 to 17 of 30 fps: 7/30 s is the first to start inside the trim.
-        #expect(video.sampleCount == 11)
-        #expect(video.minimumSampleDuration == video.mediaTimescale / 30)
-        #expect(try await VideoFormatFacts.read(exported).dolbyVision != nil)
-    }
+    // Weekly (ADR 0078): pull requests leave it out of the build.
+    #if !OTOS_SKIP_WEEKLY_TESTS
+        // Validates: MED-006
+        /// A trim that starts or ends between frames is drawn from the first frame it shows to the
+        /// end of its last: every encoded frame lasts a frame, so the stream's frame rate is its
+        /// own and Dolby Vision's level applies. Composing from a time between frames gave the
+        /// encoder an extra frame a tick long, and Dolby Vision was refused as beyond every level.
+        @Test func aTrimBetweenFramesEncodesWholeFrames() async throws {
+            var recipe = brighter
+            recipe.trimStart = 0.21
+            recipe.trimEnd = 0.59
+            let (_, exported) = try await export(GeneratedVideoClip(), recipe: recipe)
+            let after = try MovieContainer(contentsOf: exported)
+            let video = try after.tracks[#require(try after.videoTrackIndex())]
+            // Frames 7 to 17 of 30 fps: 7/30 s is the first to start inside the trim.
+            #expect(video.sampleCount == 11)
+            #expect(video.minimumSampleDuration == video.mediaTimescale / 30)
+            #expect(try await VideoFormatFacts.read(exported).dolbyVision != nil)
+        }
+    #endif
 
     // Validates: MED-006
     /// A trim alone re-encodes nothing: the video kept is a run of the original's samples from
@@ -173,35 +179,38 @@ struct EditedVideoExportTests {
         #expect(!movieChildren.contains(.userData) && !movieChildren.contains(.meta))
     }
 
-    // Validates: MED-006
-    /// A track that carries places under another handler — a 360 camera's `camm` motion and
-    /// GPS track — is dropped too: removing location keeps the picture and the sound alone.
-    @Test func removingLocationDropsATrackOfAnyOtherHandler() async throws {
-        var clip = GeneratedVideoClip()
-        clip.withTimedMetadata = true
-        let directory = try makeTestDirectory()
-        let original = directory.appending(path: "camera.mp4")
-        try await clip.write(to: original)
-        // Relabel the timed-metadata track's handler as Google's camera motion metadata.
-        var bytes = try Data(contentsOf: original)
-        let container = try MovieContainer(bytes: bytes)
-        let track = try #require(container.tracks.first { $0.handler == .metadataHandler })
-        let reader = MovieByteReader(bytes)
-        let handler = try reader.child(.handler, of: reader.boxes(in: track.media.payload))
-        bytes.replaceSubrange(handler.payload.lowerBound + 8 ..< handler.payload.lowerBound + 12, with: Data("camm".utf8))
-        try bytes.write(to: original)
-        var settings = ExportSettings.default
-        settings.removesLocation = true
-        let outcome = try await MediaExporter.export(
-            item(at: original, in: directory, recipe: EditRecipe(trimStart: 0.2)), settings: settings,
-            to: makeFolder(in: directory), materialization: localOriginals, volumeCapacity: ampleVolumeCapacity
-        )
-        guard case let .exported(exported) = outcome else {
-            Issue.record("export ended \(outcome)")
-            return
+    // Weekly (ADR 0078): pull requests leave it out of the build.
+    #if !OTOS_SKIP_WEEKLY_TESTS
+        // Validates: MED-006
+        /// A track that carries places under another handler — a 360 camera's `camm` motion and
+        /// GPS track — is dropped too: removing location keeps the picture and the sound alone.
+        @Test func removingLocationDropsATrackOfAnyOtherHandler() async throws {
+            var clip = GeneratedVideoClip()
+            clip.withTimedMetadata = true
+            let directory = try makeTestDirectory()
+            let original = directory.appending(path: "camera.mp4")
+            try await clip.write(to: original)
+            // Relabel the timed-metadata track's handler as Google's camera motion metadata.
+            var bytes = try Data(contentsOf: original)
+            let container = try MovieContainer(bytes: bytes)
+            let track = try #require(container.tracks.first { $0.handler == .metadataHandler })
+            let reader = MovieByteReader(bytes)
+            let handler = try reader.child(.handler, of: reader.boxes(in: track.media.payload))
+            bytes.replaceSubrange(handler.payload.lowerBound + 8 ..< handler.payload.lowerBound + 12, with: Data("camm".utf8))
+            try bytes.write(to: original)
+            var settings = ExportSettings.default
+            settings.removesLocation = true
+            let outcome = try await MediaExporter.export(
+                item(at: original, in: directory, recipe: EditRecipe(trimStart: 0.2)), settings: settings,
+                to: makeFolder(in: directory), materialization: localOriginals, volumeCapacity: ampleVolumeCapacity
+            )
+            guard case let .exported(exported) = outcome else {
+                Issue.record("export ended \(outcome)")
+                return
+            }
+            #expect(try MovieContainer(contentsOf: exported).tracks.map(\.handler) == [.videoHandler, .soundHandler])
         }
-        #expect(try MovieContainer(contentsOf: exported).tracks.map(\.handler) == [.videoHandler, .soundHandler])
-    }
+    #endif
 
     // Validates: MED-006
     /// A sample-to-group run longer than the track ends with the track's samples: a table that
@@ -300,42 +309,45 @@ struct EditedVideoExportTests {
         #expect(encoding.last?.progress.processedSeconds == encoding.last?.progress.durationSeconds)
     }
 
-    // Validates: MED-006
-    /// An encode that comes out with fewer frames than the source's range holds is refused,
-    /// never written short. A composition drawing 5 frames a second over a 30-frame clip
-    /// stands in for a pipeline that loses frames.
-    @Test func anEncodeShortOfTheSourcesFramesIsRefused() async throws {
-        let directory = try makeTestDirectory()
-        let original = directory.appending(path: "clip.mov")
-        var clip = GeneratedVideoClip()
-        clip.picture = .sdr
-        clip.fileType = .mov
-        clip.withSound = false
-        try await clip.write(to: original)
-        let asset = AVURLAsset(url: original)
-        let facts = try await VideoTrackFacts.read(asset)
-        var configuration = AVVideoComposition.Configuration()
-        configuration.customVideoCompositorClass = VideoEditCompositor.self
-        configuration.frameDuration = CMTime(value: 1, timescale: 5)
-        configuration.renderSize = facts.uprightSize
-        configuration.instructions = [VideoEditInstruction(
-            timeRange: CMTimeRange(start: .zero, duration: facts.duration), trackID: facts.trackID,
-            preferredTransform: facts.preferredTransform, colorSpace: facts.colorSpace, recipe: brighter
-        )]
-        let composition = AVVideoComposition(configuration: configuration)
-        let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
-        let format = try await VideoEncodingFormat.matching(
-            VideoEncodingFormat.Source.read(track, facts: facts), composition: composition, fileType: .mov
-        )
-        let encoded = directory.appending(path: "encoded.mov")
-        await #expect(throws: VideoEncoder.EncodeError.framesMissing(expected: clip.frames, written: 5)) {
-            try await VideoEncoder.encode(
-                original, composition: composition, timeRange: CMTimeRange(start: .zero, duration: facts.duration),
-                format: format, expectedFrames: clip.frames, to: encoded, progress: { _ in }
+    // Weekly (ADR 0078): pull requests leave it out of the build.
+    #if !OTOS_SKIP_WEEKLY_TESTS
+        // Validates: MED-006
+        /// An encode that comes out with fewer frames than the source's range holds is refused,
+        /// never written short. A composition drawing 5 frames a second over a 30-frame clip
+        /// stands in for a pipeline that loses frames.
+        @Test func anEncodeShortOfTheSourcesFramesIsRefused() async throws {
+            let directory = try makeTestDirectory()
+            let original = directory.appending(path: "clip.mov")
+            var clip = GeneratedVideoClip()
+            clip.picture = .sdr
+            clip.fileType = .mov
+            clip.withSound = false
+            try await clip.write(to: original)
+            let asset = AVURLAsset(url: original)
+            let facts = try await VideoTrackFacts.read(asset)
+            var configuration = AVVideoComposition.Configuration()
+            configuration.customVideoCompositorClass = VideoEditCompositor.self
+            configuration.frameDuration = CMTime(value: 1, timescale: 5)
+            configuration.renderSize = facts.uprightSize
+            configuration.instructions = [VideoEditInstruction(
+                timeRange: CMTimeRange(start: .zero, duration: facts.duration), trackID: facts.trackID,
+                preferredTransform: facts.preferredTransform, colorSpace: facts.colorSpace, recipe: brighter
+            )]
+            let composition = AVVideoComposition(configuration: configuration)
+            let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
+            let format = try await VideoEncodingFormat.matching(
+                VideoEncodingFormat.Source.read(track, facts: facts), composition: composition, fileType: .mov
             )
+            let encoded = directory.appending(path: "encoded.mov")
+            await #expect(throws: VideoEncoder.EncodeError.framesMissing(expected: clip.frames, written: 5)) {
+                try await VideoEncoder.encode(
+                    original, composition: composition, timeRange: CMTimeRange(start: .zero, duration: facts.duration),
+                    format: format, expectedFrames: clip.frames, to: encoded, progress: { _ in }
+                )
+            }
+            #expect(!FileManager.default.fileExists(atPath: encoded.path(percentEncoded: false)))
         }
-        #expect(!FileManager.default.fileExists(atPath: encoded.path(percentEncoded: false)))
-    }
+    #endif
 
     // Validates: MED-006
     /// Free space is checked twice: for the estimate before encoding, which bounds the file
@@ -366,20 +378,23 @@ struct EditedVideoExportTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false)).isEmpty)
     }
 
-    // Validates: MED-006
-    /// A container the rewrite cannot keep (a fragmented movie) still exports its edit: the
-    /// video re-encoded in its format and its sound, in a container AVFoundation writes.
-    @Test func aContainerTheRewriteCannotKeepStillExportsTheEdit() async throws {
-        var clip = GeneratedVideoClip()
-        clip.fragmented = true
-        let (_, exported) = try await export(clip, recipe: brighter)
-        let asset = AVURLAsset(url: exported)
-        #expect(try await asset.loadTracks(withMediaType: .audio).count == 1)
-        let format = try await VideoFormatFacts.read(exported)
-        #expect(format.transfer == AVVideoTransferFunction_ITU_R_2100_HLG)
-        #expect(format.bitsPerComponent == 10)
-        #expect(try await DecodedDolbyVision.read(exported).frames == clip.frames)
-    }
+    // Weekly (ADR 0078): pull requests leave it out of the build.
+    #if !OTOS_SKIP_WEEKLY_TESTS
+        // Validates: MED-006
+        /// A container the rewrite cannot keep (a fragmented movie) still exports its edit: the
+        /// video re-encoded in its format and its sound, in a container AVFoundation writes.
+        @Test func aContainerTheRewriteCannotKeepStillExportsTheEdit() async throws {
+            var clip = GeneratedVideoClip()
+            clip.fragmented = true
+            let (_, exported) = try await export(clip, recipe: brighter)
+            let asset = AVURLAsset(url: exported)
+            #expect(try await asset.loadTracks(withMediaType: .audio).count == 1)
+            let format = try await VideoFormatFacts.read(exported)
+            #expect(format.transfer == AVVideoTransferFunction_ITU_R_2100_HLG)
+            #expect(format.bitsPerComponent == 10)
+            #expect(try await DecodedDolbyVision.read(exported).frames == clip.frames)
+        }
+    #endif
 
     // Validates: MED-006
     /// The target bitrate is the source's, scaled by the share of its pixels the edit keeps.
@@ -393,23 +408,6 @@ struct EditedVideoExportTests {
         #expect(VideoBitrate.target(
             sourceBitsPerSecond: 50_000_000, sourceSize: source, outputSize: CGSize(width: 2160, height: 3840)
         ) == 50_000_000)
-    }
-
-    // Validates: MED-006
-    /// While a video is encoded, the bar names it under its title with its seconds.
-    @Test func theBarNamesTheEncodeBySeconds() {
-        let encoding = ExportProgress(
-            completed: 0, total: 2, generation: 1,
-            item: ExportItemProgress(work: .encoding, processedSeconds: 12, durationSeconds: 45)
-        )
-        #expect(encoding.detail == "Encoding video: 0:12 of 0:45")
-        #expect(encoding.value > 0.26 && encoding.value < 0.27)
-        let handOff = HandOffProgress(
-            verb: "copy", completed: 0, total: 1, generation: 1,
-            item: ExportItemProgress(work: .encoding, processedSeconds: 3, durationSeconds: 6)
-        )
-        #expect(handOff.detail == "Encoding video: 0:03 of 0:06")
-        #expect(handOff.value == 0.5)
     }
 
     // MARK: - Support

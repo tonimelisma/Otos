@@ -25,12 +25,6 @@ struct SceneLabelNamesTests {
         #expect(SceneLabelNames.column(for: Locale.Language(identifier: "en-GB")) == nil)
     }
 
-    @Test func aRowWithTheWrongNumberOfNamesIsRefused() {
-        #expect(throws: SceneLabelNames.Table.ReadError.self) {
-            try SceneLabelNames.Table(text: "identifier\tfi\npear\tpäärynä\tpäron\n")
-        }
-    }
-
     // Validates: APP-041
     /// The shipped table names every label Vision can report, in every language it holds, or
     /// leaves it to English; English is never a column.
@@ -90,7 +84,12 @@ struct SceneLabelNamesTests {
         #expect(unknown.map(\.identifier) == ["people", "adult"])
     }
 
-    @Test func aHierarchyRowWithoutAncestorsIsRefused() {
+    /// A malformed shipped table is refused rather than read: a names row with the wrong
+    /// number of names, a hierarchy row without ancestors, or a hierarchy without its header.
+    @Test func aMalformedTableRowIsRefused() {
+        #expect(throws: SceneLabelNames.Table.ReadError.self) {
+            try SceneLabelNames.Table(text: "identifier\tfi\npear\tpäärynä\tpäron\n")
+        }
         #expect(throws: SceneLabelNames.Table.ReadError.self) {
             try SceneLabelNames.Hierarchy(text: "identifier\tancestors\treadings\nadult\t\t5\n")
         }

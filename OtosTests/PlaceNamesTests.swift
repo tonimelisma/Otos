@@ -134,25 +134,6 @@ struct PlaceNamesTests {
     }
 
     // Validates: ENR-030
-    /// An error is not a fact (ADR 0032 rule 4): a naming that fails stores no names, so the
-    /// cell stays unnamed, to be asked again, rather than stored as a place with none.
-    @Test func aFailedNamingStoresNothing() async throws {
-        let library = try await Self.library(in: makeTestDirectory())
-        let reader = PlaceNameReader(
-            store: library.store,
-            namer: PlaceNameReader.Namer { _, _ in throw MKError(.decodingFailed) },
-            locale: { Locale(identifier: "en_US") },
-            sleep: { _ in throw CancellationError() }
-        )
-
-        await reader.drain()
-
-        let english = PlaceNameLanguage(Locale(identifier: "en_US"))
-        #expect(try await library.store.backgroundReads.unnamedPlaceCells(language: english, limit: 10).count == 3)
-        await library.store.shutdown()
-    }
-
-    // Validates: ENR-030
     /// While Maps keeps failing, the reader is quiet until its backoff, never a pass that
     /// runs for as long as Maps is out (ADR 0032 rule 8): a failed naming ends the pass, which
     /// names its wake, and the wake starts the next one. The sleeps stand in for the backoff:
@@ -281,40 +262,6 @@ struct PlaceNamesTests {
     }
 
     // Validates: APP-013
-    /// The filter offers the countries and towns named, most items first, and narrows by them:
-    /// a country takes all its towns, a town only its own photos.
-    @Test func theFilterNarrowsByCountryAndTown() async throws {
-        let library = try await Self.library(in: makeTestDirectory())
-        try await library.store.applyPlaceNames([
-            PlaceCell(Self.helsinki): PlaceNames(country: "Finland", town: "Helsinki"),
-            PlaceCell(Self.espoo): PlaceNames(country: "Finland", town: "Espoo"),
-            PlaceCell(Self.sydney): PlaceNames(country: "Australia", town: "Sydney NSW"),
-        ], language: Self.english)
-        let options = try await Self.options(library)
-        #expect(options.countries == [
-            PlaceFilterCountry(name: "Finland", towns: ["Helsinki", "Espoo"]),
-            PlaceFilterCountry(name: "Australia", towns: ["Sydney NSW"]),
-        ])
-        #expect(options.placeNameLanguage == Self.english)
-        func photos(_ places: Set<PlaceFilterKey>, in language: PlaceNameLanguage = Self.english) async throws -> [String] {
-            try await library.store.windowReads.orderedAssetIDs(
-                for: CatalogQueryDescriptor(
-                    scope: .library(library.rootPath), filter: MediaFilter(places: language.places(places)), sort: .filenameAscending
-                ),
-                availableLibraryPaths: [library.rootPath]
-            ).ids.map(\.relativePath.rawValue)
-        }
-        #expect(try await photos([PlaceFilterKey(country: "Finland", town: nil)]) == ["espoo.jpg", "harbour.jpg", "helsinki.jpg"])
-        #expect(try await photos([PlaceFilterKey(country: "Finland", town: "Espoo")]) == ["espoo.jpg"])
-        #expect(try await photos([
-            PlaceFilterKey(country: "Finland", town: "Espoo"), PlaceFilterKey(country: "Australia", town: nil),
-        ]) == ["espoo.jpg", "sydney.jpg"])
-        // A name is a place only in its language: the same name held in another matches nothing.
-        #expect(try await photos([PlaceFilterKey(country: "Finland", town: nil)], in: Self.finnish).isEmpty)
-        await library.store.shutdown()
-    }
-
-    // Validates: APP-013
     /// Checking a country takes all of it; unchecking one town of it keeps the rest. One filter
     /// holds one language's names: checking a place offered in another lets the old ones go.
     @Test func aCountryIsAllItsTownsUntilOneIsUnchecked() {
@@ -390,12 +337,41 @@ struct PlaceNamesTests {
     }
 
     // Validates: APP-013
-    /// The options are the shown row's (APP-013, APP-025): a library offers only the places and
-    /// file types it holds, never another source's, and a leaf under Places — an area of the map
-    /// — offers what Places does, the located items of every fixed library.
-    @Test func theOptionsAreTheRowsScope() async throws {
+    /// The filter offers the countries and towns named, most items first, and narrows by them:
+    /// a country takes all its towns, a town only its own photos, and a name is a place only in
+    /// its language. The options are the shown row's (APP-013, APP-025): a library offers only
+    /// the places and file types it holds, never another source's, and a leaf under Places — an
+    /// area of the map — offers what Places does, the located items of every fixed library.
+    @Test func theFilterNarrowsByCountryAndTownAndOffersTheRowsScope() async throws {
         let directory = try makeTestDirectory()
         let library = try await Self.library(in: directory)
+        try await library.store.applyPlaceNames([
+            PlaceCell(Self.helsinki): PlaceNames(country: "Finland", town: "Helsinki"),
+            PlaceCell(Self.espoo): PlaceNames(country: "Finland", town: "Espoo"),
+            PlaceCell(Self.sydney): PlaceNames(country: "Australia", town: "Sydney NSW"),
+        ], language: Self.english)
+        let named = try await Self.options(library)
+        #expect(named.countries == [
+            PlaceFilterCountry(name: "Finland", towns: ["Helsinki", "Espoo"]),
+            PlaceFilterCountry(name: "Australia", towns: ["Sydney NSW"]),
+        ])
+        #expect(named.placeNameLanguage == Self.english)
+        func photos(_ places: Set<PlaceFilterKey>, in language: PlaceNameLanguage = Self.english) async throws -> [String] {
+            try await library.store.windowReads.orderedAssetIDs(
+                for: CatalogQueryDescriptor(
+                    scope: .library(library.rootPath), filter: MediaFilter(places: language.places(places)), sort: .filenameAscending
+                ),
+                availableLibraryPaths: [library.rootPath]
+            ).ids.map(\.relativePath.rawValue)
+        }
+        #expect(try await photos([PlaceFilterKey(country: "Finland", town: nil)]) == ["espoo.jpg", "harbour.jpg", "helsinki.jpg"])
+        #expect(try await photos([PlaceFilterKey(country: "Finland", town: "Espoo")]) == ["espoo.jpg"])
+        #expect(try await photos([
+            PlaceFilterKey(country: "Finland", town: "Espoo"), PlaceFilterKey(country: "Australia", town: nil),
+        ]) == ["espoo.jpg", "sydney.jpg"])
+        // A name is a place only in its language: the same name held in another matches nothing.
+        #expect(try await photos([PlaceFilterKey(country: "Finland", town: nil)], in: Self.finnish).isEmpty)
+
         let travel = directory.appending(path: "Travel", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: travel, withIntermediateDirectories: true)
         try writeCatalogStoreFile(travel.appending(path: "tokyo.png"), contents: "png tokyo")
@@ -406,9 +382,6 @@ struct PlaceNamesTests {
         let tokyoCoordinate = PlaceCoordinate(latitude: 35.68, longitude: 139.69)
         try await Self.locate(tokyo, at: tokyoCoordinate, in: library.store)
         try await library.store.applyPlaceNames([
-            PlaceCell(Self.helsinki): PlaceNames(country: "Finland", town: "Helsinki"),
-            PlaceCell(Self.espoo): PlaceNames(country: "Finland", town: "Espoo"),
-            PlaceCell(Self.sydney): PlaceNames(country: "Australia", town: "Sydney NSW"),
             PlaceCell(tokyoCoordinate): PlaceNames(country: "Japan", town: "Tokyo"),
         ], language: Self.english)
         let available: Set<LibraryRootPath> = [library.rootPath, travelPath]

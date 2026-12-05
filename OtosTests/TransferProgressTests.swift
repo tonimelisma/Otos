@@ -60,24 +60,17 @@ struct TransferProgressTests {
     // Validates: APP-020
     /// DES-086: the time left is the rate the bytes arrive at, measured from the first counted
     /// byte, so a server that takes seconds to start sending does not count as a slow link.
-    /// Installed 1.0.18 showed `About 19 minutes` for a 43 s download.
-    @Test func aSlowFirstByteDoesNotSlowTheEstimate() throws {
-        let dispatched = ContinuousClock.now
-        var meter = TransferMeter()
-        _ = meter.count(received: 100_000, expected: 100_000_000, at: dispatched + .seconds(5))
-        let second = meter.count(received: 5_100_000, expected: 100_000_000, at: dispatched + .seconds(6))
-        // 5 MB in the second since the first byte: 94.9 MB left at 5 MB/s.
-        let timeLeft = try #require(second.timeLeft)
-        #expect(timeLeft > .seconds(18) && timeLeft < .seconds(20), "\(timeLeft)")
-        #expect(PaneWaitView.detail(second) == "94.9 MB left \u{00B7} About 19 seconds")
-    }
-
     /// With one count there is no rate yet, only the bytes left.
-    @Test func oneCountHasNoRate() {
+    @Test func aSlowFirstByteDoesNotSlowTheEstimate() throws {
         let dispatched = ContinuousClock.now
         var meter = TransferMeter()
         let first = meter.count(received: 100_000, expected: 100_000_000, at: dispatched + .seconds(5))
         #expect(first.timeLeft == nil)
         #expect(PaneWaitView.detail(first) == "99.9 MB left")
+        let second = meter.count(received: 5_100_000, expected: 100_000_000, at: dispatched + .seconds(6))
+        // 5 MB in the second since the first byte: 94.9 MB left at 5 MB/s.
+        let timeLeft = try #require(second.timeLeft)
+        #expect(timeLeft > .seconds(18) && timeLeft < .seconds(20), "\(timeLeft)")
+        #expect(PaneWaitView.detail(second) == "94.9 MB left \u{00B7} About 19 seconds")
     }
 }

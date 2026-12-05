@@ -40,7 +40,9 @@ struct ReadAdmissionMachineTests {
 struct CatalogReadLanesTests {
     // Validates: ARC-067
     /// With every background turn held on its reader, the next background read waits for a
-    /// turn, a window read is answered, and the waiting read enters as soon as one ends.
+    /// turn, a window read is answered, and the waiting read enters as soon as one ends. A
+    /// background read cancelled while it waits for a turn throws, leaves the queue and takes
+    /// no turn: the turns stay with the reads that hold them, and none is left taken after.
     @Test func aWindowReadIsAnsweredWhileBackgroundReadsHoldEveryTurn() async throws {
         let store = try await Self.fileBackedStore()
         var held: [HeldRead] = []
@@ -58,25 +60,11 @@ struct CatalogReadLanesTests {
         try await held.removeFirst().release()
         try await next.entered()
         #expect(store.backgroundReadTurns.waiting.isEmpty)
-        try await next.release()
-        for read in held {
-            try await read.release()
-        }
-        #expect(store.backgroundReadTurns.running.isEmpty)
-    }
+        held.append(next)
+        #expect(store.backgroundReadTurns.running.count == CatalogReadAdmission.backgroundReaders)
 
-    // Validates: ARC-067
-    /// A background read cancelled while it waits for a turn throws, leaves the queue and takes
-    /// no turn: the turns stay with the reads that hold them, and none is left taken after.
-    @Test func aCancelledWaiterLeavesTheQueueAndTakesNoTurn() async throws {
-        let store = try await Self.fileBackedStore()
-        var held: [HeldRead] = []
-        for _ in 0 ..< CatalogReadAdmission.backgroundReaders {
-            try await held.append(HeldRead.start(on: store.backgroundReads))
-        }
         let waiter = HeldRead.starting(on: store.backgroundReads)
         try await waitUntil { store.backgroundReadTurns.waiting.count == 1 }
-
         waiter.task.cancel()
         await #expect(throws: CancellationError.self) { try await waiter.task.value }
         #expect(store.backgroundReadTurns.waiting.isEmpty)

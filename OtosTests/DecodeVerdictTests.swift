@@ -16,15 +16,24 @@ struct DecodeVerdictTests {
     }
 
     // Validates: ENR-029
-    @Test func aStillNoDecoderCanReadNamesTheDecoderThatSaidSo() async throws {
+    /// A still the decoder reads is decoded; a still no decoder can read is judged undecodable
+    /// by the decoder that said so, and gets no preview.
+    @Test func aStillsVerdictNamesTheDecoderThatJudgedIt() async throws {
+        let enricher = try Self.enricher()
+        let url = SourceTree.mediaFixtures.appending(path: "jpeg-exif-offset-date.jpg")
+        let decodable = await enricher.enrich(Self.id("a.jpg"), .localFile(url), 100, 1000, [.rendering], .noEdit)
+        guard case let .complete(decoded) = decodable else {
+            Issue.record("expected .complete, got \(decodable)")
+            return
+        }
+        #expect(decoded.decodeVerdict == .decoded)
+
         let directory = try makeTestDirectory()
         let broken = directory.appending(path: "broken.jpg")
         try Data("not an image".utf8).write(to: broken)
-
-        let outcome = try await Self.enricher().enrich(
+        let outcome = await enricher.enrich(
             Self.id("broken.jpg"), .localFile(broken), 12, 1000, [.rendering], .noEdit
         )
-
         guard case let .complete(result) = outcome else {
             Issue.record("expected .complete, got \(outcome)")
             return
@@ -52,19 +61,6 @@ struct DecodeVerdictTests {
             Issue.record("expected .transient, got \(outcome)")
             return
         }
-    }
-
-    // Validates: ENR-029
-    @Test func aStillTheDecoderReadsIsDecoded() async throws {
-        let url = SourceTree.mediaFixtures.appending(path: "jpeg-exif-offset-date.jpg")
-
-        let outcome = try await Self.enricher().enrich(Self.id("a.jpg"), .localFile(url), 100, 1000, [.rendering], .noEdit)
-
-        guard case let .complete(result) = outcome else {
-            Issue.record("expected .complete, got \(outcome)")
-            return
-        }
-        #expect(result.decodeVerdict == .decoded)
     }
 
     // Validates: ENR-029

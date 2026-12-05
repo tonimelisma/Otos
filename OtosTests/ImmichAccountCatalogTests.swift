@@ -328,8 +328,24 @@ struct ImmichAccountCatalogTests {
     }
 
     // Validates: APP-062
-    /// One server typed two ways is one account; another user on it is another.
-    @Test func theSameAccountAddedAgainIsTheSameRoot() async throws {
+    /// A server address is normalized to one name (scheme and host lowercased, the default
+    /// port, a trailing slash, query and fragment dropped) and only http and https are
+    /// servers, so one server typed two ways is one account; another user on it is another,
+    /// and an address that is no server is refused.
+    @Test func oneServerTypedTwoWaysIsOneAccount() async throws {
+        let cases: [(String, String?)] = [
+            ("https://photos.example.com", "https://photos.example.com"),
+            ("HTTPS://Photos.Example.com:443/", "https://photos.example.com"),
+            ("http://nas.local:2283/", "http://nas.local:2283"),
+            ("http://nas.local:80/immich/?x=1#y", "http://nas.local/immich"),
+            ("ftp://nas.local", nil),
+            ("nas.local", nil),
+        ]
+        for (input, expected) in cases {
+            let url = try #require(URL(string: input))
+            #expect(ImmichServerAddress.normalized(url)?.absoluteString == expected, "\(input)")
+        }
+
         let store = try makeTestStore(
             location: .inMemory, scanCadence: .milliseconds(10), stagingContainers: StagingContainers(base: makeTestDirectory())
         )
@@ -370,21 +386,6 @@ struct ImmichAccountCatalogTests {
         #expect(try await allMedia(store).isEmpty)
         #expect(!FileManager.default.fileExists(atPath: rootPath.url.path(percentEncoded: false)))
         await store.shutdown()
-    }
-
-    @Test func aServerAddressIsNormalizedToOneName() throws {
-        let cases: [(String, String?)] = [
-            ("https://photos.example.com", "https://photos.example.com"),
-            ("HTTPS://Photos.Example.com:443/", "https://photos.example.com"),
-            ("http://nas.local:2283/", "http://nas.local:2283"),
-            ("http://nas.local:80/immich/?x=1#y", "http://nas.local/immich"),
-            ("ftp://nas.local", nil),
-            ("nas.local", nil),
-        ]
-        for (input, expected) in cases {
-            let url = try #require(URL(string: input))
-            #expect(ImmichServerAddress.normalized(url)?.absoluteString == expected, "\(input)")
-        }
     }
 }
 

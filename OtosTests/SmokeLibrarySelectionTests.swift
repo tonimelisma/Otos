@@ -48,9 +48,11 @@ struct SmokeLibrarySelectionTests {
         #expect(padded == .root(expected))
     }
 
-    /// `places` is the one non-path request: the Places map, which exists with a fixed
-    /// library and nothing else (ADR 0040).
-    @Test func placesRequestSelectsTheMapOnlyWithAFixedLibrary() {
+    /// `places` and `duplicates` are the non-path requests. The Places map exists with a fixed
+    /// library and nothing else (ADR 0040); the Duplicates list is selected once a group is
+    /// active (ADR 0042), and until then the seam keeps following, since groups arrive as
+    /// digests do.
+    @Test func placesAndDuplicatesRequestsSelectOnlyWhatTheLibraryCanShow() {
         #expect(SmokeLibrarySelection.configuredRequest(environment: [
             SmokeLibrarySelection.environmentVariable: " places ",
         ]) == .places)
@@ -63,11 +65,7 @@ struct SmokeLibrarySelectionTests {
             among: [libraryState(path: "/Volumes/CARD", kind: .removableVolume)]
         ) == .noFixedLibrary(registered: [LibraryRootPath(rawValue: "/Volumes/CARD")]))
         #expect(SmokeLibrarySelection.resolve(requested: .places, among: []) == .noFixedLibrary(registered: []))
-    }
 
-    /// `duplicates` selects the Duplicates list once a group is active (ADR 0042); until
-    /// then the seam keeps following, since groups arrive as digests do.
-    @Test func duplicatesRequestSelectsTheListOnceAGroupIsActive() {
         #expect(SmokeLibrarySelection.configuredRequest(environment: [
             SmokeLibrarySelection.environmentVariable: "duplicates",
         ]) == .duplicates)
@@ -78,8 +76,12 @@ struct SmokeLibrarySelectionTests {
     }
 
     /// The capture seam waits on a published fact: stacks for the map, groups for the
-    /// duplicates list, items for a grid.
-    @Test func captureIsReadyOnTheFirstStacksOrTheFirstItems() {
+    /// duplicates list, items for a grid. Alone, the capture path is one PNG of the window as it
+    /// is; with views it is a folder the walk fills, view by view, light then dark unless the
+    /// appearances are named. A walk selects a view only once the window's state can show it:
+    /// nothing while the catalog loads or before a library is registered (a choice then would
+    /// stand in for the launch's default), Duplicates once a group is active.
+    @Test func captureWaitsOnPublishedFactsAndWalksEachViewInEachAppearance() {
         #expect(!SmokeWindowCapture.isReady(showsPlacesMap: true, clusterCount: 0, gridCount: 10))
         #expect(SmokeWindowCapture.isReady(showsPlacesMap: true, clusterCount: 1, gridCount: 0))
         #expect(!SmokeWindowCapture.isReady(showsPlacesMap: false, clusterCount: 0, gridCount: 0))
@@ -90,11 +92,7 @@ struct SmokeLibrarySelectionTests {
         #expect(SmokeWindowCapture.isReady(
             showsPlacesMap: false, clusterCount: 0, showsDuplicates: true, duplicateGroupCount: 1, gridCount: 0
         ))
-    }
 
-    /// Alone, the capture path is one PNG of the window as it is; with views it is a folder
-    /// the walk fills, view by view, light then dark unless the appearances are named.
-    @Test func captureWalksEachViewInEachAppearance() {
         let single = SmokeWindowCapture.plan(environment: [
             SmokeWindowCapture.pathVariable: "/tmp/window.png",
             SmokeWindowCapture.appearanceVariable: "dark",
@@ -123,12 +121,7 @@ struct SmokeLibrarySelectionTests {
             SmokeWindowCapture.pathVariable: "/tmp/window.png",
             SmokeWindowCapture.appearanceVariable: "light,dark",
         ]) == .invalid("oneAppearanceForOnePath"))
-    }
 
-    /// A walk selects a view only once the window's state can show it: nothing while the
-    /// catalog loads or before a library is registered (a choice then would stand in for the
-    /// launch's default), Duplicates once a group is active.
-    @Test func captureSelectsAViewOnceTheStateCanShowIt() {
         let today = CalendarDay(year: 2026, month: 11, day: 27)
         let pictures = LibraryRootPath(rawValue: "/Pictures")
         var state = CatalogWindowState.empty
@@ -161,26 +154,24 @@ struct SmokeLibrarySelectionTests {
         ))
     }
 
-    /// A state still loading the catalog answers nothing; the first loaded one answers.
-    @Test func aStateStillLoadingTheCatalogAnswersNothing() {
-        let requested = LibraryRootPath(rawValue: "/Pictures")
+    /// The seam waits on what the window publishes, not on a clock: a state still loading the
+    /// catalog answers nothing, and the first loaded state that lists the root applies the
+    /// ordinary sidebar selection (one that does not list it reports it unregistered).
+    @MainActor
+    @Test func selectsTheRootFromTheFirstLoadedStateThatListsIt() async throws {
+        let pictures = LibraryRootPath(rawValue: "/Pictures")
         var state = CatalogWindowState.empty
         state.libraries = [libraryState(path: "/Pictures")]
 
-        #expect(SmokeLibrarySelection.resolution(requested: .root(requested), in: state) == nil)
+        #expect(SmokeLibrarySelection.resolution(requested: .root(pictures), in: state) == nil)
         state.mediaEmptyState = .noMedia
-        #expect(SmokeLibrarySelection.resolution(requested: .root(requested), in: state) == .select(.library(requested)))
+        #expect(SmokeLibrarySelection.resolution(requested: .root(pictures), in: state) == .select(.library(pictures)))
         state.libraries = [libraryState(path: "/Other")]
-        #expect(SmokeLibrarySelection.resolution(requested: .root(requested), in: state) == .notRegistered(
-            requested: requested,
+        #expect(SmokeLibrarySelection.resolution(requested: .root(pictures), in: state) == .notRegistered(
+            requested: pictures,
             registered: [LibraryRootPath(rawValue: "/Other")]
         ))
-    }
 
-    /// The seam waits on what the window publishes, not on a clock: the first loaded
-    /// state that lists the root applies the ordinary sidebar selection.
-    @MainActor
-    @Test func selectsTheRootFromTheFirstLoadedStateThatListsIt() async throws {
         let directory = try makeTestDirectory()
         let requested = try CatalogPath.normalizedDirectoryPath(for: directory)
         let viewModel = CatalogWindowViewModel(

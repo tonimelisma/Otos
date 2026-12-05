@@ -4,15 +4,14 @@ import Testing
 
 struct ReorganizationOutcomePresentationTests {
     // Validates: ARC-052
-    @Test func aRunThatCouldNotStartSaysSoInItsTitle() {
+    /// A run that could not start, or that stopped, says so in its alert's title, and the
+    /// message says why without repeating it.
+    @Test func aRunThatCouldNotStartOrStoppedSaysSoInItsTitle() {
         #expect(ReorganizationOutcomePresentation.alert(for: .libraryBusy(.importPublication)) == ReorganizationAlert(
             title: "Couldn’t Reorganize Library",
             message: "This library is busy with an import. Try again when it finishes."
         ))
-    }
 
-    // Validates: ARC-052
-    @Test func aRunThatStoppedSaysSoInItsTitleAndTheMessageDoesNotRepeatIt() {
         let path = MediaRelativePath(rawValue: "2024/05")
         let none = ReorganizationStop(
             fault: .folderUnavailable(path),

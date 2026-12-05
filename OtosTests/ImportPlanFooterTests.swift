@@ -50,31 +50,15 @@ struct ImportPlanFooterRenderedPrimaryTests {
     }
 
     // Validates: APP-029
-    @Test func onlyEraseIsDestructive() {
-        for action in Self.allActions where action != .eraseItems(count: 3) {
+    /// Only Erase is tinted destructive, and every action but Cancel is the default one.
+    @Test func onlyEraseIsDestructiveAndOnlyCancelIsNotDefault() {
+        for action in Self.allActions {
             let rendered = ImportPlanFooter.renderedPrimary(for: Self.drawn(
                 primaryAction: action,
                 primaryEnabled: true
             ))
-            #expect(!rendered.isDestructive, "\(action) should not be destructive")
+            #expect(rendered.isDestructive == (action == .eraseItems(count: 3)), "\(action) destructive")
+            #expect(rendered.isDefault == (action != .cancel), "\(action) default")
         }
-        let erase = ImportPlanFooter.renderedPrimary(for: Self.drawn(
-            primaryAction: .eraseItems(count: 3),
-            primaryEnabled: true
-        ))
-        #expect(erase.isDestructive)
-    }
-
-    // Validates: APP-029
-    @Test func onlyCancelIsNotDefault() {
-        for action in Self.allActions where action != .cancel {
-            let rendered = ImportPlanFooter.renderedPrimary(for: Self.drawn(
-                primaryAction: action,
-                primaryEnabled: true
-            ))
-            #expect(rendered.isDefault, "\(action) should be the default action")
-        }
-        let cancel = ImportPlanFooter.renderedPrimary(for: Self.drawn(primaryAction: .cancel, primaryEnabled: true))
-        #expect(!cancel.isDefault)
     }
 }

@@ -39,7 +39,9 @@ struct MediaAssetTilePresentationTests {
     // MARK: - Kind badge content table (APP-009)
 
     // Validates: APP-009, ENR-002
-    @Test func placeholderTilesNeverShowLowerRightBadge() {
+    /// A placeholder tile shows no lower-right badge for any kind, and a broken tile shows none even
+    /// if the painted flag were true.
+    @Test func aTileWithoutAPaintedThumbnailShowsNoKindBadge() {
         #expect(MediaAssetTilePresentation.badgeContent(
             detail: makeDetail(path: "movie.mp4", kind: .video, durationSeconds: 42),
             thumbnailPainted: false
@@ -52,9 +54,7 @@ struct MediaAssetTilePresentationTests {
             detail: makeDetail(path: "image.jpg", kind: .image),
             thumbnailPainted: false
         ) == .none)
-    }
 
-    @Test func brokenTilesSuppressBadgeEvenIfPaintedFlagWereTrue() {
         let brokenVideo = makeDetail(
             path: "broken.avi",
             kind: .video,
@@ -75,14 +75,14 @@ struct MediaAssetTilePresentationTests {
         ) == .none)
     }
 
-    @Test func paintedVideoWithoutDurationShowsFilmIcon() {
+    /// A painted video without a duration shows the film icon; a painted RAW shows the RAW label,
+    /// duration or not.
+    @Test func aPaintedTileShowsTheFilmIconForAVideoWithoutDurationAndTheRawLabelForRaw() {
         #expect(MediaAssetTilePresentation.badgeContent(
             detail: makeDetail(path: "movie.mp4", kind: .video, thumbnailPath: "t.jpg", durationSeconds: nil),
             thumbnailPainted: true
         ) == .filmIcon)
-    }
 
-    @Test func paintedRawShowsRawLabel() {
         #expect(MediaAssetTilePresentation.badgeContent(
             detail: makeDetail(path: "shot.CR3", kind: .raw, thumbnailPath: "t.jpg"),
             thumbnailPainted: true
@@ -177,56 +177,60 @@ struct MediaAssetTilePresentationTests {
         #expect(face.contains(CGPoint(x: 60, y: 60)))
     }
 
-    @Test func imageContentKeyDistinguishesThumbnailPathStampAndSize() {
-        let base = makeDetail(thumbnailPath: "t.jpg", enrichedMTime: 10, enrichedSize: 1)
-        let sameAgain = makeDetail(thumbnailPath: "t.jpg", enrichedMTime: 10, enrichedSize: 1)
-        #expect(
-            MediaAssetTilePresentation.imageContentKey(base)
-                == MediaAssetTilePresentation.imageContentKey(sameAgain)
-        )
+    /// The image content key is equal for the same thumbnail and differs for a new thumbnail path,
+    /// stamp, size or rendered edit (ADR 0036: a saved edit's render keeps the thumbnail's file name,
+    /// so the key carries the rendered revision and a tile repaints with the edit); a duration
+    /// change alone leaves it equal.
+    @Test func imageContentKeyFollowsThumbnailStampSizeAndEditButNotDuration() {
+        do {
+            let base = makeDetail(thumbnailPath: "t.jpg", enrichedMTime: 10, enrichedSize: 1)
+            let sameAgain = makeDetail(thumbnailPath: "t.jpg", enrichedMTime: 10, enrichedSize: 1)
+            #expect(
+                MediaAssetTilePresentation.imageContentKey(base)
+                    == MediaAssetTilePresentation.imageContentKey(sameAgain)
+            )
 
-        let newThumbnail = makeDetail(thumbnailPath: "u.jpg", enrichedMTime: 10, enrichedSize: 1)
-        #expect(
-            MediaAssetTilePresentation.imageContentKey(base)
-                != MediaAssetTilePresentation.imageContentKey(newThumbnail)
-        )
+            let newThumbnail = makeDetail(thumbnailPath: "u.jpg", enrichedMTime: 10, enrichedSize: 1)
+            #expect(
+                MediaAssetTilePresentation.imageContentKey(base)
+                    != MediaAssetTilePresentation.imageContentKey(newThumbnail)
+            )
 
-        let newStamp = makeDetail(thumbnailPath: "t.jpg", enrichedMTime: 11, enrichedSize: 1)
-        #expect(
-            MediaAssetTilePresentation.imageContentKey(base)
-                != MediaAssetTilePresentation.imageContentKey(newStamp)
-        )
+            let newStamp = makeDetail(thumbnailPath: "t.jpg", enrichedMTime: 11, enrichedSize: 1)
+            #expect(
+                MediaAssetTilePresentation.imageContentKey(base)
+                    != MediaAssetTilePresentation.imageContentKey(newStamp)
+            )
 
-        let newSize = makeDetail(thumbnailPath: "t.jpg", enrichedMTime: 10, enrichedSize: 999)
-        #expect(
-            MediaAssetTilePresentation.imageContentKey(base)
-                != MediaAssetTilePresentation.imageContentKey(newSize)
-        )
-    }
+            let newSize = makeDetail(thumbnailPath: "t.jpg", enrichedMTime: 10, enrichedSize: 999)
+            #expect(
+                MediaAssetTilePresentation.imageContentKey(base)
+                    != MediaAssetTilePresentation.imageContentKey(newSize)
+            )
+        }
 
-    /// ADR 0036: a saved edit's render keeps the thumbnail's file name, so the key carries
-    /// the rendered revision and a tile repaints with the edit.
-    @Test func imageContentKeyDistinguishesTheRenderedEdit() {
-        let unedited = makeDetail(thumbnailPath: "t.jpg", enrichedMTime: 10, enrichedSize: 1)
-        let edited = makeDetail(thumbnailPath: "t.jpg", enrichedMTime: 10, enrichedSize: 1, renderedRevision: 1)
-        #expect(
-            MediaAssetTilePresentation.imageContentKey(unedited)
-                != MediaAssetTilePresentation.imageContentKey(edited)
-        )
-    }
+        do {
+            let unedited = makeDetail(thumbnailPath: "t.jpg", enrichedMTime: 10, enrichedSize: 1)
+            let edited = makeDetail(thumbnailPath: "t.jpg", enrichedMTime: 10, enrichedSize: 1, renderedRevision: 1)
+            #expect(
+                MediaAssetTilePresentation.imageContentKey(unedited)
+                    != MediaAssetTilePresentation.imageContentKey(edited)
+            )
+        }
 
-    @Test func imageContentKeyIgnoresDurationBadgeChanges() {
-        let base = makeDetail(thumbnailPath: "t.jpg", enrichedMTime: 10, enrichedSize: 1)
-        let newDuration = makeDetail(
-            thumbnailPath: "t.jpg",
-            enrichedMTime: 10,
-            enrichedSize: 1,
-            durationSeconds: 42
-        )
-        #expect(
-            MediaAssetTilePresentation.imageContentKey(base)
-                == MediaAssetTilePresentation.imageContentKey(newDuration)
-        )
+        do {
+            let base = makeDetail(thumbnailPath: "t.jpg", enrichedMTime: 10, enrichedSize: 1)
+            let newDuration = makeDetail(
+                thumbnailPath: "t.jpg",
+                enrichedMTime: 10,
+                enrichedSize: 1,
+                durationSeconds: 42
+            )
+            #expect(
+                MediaAssetTilePresentation.imageContentKey(base)
+                    == MediaAssetTilePresentation.imageContentKey(newDuration)
+            )
+        }
     }
 
     // Validates: APP-024

@@ -26,54 +26,90 @@ extension AppKitWindowTests {
         // MARK: - Acceptance matrix (rows 1–14)
 
         // Validates: APP-022
-        @Test func row1_plainClickSelectsOnlyTheClickedItem() throws {
-            let harness = try makeHarness(itemCount: 8)
-            try harness.click(harness.ids[2], modifiers: [])
+        /// Rows 1, 2, 3, 5, 9, 11, 12 and 14 of the acceptance matrix, each on a fresh grid: plain click,
+        /// ⇧-click forward range and contraction, ⌘-click island, ⇧-click after a collapse and after a
+        /// ⌘-deselect, empty-space click, and ⌘⇧-click extending a range while keeping islands.
+        @Test func clickRoutingFollowsTheAcceptanceMatrix() throws {
+            do {
+                let harness = try makeHarness(itemCount: 8)
+                try harness.click(harness.ids[2], modifiers: [])
 
-            #expect(harness.selectedIDs() == [harness.ids[2]])
-            #expect(harness.controller.gridSelection.anchor == harness.ids[2])
-            #expect(harness.controller.gridSelection.base == [harness.ids[2]])
-        }
+                #expect(harness.selectedIDs() == [harness.ids[2]])
+                #expect(harness.controller.gridSelection.anchor == harness.ids[2])
+                #expect(harness.controller.gridSelection.base == [harness.ids[2]])
+            }
 
-        @Test func row2_shiftClickExtendsAForwardRange() throws {
-            let harness = try makeHarness(itemCount: 8)
-            try harness.click(harness.ids[2], modifiers: [])
-            try harness.click(harness.ids[5], modifiers: [.shift])
+            do {
+                let harness = try makeHarness(itemCount: 8)
+                try harness.click(harness.ids[2], modifiers: [])
+                try harness.click(harness.ids[5], modifiers: [.shift])
 
-            #expect(harness.selectedIDs() == Set(harness.ids[2 ... 5]))
-            #expect(harness.controller.gridSelection.anchor == harness.ids[2])
-        }
+                #expect(harness.selectedIDs() == Set(harness.ids[2 ... 5]))
+                #expect(harness.controller.gridSelection.anchor == harness.ids[2])
+            }
 
-        @Test func row3_secondShiftClickContractsAndKeepsTheClickedTile() throws {
-            // B1: click 1, ⇧-click 4 → {1,2,3,4}; ⇧-click 3 → {1,2,3} (not {1,2}).
-            let harness = try makeHarness(itemCount: 8)
-            try harness.click(harness.ids[1], modifiers: [])
-            try harness.click(harness.ids[4], modifiers: [.shift])
-            #expect(harness.selectedIDs() == Set(harness.ids[1 ... 4]))
+            do {
+                // B1: click 1, ⇧-click 4 → {1,2,3,4}; ⇧-click 3 → {1,2,3} (not {1,2}).
+                let harness = try makeHarness(itemCount: 8)
+                try harness.click(harness.ids[1], modifiers: [])
+                try harness.click(harness.ids[4], modifiers: [.shift])
+                #expect(harness.selectedIDs() == Set(harness.ids[1 ... 4]))
 
-            try harness.click(harness.ids[3], modifiers: [.shift])
-            #expect(harness.selectedIDs() == Set(harness.ids[1 ... 3]))
-        }
+                try harness.click(harness.ids[3], modifiers: [.shift])
+                #expect(harness.selectedIDs() == Set(harness.ids[1 ... 3]))
+            }
 
-        @Test func row5_commandClickAddsAnIslandAndMovesTheAnchor() throws {
-            let harness = try makeHarness(itemCount: 8)
-            try harness.click(harness.ids[1], modifiers: [])
-            try harness.click(harness.ids[4], modifiers: [.command])
+            do {
+                let harness = try makeHarness(itemCount: 8)
+                try harness.click(harness.ids[1], modifiers: [])
+                try harness.click(harness.ids[4], modifiers: [.command])
 
-            #expect(harness.selectedIDs() == [harness.ids[1], harness.ids[4]])
-            #expect(harness.controller.gridSelection.anchor == harness.ids[4])
-        }
+                #expect(harness.selectedIDs() == [harness.ids[1], harness.ids[4]])
+                #expect(harness.controller.gridSelection.anchor == harness.ids[4])
+            }
 
-        @Test func row9_shiftClickAfterCollapseDoesNotReAddPriorSelection() throws {
-            // B2: …then ⇧-click G → {D,E,F,G}, not {C,D,E,F,G}.
-            let harness = try makeHarness(itemCount: 8)
-            try harness.click(harness.ids[2], modifiers: [])
-            try harness.click(harness.ids[3], modifiers: [.command])
-            try harness.click(harness.ids[4], modifiers: [.command])
-            try harness.click(harness.ids[3], modifiers: []) // collapse to D
-            try harness.click(harness.ids[6], modifiers: [.shift])
+            do {
+                // B2: …then ⇧-click G → {D,E,F,G}, not {C,D,E,F,G}.
+                let harness = try makeHarness(itemCount: 8)
+                try harness.click(harness.ids[2], modifiers: [])
+                try harness.click(harness.ids[3], modifiers: [.command])
+                try harness.click(harness.ids[4], modifiers: [.command])
+                try harness.click(harness.ids[3], modifiers: []) // collapse to D
+                try harness.click(harness.ids[6], modifiers: [.shift])
 
-            #expect(harness.selectedIDs() == Set(harness.ids[3 ... 6]))
+                #expect(harness.selectedIDs() == Set(harness.ids[3 ... 6]))
+            }
+
+            do {
+                // B3: …then ⇧-click E → {B,C,D,E}.
+                let harness = try makeHarness(itemCount: 8)
+                try harness.click(harness.ids[1], modifiers: [])
+                try harness.click(harness.ids[1], modifiers: [.command])
+                try harness.click(harness.ids[4], modifiers: [.shift])
+
+                #expect(harness.selectedIDs() == Set(harness.ids[1 ... 4]))
+            }
+
+            do {
+                let harness = try makeHarness(itemCount: 8)
+                try harness.click(harness.ids[2], modifiers: [])
+
+                try harness.clickEmptySpace(modifiers: [])
+
+                #expect(harness.selectedIDs().isEmpty)
+                #expect(harness.controller.gridSelection.anchor == nil)
+            }
+
+            do {
+                // {B,E} (anchor E), ⌘⇧-click H → {B,E,F,G,H}.
+                let harness = try makeHarness(itemCount: 8)
+                try harness.click(harness.ids[4], modifiers: []) // E
+                try harness.click(harness.ids[1], modifiers: [.command]) // + B, anchor→B
+                try harness.click(harness.ids[4], modifiers: [.command]) // pivot back to E
+                try harness.click(harness.ids[7], modifiers: [.shift, .command]) // ⌘⇧ H
+
+                #expect(harness.selectedIDs() == Set([harness.ids[1]] + harness.ids[4 ... 7]))
+            }
         }
 
         @Test func plainMouseDownOnASelectedTileWaitsForMouseUpAndADragKeepsTheSelection() throws {
@@ -99,37 +135,6 @@ extension AppKitWindowTests {
 
             #expect(harness.selectedIDs() == Set(harness.ids[2 ... 4]))
             #expect(dragStarts.count == 1)
-        }
-
-        @Test func row11_shiftClickAfterCommandDeselectRangesFromPivotWithNothingStale() throws {
-            // B3: …then ⇧-click E → {B,C,D,E}.
-            let harness = try makeHarness(itemCount: 8)
-            try harness.click(harness.ids[1], modifiers: [])
-            try harness.click(harness.ids[1], modifiers: [.command])
-            try harness.click(harness.ids[4], modifiers: [.shift])
-
-            #expect(harness.selectedIDs() == Set(harness.ids[1 ... 4]))
-        }
-
-        @Test func row12_emptySpaceClickClearsSelectionAndAnchor() throws {
-            let harness = try makeHarness(itemCount: 8)
-            try harness.click(harness.ids[2], modifiers: [])
-
-            try harness.clickEmptySpace(modifiers: [])
-
-            #expect(harness.selectedIDs().isEmpty)
-            #expect(harness.controller.gridSelection.anchor == nil)
-        }
-
-        @Test func row14_commandShiftClickExtendsRangeKeepingIslands() throws {
-            // {B,E} (anchor E), ⌘⇧-click H → {B,E,F,G,H}.
-            let harness = try makeHarness(itemCount: 8)
-            try harness.click(harness.ids[4], modifiers: []) // E
-            try harness.click(harness.ids[1], modifiers: [.command]) // + B, anchor→B
-            try harness.click(harness.ids[4], modifiers: [.command]) // pivot back to E
-            try harness.click(harness.ids[7], modifiers: [.shift, .command]) // ⌘⇧ H
-
-            #expect(harness.selectedIDs() == Set([harness.ids[1]] + harness.ids[4 ... 7]))
         }
 
         // MARK: - Model → view render (structural apply no longer writes the model)

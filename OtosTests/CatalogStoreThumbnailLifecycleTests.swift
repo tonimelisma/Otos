@@ -4,38 +4,10 @@ import Testing
 
 @Suite(.testScope)
 struct CatalogStoreThumbnailLifecycleTests {
-    // Validates: ENR-004
-    @Test func acceptedStagedThumbnailPromotesAndStampsCatalog() async throws {
-        let fixture = try await makeThumbnailLifecycleFixture()
-        let generated = try fixture.stageThumbnail(finalName: "thumb.jpg", stagedName: ".thumb.jpg.accepted.tmp")
-
-        let outcome = await fixture.store.applyEnrichmentBatch([
-            EnrichmentResult(
-                id: fixture.id,
-                metadata: AssetMetadata(
-                    timestamps: [.absolute(instant: Date(timeIntervalSince1970: 700))],
-                    cameraModel: "Cam"
-                ),
-                thumbnailPath: nil,
-                sourceSize: 100,
-                sourceMTimeSeconds: 1000,
-                contentHash: .empty,
-                generatedThumbnail: generated
-            ),
-        ])
-
-        #expect(outcome == .applied(count: 1))
-        #expect(!FileManager.default.fileExists(atPath: fixture.stagedURL(for: generated).path(percentEncoded: false)))
-        #expect(FileManager.default.fileExists(atPath: fixture.finalURL(for: generated).path(percentEncoded: false)))
-        let storedAssets = try await catalogStoreTestState(fixture.store).testAssets
-        let current = try #require(storedAssets.first { $0.id == fixture.id })
-        #expect(current.thumbnailPath == generated.finalRelativePath)
-        #expect(!current.needsEnrichment(.products))
-    }
-
-    // Validates: ENR-016
-    /// ADR 0035: a result carrying a thumbnail and a preview promotes both, stamps both
-    /// paths, and removing the library deletes both files.
+    // Validates: ENR-004, ENR-016
+    /// ADR 0035: a result carrying a thumbnail and a preview promotes both from staging,
+    /// stamps both paths, leaves the row owing no products, and removing the library deletes
+    /// both files.
     @Test func acceptedPreviewPromotesWithTheThumbnailAndIsPurgedWithIt() async throws {
         let fixture = try await makeThumbnailLifecycleFixture()
         let thumbnail = try fixture.stageThumbnail(finalName: "thumb.jpg", stagedName: ".thumb.jpg.accepted.tmp")
@@ -55,8 +27,14 @@ struct CatalogStoreThumbnailLifecycleTests {
         ])
 
         #expect(outcome == .applied(count: 1))
+        #expect(!FileManager.default.fileExists(atPath: fixture.stagedURL(for: thumbnail).path(percentEncoded: false)))
+        #expect(FileManager.default.fileExists(atPath: fixture.finalURL(for: thumbnail).path(percentEncoded: false)))
         #expect(FileManager.default.fileExists(atPath: fixture.finalURL(for: preview).path(percentEncoded: false)))
         #expect(!FileManager.default.fileExists(atPath: fixture.stagedURL(for: preview).path(percentEncoded: false)))
+        let storedAssets = try await catalogStoreTestState(fixture.store).testAssets
+        let current = try #require(storedAssets.first { $0.id == fixture.id })
+        #expect(current.thumbnailPath == thumbnail.finalRelativePath)
+        #expect(!current.needsEnrichment(.products))
         let detail = try #require(try await fixture.store.windowReads.mediaTileDetails(for: [fixture.id])[fixture.id])
         #expect(detail.thumbnailPath == "thumb.jpg")
         #expect(detail.previewPath == "preview.heic")

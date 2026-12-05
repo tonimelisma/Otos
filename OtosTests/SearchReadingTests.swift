@@ -429,75 +429,78 @@ struct SearchReadingTests {
     }
 }
 
-/// Readings by the system's own text model, in this process and in Otos's reading process.
-/// They run only when asked (`OTOS_TEXT_READING_LIVE=1 script/check.sh --only
-/// SearchTextLiveReadingTests`): the model's first load in a process is cold, 0.2 s with its
-/// compiled files cached and up to 649 s measured with them purged under a loaded machine
-/// (`docs/research/2026-11-14-vision-text-reading-breaks-for-its-process.md`), and a default
-/// check never waits on it. Each first reading's wait is in the unified log (`op=search.text
-/// phase=firstReading waitMs=` from the reading process's session, `op=test.live
-/// phase=firstReading waitMs=` from this process), so a slow run reads as a cold load, not a
-/// hang.
-@Suite(.testScope, .enabled(if: ProcessInfo.processInfo.environment["OTOS_TEXT_READING_LIVE"] == "1"))
-struct SearchTextLiveReadingTests {
-    // Validates: ENR-028
-    /// Text drawn into a picture is read back, certain enough for the Info pane to show it.
-    ///
-    /// When macOS purges Vision's compiled model under disk pressure while this process holds
-    /// it, no reading in the process can succeed again
-    /// (`docs/research/2026-11-15-text-reading-lost-to-a-cache-purge.md`). This test reads in
-    /// its own process, so it then has nothing to read, and records that one error as a known
-    /// issue: the product reads in a child process and starts a new one then
-    /// (`theReadingProcessReadsWithTheSystemsTextModel`). Any other failure fails the test.
-    @Test func textInAPictureIsRead() throws {
-        try withKnownIssue("Vision's text reader was lost for this process to a cache purge", isIntermittent: true) {
-            let image = try #require(SearchReadingTests.picture(saying: "OTOS SEARCH 2026"))
-            let asked = ContinuousClock.now
-            let read = try SearchReadingTests.readRetryingFailures(image)
-            OtosLog.thumbnails.noticeOperation("test.live", phase: "firstReading", fields: [
-                "where": "testProcess", "waitMs": "\(DiagnosticsTiming.milliseconds(since: asked))",
-            ])
-            let searchable = SearchTextReading.folded(SearchTextReading.searchable(read))
-            #expect(SearchTextQuery("otos search").matches(folded: searchable))
-            #expect(SearchTextReading.shown(read, sceneLabels: []) == ["OTOS SEARCH 2026"])
-            let blank = SearchModelTests.solid(red: 0.4, green: 0.5, blue: 0.6, width: 1200, height: 800)
-            #expect(try SearchReadingTests.readRetryingFailures(blank).lines.isEmpty)
-        } matching: { issue in
-            issue.error.map(SearchTextReading.losesTheProcess) ?? false
-        }
-    }
-
-    // Validates: ENR-028
-    /// Otos's own reading process reads a preview's text with Vision as the app reads it. A
-    /// fresh child's first reading is a cold one, which a loaded machine can make Vision give
-    /// up on, and a child whose reader a cache purge lost is the case a new child exists for,
-    /// so the reading is asked again, of a new child then; the attempts are counted, not timed.
-    @Test func theReadingProcessReadsWithTheSystemsTextModel() throws {
-        let directory = try makeTestDirectory()
-        let sign = directory.appending(path: "sign.jpg")
-        try PhotoSearchIndexTests.writeJPEG(#require(SearchReadingTests.picture(saying: "OTOS SEARCH 2026")), to: sign)
-        let executable = try SearchTextChild.executable()
-        var child = try SearchTextChild(executable: executable)
-        // Its wait is logged by the session (`op=search.text phase=firstReading waitMs=`).
-        var reading = child.read(sign)
-        for _ in 1 ..< 3 {
-            switch reading {
-            case .read, .undecodable:
-                break
-            case .failed:
-                reading = child.read(sign)
-                continue
-            case .ended, .exited:
-                child = try SearchTextChild(executable: executable)
-                reading = child.read(sign)
-                continue
+// Weekly (ADR 0078): pull requests leave it out of the build.
+#if !OTOS_SKIP_WEEKLY_TESTS
+    /// Readings by the system's own text model, in this process and in Otos's reading process.
+    /// They run only when asked (`OTOS_TEXT_READING_LIVE=1 script/check.sh --only
+    /// SearchTextLiveReadingTests`): the model's first load in a process is cold, 0.2 s with its
+    /// compiled files cached and up to 649 s measured with them purged under a loaded machine
+    /// (`docs/research/2026-11-14-vision-text-reading-breaks-for-its-process.md`), and a default
+    /// check never waits on it. Each first reading's wait is in the unified log (`op=search.text
+    /// phase=firstReading waitMs=` from the reading process's session, `op=test.live
+    /// phase=firstReading waitMs=` from this process), so a slow run reads as a cold load, not a
+    /// hang.
+    @Suite(.testScope, .enabled(if: ProcessInfo.processInfo.environment["OTOS_TEXT_READING_LIVE"] == "1"))
+    struct SearchTextLiveReadingTests {
+        // Validates: ENR-028
+        /// Text drawn into a picture is read back, certain enough for the Info pane to show it.
+        ///
+        /// When macOS purges Vision's compiled model under disk pressure while this process holds
+        /// it, no reading in the process can succeed again
+        /// (`docs/research/2026-11-15-text-reading-lost-to-a-cache-purge.md`). This test reads in
+        /// its own process, so it then has nothing to read, and records that one error as a known
+        /// issue: the product reads in a child process and starts a new one then
+        /// (`theReadingProcessReadsWithTheSystemsTextModel`). Any other failure fails the test.
+        @Test func textInAPictureIsRead() throws {
+            try withKnownIssue("Vision's text reader was lost for this process to a cache purge", isIntermittent: true) {
+                let image = try #require(SearchReadingTests.picture(saying: "OTOS SEARCH 2026"))
+                let asked = ContinuousClock.now
+                let read = try SearchReadingTests.readRetryingFailures(image)
+                OtosLog.thumbnails.noticeOperation("test.live", phase: "firstReading", fields: [
+                    "where": "testProcess", "waitMs": "\(DiagnosticsTiming.milliseconds(since: asked))",
+                ])
+                let searchable = SearchTextReading.folded(SearchTextReading.searchable(read))
+                #expect(SearchTextQuery("otos search").matches(folded: searchable))
+                #expect(SearchTextReading.shown(read, sceneLabels: []) == ["OTOS SEARCH 2026"])
+                let blank = SearchModelTests.solid(red: 0.4, green: 0.5, blue: 0.6, width: 1200, height: 800)
+                #expect(try SearchReadingTests.readRetryingFailures(blank).lines.isEmpty)
+            } matching: { issue in
+                issue.error.map(SearchTextReading.losesTheProcess) ?? false
             }
-            break
         }
-        guard case let .read(read) = reading else {
-            Issue.record("the reading process answered \(reading)")
-            return
+
+        // Validates: ENR-028
+        /// Otos's own reading process reads a preview's text with Vision as the app reads it. A
+        /// fresh child's first reading is a cold one, which a loaded machine can make Vision give
+        /// up on, and a child whose reader a cache purge lost is the case a new child exists for,
+        /// so the reading is asked again, of a new child then; the attempts are counted, not timed.
+        @Test func theReadingProcessReadsWithTheSystemsTextModel() throws {
+            let directory = try makeTestDirectory()
+            let sign = directory.appending(path: "sign.jpg")
+            try PhotoSearchIndexTests.writeJPEG(#require(SearchReadingTests.picture(saying: "OTOS SEARCH 2026")), to: sign)
+            let executable = try SearchTextChild.executable()
+            var child = try SearchTextChild(executable: executable)
+            // Its wait is logged by the session (`op=search.text phase=firstReading waitMs=`).
+            var reading = child.read(sign)
+            for _ in 1 ..< 3 {
+                switch reading {
+                case .read, .undecodable:
+                    break
+                case .failed:
+                    reading = child.read(sign)
+                    continue
+                case .ended, .exited:
+                    child = try SearchTextChild(executable: executable)
+                    reading = child.read(sign)
+                    continue
+                }
+                break
+            }
+            guard case let .read(read) = reading else {
+                Issue.record("the reading process answered \(reading)")
+                return
+            }
+            #expect(SearchTextReading.shown(read, sceneLabels: []) == ["OTOS SEARCH 2026"])
         }
-        #expect(SearchTextReading.shown(read, sceneLabels: []) == ["OTOS SEARCH 2026"])
     }
-}
+#endif

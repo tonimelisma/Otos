@@ -260,7 +260,9 @@ struct CatalogWindowViewModelEditTests {
 
     // Validates: APP-048
     /// C from the grid opens the panel and the loupe with the crop tool on; a drag saves
-    /// one step when let go, and Escape ends the tool keeping the crop.
+    /// one step when let go, and Escape ends the tool keeping the crop. The ruler draws on the
+    /// crop canvas, so arming it with the tool off turns the tool on; leaving the loupe ends
+    /// the tool.
     @Test func theCropToolSavesADragAsOneStepAndEscapeEndsIt() async throws {
         try await withEditableLibrary(fileCount: 1) { library in
             let id = library.ids[0]
@@ -285,6 +287,13 @@ struct CatalogWindowViewModelEditTests {
             #expect(!model.editSession.isCropping)
             #expect(model.editSession.editCropBase == nil)
             #expect(model.viewMode == .loupe)
+
+            model.editSession.toggleStraightenLine()
+            #expect(model.editSession.isCropping)
+            #expect(model.editSession.isDrawingStraightenLine)
+
+            model.setViewMode(.grid)
+            #expect(!model.editSession.isCropping)
         }
     }
 
@@ -438,40 +447,10 @@ struct CatalogWindowViewModelEditTests {
         }
     }
 
-    // Validates: APP-048
-    /// The ruler draws on the crop canvas, so arming it with the tool off turns the tool on.
-    @Test func theRulerTurnsTheCropToolOn() async throws {
-        try await withEditableLibrary(fileCount: 1) { library in
-            let model = library.makeEditModel()
-            model.toggleInspector(.edit)
-            model.selectAll()
-            try await waitUntil { model.editSession.canEdit }
-
-            model.editSession.toggleStraightenLine()
-
-            #expect(model.editSession.isCropping)
-            #expect(model.editSession.isDrawingStraightenLine)
-        }
-    }
-
-    // Validates: APP-048
-    @Test func leavingTheLoupeEndsTheCropTool() async throws {
-        try await withEditableLibrary(fileCount: 1) { library in
-            let model = library.makeEditModel()
-            model.selectAll()
-            model.editSession.toggleCropTool()
-            try await waitUntil { model.editSession.canEdit }
-            #expect(model.editSession.isCropping)
-
-            model.setViewMode(.grid)
-
-            #expect(!model.editSession.isCropping)
-        }
-    }
-
     // Validates: APP-046
-    /// The panel edits one photo; with two selected its controls have nothing to act on.
-    @Test func aMultipleSelectionHasNoEditTarget() async throws {
+    /// The panel edits one photo: with two selected its controls have nothing to act on, and
+    /// hiding the panel lets go of the photo it edited.
+    @Test func thePanelEditsOnlyOneSelectedPhotoWhileItIsShown() async throws {
         try await withEditableLibrary(fileCount: 2) { library in
             let model = library.makeEditModel()
             model.toggleInspector(.edit)
@@ -483,16 +462,9 @@ struct CatalogWindowViewModelEditTests {
             #expect(model.editSession.editTarget == nil)
             model.editSession.setEditValue(1, for: .exposure)
             #expect(model.editSession.submittedEditCommandCount == 0)
-        }
-    }
 
-    // Validates: APP-046
-    @Test func hidingThePanelLetsGoOfTheTarget() async throws {
-        try await withEditableLibrary(fileCount: 1) { library in
-            let model = library.makeEditModel()
-            model.toggleInspector(.edit)
-            model.selectAll()
-            try await waitUntil { model.editSession.editTarget != nil }
+            _ = model.applyGridClick(hit: library.ids[0], modifiers: [], orderedIDs: library.ids)
+            try await waitUntil { model.editSession.editTarget?.id == library.ids[0] }
 
             model.toggleInspector(.edit)
 

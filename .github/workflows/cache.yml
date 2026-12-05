@@ -46,6 +46,9 @@ jobs:
           restore-keys: spm-${{ runner.os }}-${{ steps.xcode.outputs.build }}-
 
       - name: Build the tests
+        # As a pull request's shards build, so their compile jobs are the ones saved here.
+        env:
+          OTOS_SKIP_WEEKLY_TESTS: 1
         run: script/build.sh
 
       - name: Save the build caches

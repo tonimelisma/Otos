@@ -177,7 +177,9 @@ struct ImportBarPresentationTests {
 
     // MARK: - B · No destination (row 2, 14)
 
-    @Test func noDestinationWhenDestinationPathIsNilTakesPrecedenceOverState() {
+    /// With no destination the bar asks for a library whatever state the card is in, and
+    /// states the card's total once it is known.
+    @Test func noDestinationTakesPrecedenceOverStateAndStatesTheCardTotalWhenKnown() {
         let drawn = Self.map(Self.presentation(
             destinationPath: nil,
             destinationDisplayName: nil,
@@ -188,15 +190,13 @@ struct ImportBarPresentationTests {
         #expect(drawn.middleZone == .addLibraryButton)
         #expect(drawn.primaryAction == .importNewItems)
         #expect(drawn.primaryEnabled == false)
-    }
 
-    @Test func noDestinationShowsHonestCardTotalWhenKnown() {
-        let drawn = Self.map(Self.presentation(
+        let counted = Self.map(Self.presentation(
             destinationPath: nil,
             destinationDisplayName: nil,
             state: .waitingForMetadata(done: 181, total: 181)
         ))
-        #expect(drawn.secondaryLine == .plain("181 items on CAMERA"))
+        #expect(counted.secondaryLine == .plain("181 items on CAMERA"))
     }
 
     // MARK: - C · Ready (row 3, 4, 5)
@@ -321,16 +321,40 @@ struct ImportBarPresentationTests {
     }
 
     // Validates: APP-029
-    /// APP-029: a destination path with no resolved display name yet
-    /// (`destinationDisplayName == nil` while `destinationPath` is still set)
-    /// takes a true generic term, never `""`, which would build a broken
-    /// sentence ("already in ").
-    @Test func readyNothingNewWithUnresolvedDestinationNameFallsBackHonestly() {
-        let drawn = Self.map(Self.presentation(
+    /// A destination path with no resolved display name yet (`destinationDisplayName == nil`
+    /// while `destinationPath` is still set) takes a true generic term, never `""`, which would
+    /// build a broken sentence ("already in "): in Ready's nothing-new line, Working's caption
+    /// and Done's line alike.
+    @Test func anUnresolvedDestinationNameFallsBackToTheLibraryInEveryState() {
+        let ready = Self.map(Self.presentation(
             destinationDisplayName: nil,
             state: .ready(summary: Self.totals(skipCount: 181), generation: 1, skippedPackageCount: 0)
         ))
-        #expect(drawn.secondaryLine == .plain("All 181 items are already in the library"))
+        #expect(ready.secondaryLine == .plain("All 181 items are already in the library"))
+
+        let progress = MediaOperationProgress(
+            completedCount: 1,
+            totalCount: 2,
+            completedBytes: 1,
+            totalBytes: 2,
+            elapsedMs: 0
+        )
+        let working = Self.map(Self.presentation(destinationDisplayName: nil, state: .executing(progress: progress)))
+        #expect(working.middleZone == .progress(
+            track: .determinate(completed: 1, total: 2),
+            caption: "Into the library"
+        ))
+
+        let done = Self.map(Self.presentation(
+            destinationDisplayName: nil,
+            state: .completed(
+                summary: Self.totals(copyCount: 42, skipCount: 139),
+                skippedForeignCount: 0,
+                failedCount: 0
+            ),
+            copiedJustNow: 42
+        ))
+        #expect(done.secondaryLine == .plain("42 copied just now · 181 items in the library"))
     }
 
     @Test func readyNothingNewWithEraseCheckedArmsErase() {
@@ -484,7 +508,9 @@ struct ImportBarPresentationTests {
         #expect(drawn.primaryAction == .cancel)
     }
 
-    @Test func workingOmitsRemainingTimeUntilMeaningful() {
+    /// The remaining time is left out until the run has gone long enough to measure a rate,
+    /// then stated as a hedged estimate after the bytes.
+    @Test func workingShowsRemainingTimeOnlyOnceMeaningful() {
         let tooEarly = MediaOperationProgress(
             completedCount: 1,
             totalCount: 42,
@@ -492,11 +518,9 @@ struct ImportBarPresentationTests {
             totalBytes: 68_000_000,
             elapsedMs: 500
         )
-        let drawn = Self.map(Self.presentation(state: .executing(progress: tooEarly)))
-        #expect(drawn.secondaryLine == .plain("1 MB of 68 MB"))
-    }
+        let early = Self.map(Self.presentation(state: .executing(progress: tooEarly)))
+        #expect(early.secondaryLine == .plain("1 MB of 68 MB"))
 
-    @Test func workingShowsRemainingTimeOnceMeaningful() {
         let progress = MediaOperationProgress(
             completedCount: 12,
             totalCount: 42,
@@ -511,24 +535,6 @@ struct ImportBarPresentationTests {
         }
         #expect(text.hasPrefix("19 MB of 68 MB · about "))
         #expect(text.hasSuffix("left"))
-    }
-
-    // Validates: APP-029
-    /// Same honest fallback as `readyNothingNewWithUnresolvedDestinationNameFallsBackHonestly`,
-    /// exercised at state E's own `destinationDisplayName ?? ""` site.
-    @Test func workingCaptionWithUnresolvedDestinationNameFallsBackHonestly() {
-        let progress = MediaOperationProgress(
-            completedCount: 1,
-            totalCount: 2,
-            completedBytes: 1,
-            totalBytes: 2,
-            elapsedMs: 0
-        )
-        let drawn = Self.map(Self.presentation(destinationDisplayName: nil, state: .executing(progress: progress)))
-        #expect(drawn.middleZone == .progress(
-            track: .determinate(completed: 1, total: 2),
-            caption: "Into the library"
-        ))
     }
 
     @Test func workingCaptionNamesDestinationAndEjectPolicy() {
@@ -551,7 +557,9 @@ struct ImportBarPresentationTests {
     // MARK: - E · Cancelling (row 9)
 
     // Validates: APP-029
-    @Test func cancellingShowsStoppingWithDisabledButtonAndMovingIndicator() {
+    /// While a run is cancelled the bar says it is stopping, with the button disabled and the
+    /// indicator still moving; a cancelling flag outside a run changes nothing.
+    @Test func cancellingShowsStoppingOnlyWhileARunExecutes() {
         let progress = MediaOperationProgress(
             completedCount: 12,
             totalCount: 42,
@@ -569,13 +577,10 @@ struct ImportBarPresentationTests {
         ))
         #expect(drawn.primaryAction == .cancel)
         #expect(drawn.primaryEnabled == false)
-    }
 
-    @Test func cancellingIsIgnoredOutsideExecuting() {
-        // A stale/lingering flag must not leak into unrelated states.
-        let drawn = Self.map(Self.presentation(state: .inventory), isCancelling: true)
-        #expect(drawn.kind == .preparing)
-        #expect(drawn.primaryLine == "Checking the card…")
+        let stale = Self.map(Self.presentation(state: .inventory), isCancelling: true)
+        #expect(stale.kind == .preparing)
+        #expect(stale.primaryLine == "Checking the card…")
     }
 
     // MARK: - F · Done (row 10, 11)
@@ -595,22 +600,6 @@ struct ImportBarPresentationTests {
         #expect(drawn.secondaryLine == .plain("42 copied just now · 181 items in Summer Photos"))
         #expect(drawn.primaryAction == .ejectCard)
         #expect(drawn.eraseConfirmationProvenClean)
-    }
-
-    // Validates: APP-029
-    /// Same honest fallback as `readyNothingNewWithUnresolvedDestinationNameFallsBackHonestly`,
-    /// exercised at state F's own `destinationDisplayName ?? ""` site.
-    @Test func doneWithUnresolvedDestinationNameFallsBackHonestly() {
-        let drawn = Self.map(Self.presentation(
-            destinationDisplayName: nil,
-            state: .completed(
-                summary: Self.totals(copyCount: 42, skipCount: 139),
-                skippedForeignCount: 0,
-                failedCount: 0
-            ),
-            copiedJustNow: 42
-        ))
-        #expect(drawn.secondaryLine == .plain("42 copied just now · 181 items in the library"))
     }
 
     // MARK: - F · Incomplete (row 11, mockup "F incomplete")
@@ -950,23 +939,15 @@ struct ImportBarPresentationTests {
     }
 
     // Validates: APP-034
-    /// DES-032 permits exactly one estimate and requires it be hedged. It says nothing about
-    /// units, and the code rendered raw seconds — a 38 GB card opened at `about 221 seconds
-    /// left`. Precision degrades with magnitude so the estimate never states more than a
-    /// bytes-over-elapsed rate can support.
+    /// DES-032 permits exactly one estimate and requires it be hedged. Its precision degrades
+    /// with magnitude so it never states more than a bytes-over-elapsed rate can support:
+    /// seconds under a minute, whole minutes under an hour, and above an hour the hours with
+    /// their minutes, since "1 hour" alone would round away most of the wait on a long card.
     @Test func theRemainingEstimateIsStatedInUnitsAPersonReads() {
         #expect(ImportBarPresentation.remainingClause(seconds: 45) == "45 seconds")
         #expect(ImportBarPresentation.remainingClause(seconds: 1) == "1 second")
-        // The measured case: 221 s is four minutes, not two hundred and twenty-one of
-        // anything, and the trailing digits carry no information the rate can support.
         #expect(ImportBarPresentation.remainingClause(seconds: 221) == "4 minutes")
         #expect(ImportBarPresentation.remainingClause(seconds: 309) == "5 minutes")
-    }
-
-    // Validates: APP-034
-    /// Above an hour the estimate keeps the minutes, because "1 hour" alone would round away
-    /// most of the wait on a long card.
-    @Test func aLongRunKeepsItsMinutesAlongsideTheHours() {
         let clause = ImportBarPresentation.remainingClause(seconds: 4800)
         #expect(clause.contains("1 hour"))
         #expect(clause.contains("20 minutes"))

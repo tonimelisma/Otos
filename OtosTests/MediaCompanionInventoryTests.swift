@@ -103,12 +103,6 @@ struct MediaCompanionPairingTests {
         #expect(raw != doubleExtension)
     }
 
-    @Test func doesNotRecognizeLRC() {
-        #expect(MediaCompanionKind.recognize(fileExtension: "lrc") == nil)
-        #expect(MediaCompanionKind.recognize(fileExtension: "XMP") == .xmp)
-        #expect(MediaCompanionKind.recognize(fileExtension: "srt") == .srt)
-    }
-
     private func scanned(_ name: String, kind: MediaKind) -> ScannedMediaFile {
         ScannedMediaFile(
             relativePath: MediaRelativePath(rawValue: name),

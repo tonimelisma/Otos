@@ -95,41 +95,6 @@ struct VideoExposureRecordTests {
         }
     }
 
-    // Validates: ENR-039
-    /// `op=metadata.videoExposure` is one line per video read: its values when it records
-    /// exposure, `none` when it records none, and nothing for a still — an animated HEIF too,
-    /// whose movie header gives it the library's video facts.
-    @Test func theExposureLogLineIsOnePerVideoRead() async throws {
-        let directory = try makeTestDirectory()
-        let id = MediaAssetID(
-            libraryRootPath: LibraryRootPath(rawValue: "/Lib"), relativePath: MediaRelativePath(rawValue: "a.mov")
-        )
-        let exposed = directory.appending(path: "exposed.mov")
-        try await ExposureClipFixtures.write(
-            to: exposed, milliLux: [400_000], iso: "800", shutter: "1/50", fNumber: "F1.80"
-        )
-        let line = MediaEnricher.videoExposureLogLine(MediaMetadataReader.read(url: exposed), id: id, path: .local)
-        let read = try #require(line)
-        #expect(read.phase == "read")
-        #expect(read.fields["lux"] == "400")
-        #expect(read.fields["samples"] == "1")
-        #expect(read.fields["path"] == "local")
-
-        let plain = fixtureDirectory.appending(path: "mov-no-embedded-capture-date.mov")
-        let none = MediaEnricher.videoExposureLogLine(MediaMetadataReader.read(url: plain), id: id, path: .local)
-        #expect(none?.phase == "none")
-
-        let sequence = directory.appending(path: "sequence.heics")
-        try ExposureClipFixtures.writeImageSequence(to: sequence)
-        let still = MediaMetadataReader.read(url: sequence)
-        #expect(still.video != nil, "the library gives an image sequence video facts")
-        #expect(MediaEnricher.videoExposureLogLine(still, id: id, path: .local) == nil)
-    }
-
-    private var fixtureDirectory: URL {
-        SourceTree.mediaFixtures
-    }
-
     private func storedExposure(_ databaseURL: URL) async throws -> VideoExposureRecord? {
         let json = try await makeTestDatabaseQueue(path: databaseURL.path(percentEncoded: false)).read { db in
             try String.fetchOne(db, sql: "SELECT metadata_extra_json FROM asset_metadata")

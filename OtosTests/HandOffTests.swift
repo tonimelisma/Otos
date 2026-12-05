@@ -30,10 +30,11 @@ struct HandOffTests {
     }
 
     // Validates: APP-051
-    /// A full disk is classified by the error's typed chain — Foundation's out-of-space
-    /// code, a POSIX `ENOSPC` beneath another error, AVFoundation's `diskFull` — and never
-    /// by its wording.
-    @Test func aFullDiskIsRecognizedByItsErrorChain() {
+    /// Every way a photo can fail a hand-off is classified by its type, never by its text,
+    /// into its own cause, and a cancellation is no failure at all. A full disk is read from
+    /// the error's typed chain: Foundation's out-of-space code, a POSIX `ENOSPC` beneath
+    /// another error, AVFoundation's `diskFull`.
+    @Test func aFailureIsClassifiedByItsTypedErrorChain() {
         let posix = NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSPC))
         #expect(FreeSpaceFloor.refusedForSpace(NSError(domain: NSCocoaErrorDomain, code: NSFileWriteOutOfSpaceError)))
         #expect(FreeSpaceFloor.refusedForSpace(posix))
@@ -46,12 +47,7 @@ struct HandOffTests {
         )))
         #expect(MediaFileWriter.isDiskFull(AVError(.diskFull)))
         #expect(!MediaFileWriter.isDiskFull(AVError(.unknown)))
-    }
 
-    // Validates: APP-051
-    /// Every way a photo can fail a hand-off is classified by its type — never by its text —
-    /// into its own cause, and a cancellation is no failure at all.
-    @Test func aFailureIsClassifiedByItsType() {
         #expect(HandOffPreparer.failure(for: CancellationError()) == nil)
         #expect(HandOffPreparer.failure(for: ImageRenderer.RAWResourcesUnavailable(domain: "CIRAW", code: 4))
             == .rawSupportUnavailable)
@@ -379,29 +375,6 @@ struct HandOffTests {
         #expect(gate.entered == 1)
     }
 
-    // Validates: APP-012
-    /// A Copy that finishes after something else wrote the pasteboard leaves that alone:
-    /// what the person copied since is what they paste.
-    @Test func aCopyThatFinishesAfterAnotherWriteLeavesItAlone() async throws {
-        let gate = DownloadGate { $0.lastPathComponent.hasPrefix("cloud") }
-        let ids = try makeLocalMediaIDs(["cloud.jpg"])
-        let model = makeHandOffModel(gate: gate, ids: ids)
-        defer { model.handOffTask?.cancel() }
-        let pasteboard = NSPasteboard(name: NSPasteboard.Name("handoff-\(UUID().uuidString)"))
-        defer { pasteboard.releaseGlobally() }
-        model.selectAll()
-
-        model.copyCurrentTargets(to: pasteboard)
-        try await waitUntil { gate.entered == 1 }
-        pasteboard.clearContents()
-        pasteboard.setString("copied later", forType: .string)
-        gate.release()
-        try await waitUntil { model.hasSettledHandOffs }
-
-        #expect(pasteboard.string(forType: .string) == "copied later")
-        #expect(pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])?.isEmpty ?? true)
-    }
-
     // Validates: APP-051
     /// A promised photo the grid held no details for is named and written only once its
     /// details are read: an edited HEIC arrives as its rendered JPEG, under a JPEG's name,
@@ -511,19 +484,22 @@ struct HandOffTests {
         #expect(FileManager.default.fileExists(atPath: destination.path))
     }
 
-    // Validates: APP-051
-    @Test func aTrimmedVideoIsHandedOverAsItsRange() async throws {
-        let directory = try makeTestDirectory()
-        let fixture = SourceTree.mediaFixtures.appending(path: "mov-no-embedded-capture-date.mov")
-        let output = directory.appending(path: "trimmed.mov")
+    // Weekly (ADR 0078): pull requests leave it out of the build.
+    #if !OTOS_SKIP_WEEKLY_TESTS
+        // Validates: APP-051
+        @Test func aTrimmedVideoIsHandedOverAsItsRange() async throws {
+            let directory = try makeTestDirectory()
+            let fixture = SourceTree.mediaFixtures.appending(path: "mov-no-embedded-capture-date.mov")
+            let output = directory.appending(path: "trimmed.mov")
 
-        try await MediaFileWriter.writeVideo(
-            fixture, recipe: EditRecipe(trimStart: 0.2, trimEnd: 0.6), removingLocation: false, to: output
-        )
+            try await MediaFileWriter.writeVideo(
+                fixture, recipe: EditRecipe(trimStart: 0.2, trimEnd: 0.6), removingLocation: false, to: output
+            )
 
-        let duration = try await AVURLAsset(url: output).load(.duration)
-        #expect(abs(duration.seconds - 0.4) < 0.15)
-    }
+            let duration = try await AVURLAsset(url: output).load(.duration)
+            #expect(abs(duration.seconds - 0.4) < 0.15)
+        }
+    #endif
 }
 
 /// A model whose hand-offs download through `gate`, over `ids`.

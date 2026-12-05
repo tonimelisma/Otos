@@ -8,172 +8,96 @@ import Testing
 /// `A B C D E F G H` are in display order throughout.
 @MainActor
 struct GridSelectionTests {
-    // MARK: - plainClick
+    /// A selection of `selection` with `anchor` and `base`.
+    private func sel(_ selection: Set<MediaAssetID>, _ anchor: MediaAssetID?, _ base: Set<MediaAssetID>) -> GridSelection {
+        GridSelection(selection: selection, anchor: anchor, base: base)
+    }
+
+    // MARK: - Clicks
 
     // Validates: APP-010, APP-011
-    @Test func plainClickSelectsOnlyTheClickedItemAndSetsAnchorAndBase() {
-        let sel = GridSelection.empty.plainClick(itemC)
-
-        #expect(sel.selection == [itemC])
-        #expect(sel.anchor == itemC)
-        #expect(sel.base == [itemC])
-    }
-
-    // MARK: - commandClick
-
-    @Test func commandClickAddsAnUnselectedItemAndSetsAnchorToIt() {
-        let sel = GridSelection(selection: [itemB], anchor: itemB, base: [itemB])
-            .commandClick(itemE)
-
-        #expect(sel.selection == [itemB, itemE])
-        #expect(sel.anchor == itemE)
-        #expect(sel.base == [itemB, itemE])
-    }
-
-    @Test func commandClickTogglesAnSelectedItemOutAndKeepsItAsThePivot() {
-        // B3 setup: select B, ⌘-click B → empty; anchor stays B, base empty.
-        let sel = GridSelection(selection: [itemB], anchor: itemB, base: [itemB])
-            .commandClick(itemB)
-
-        #expect(sel.selection.isEmpty)
-        #expect(sel.anchor == itemB)
-        #expect(sel.base.isEmpty)
-    }
-
-    @Test func commandClickInsideARangeRemovesOnlyThatItem() {
-        // Row 7: {C,D,E,F} (anchor C), ⌘-click D → {C,E,F}, anchor D.
-        let sel = GridSelection(selection: [itemC, itemD, itemE, itemF], anchor: itemC, base: [itemC])
-            .commandClick(itemD)
-
-        #expect(sel.selection == [itemC, itemE, itemF])
-        #expect(sel.anchor == itemD)
-        #expect(sel.base == [itemC, itemE, itemF])
-    }
-
-    // MARK: - shiftClick
-
-    // Validates: APP-010, APP-011
-    @Test func shiftClickExtendsAForwardRangeFromTheAnchor() {
-        // Row 2: click C, ⇧-click F → C D E F.
-        let sel = GridSelection(selection: [itemC], anchor: itemC, base: [itemC])
-            .shiftClick(itemF, orderedIDs: ordered)
-
-        #expect(sel.selection == Set([itemC, itemD, itemE, itemF]))
-        #expect(sel.anchor == itemC)
-        #expect(sel.base == [itemC])
-    }
-
-    @Test func shiftClickExtendsABackwardRangeFromTheAnchor() {
-        // Row 4: click F, ⇧-click C → C D E F.
-        let sel = GridSelection(selection: [itemF], anchor: itemF, base: [itemF])
-            .shiftClick(itemC, orderedIDs: ordered)
-
-        #expect(sel.selection == Set([itemC, itemD, itemE, itemF]))
-        #expect(sel.anchor == itemF)
-        #expect(sel.base == [itemF])
-    }
-
-    @Test func shiftClickContractingFromTheSameAnchorKeepsTheClickedTile() {
-        // B1 / Row 3: from {C,D,E,F} (anchor C, base {C}), ⇧-click D → {C,D}.
-        let sel = GridSelection(selection: [itemC, itemD, itemE, itemF], anchor: itemC, base: [itemC])
-            .shiftClick(itemD, orderedIDs: ordered)
-
-        #expect(sel.selection == Set([itemC, itemD]))
-        #expect(sel.anchor == itemC)
-        #expect(sel.base == [itemC])
-    }
-
-    @Test func shiftClickUnionsTheBaseOutsideTheRangeKeepingIslands() {
-        // Row 6: {B,E} (anchor E, base {B,E}), ⇧-click G → {B,E,F,G}.
-        let sel = GridSelection(selection: [itemB, itemE], anchor: itemE, base: [itemB, itemE])
-            .shiftClick(itemG, orderedIDs: ordered)
-
-        #expect(sel.selection == Set([itemB, itemE, itemF, itemG]))
-        #expect(sel.anchor == itemE)
-        #expect(sel.base == [itemB, itemE])
-    }
-
-    @Test func shiftClickWithNoAnchorFallsBackToAPlainClick() {
-        // Row 13: empty selection, ⇧-click → {clicked}.
-        let sel = GridSelection.empty
-            .shiftClick(itemD, orderedIDs: ordered)
-
-        #expect(sel.selection == [itemD])
-        #expect(sel.anchor == itemD)
-        #expect(sel.base == [itemD])
-    }
-
-    @Test func shiftClickWithAnAnchorMissingFromOrderFallsBackToPlainClick() {
+    /// Each click moves selection, anchor and base its way. A plain click selects only the
+    /// clicked item. A ⌘-click toggles the item and makes it the pivot, so toggling the only
+    /// item out empties the selection and keeps the anchor, and ⌘-clicking inside a range
+    /// removes only that item. A ⇧-click selects the range from the anchor either way, a
+    /// contracting one keeps the clicked tile, the base outside the range stays as islands,
+    /// and with no anchor in the order it falls back to a plain click. A ⌘⇧-click extends the
+    /// range keeping the islands.
+    @Test func eachClickMovesTheSelectionAnchorAndBase() {
         let goneAnchor = id("/Pictures", "gone.jpg")
-        let sel = GridSelection(selection: [itemC], anchor: goneAnchor, base: [itemC])
-            .shiftClick(itemD, orderedIDs: ordered)
-
-        #expect(sel.selection == [itemD])
-        #expect(sel.anchor == itemD)
-        #expect(sel.base == [itemD])
+        let clicks: [(name: String, after: GridSelection, expected: GridSelection)] = [
+            ("plain click", GridSelection.empty.plainClick(itemC), sel([itemC], itemC, [itemC])),
+            ("⌘-click adds", sel([itemB], itemB, [itemB]).commandClick(itemE), sel([itemB, itemE], itemE, [itemB, itemE])),
+            ("⌘-click toggles out", sel([itemB], itemB, [itemB]).commandClick(itemB), sel([], itemB, [])),
+            (
+                "⌘-click inside a range",
+                sel([itemC, itemD, itemE, itemF], itemC, [itemC]).commandClick(itemD),
+                sel([itemC, itemE, itemF], itemD, [itemC, itemE, itemF])
+            ),
+            (
+                "⇧-click forward",
+                sel([itemC], itemC, [itemC]).shiftClick(itemF, orderedIDs: ordered),
+                sel([itemC, itemD, itemE, itemF], itemC, [itemC])
+            ),
+            (
+                "⇧-click backward",
+                sel([itemF], itemF, [itemF]).shiftClick(itemC, orderedIDs: ordered),
+                sel([itemC, itemD, itemE, itemF], itemF, [itemF])
+            ),
+            (
+                "⇧-click contracting",
+                sel([itemC, itemD, itemE, itemF], itemC, [itemC]).shiftClick(itemD, orderedIDs: ordered),
+                sel([itemC, itemD], itemC, [itemC])
+            ),
+            (
+                "⇧-click keeps islands",
+                sel([itemB, itemE], itemE, [itemB, itemE]).shiftClick(itemG, orderedIDs: ordered),
+                sel([itemB, itemE, itemF, itemG], itemE, [itemB, itemE])
+            ),
+            ("⇧-click with no anchor", GridSelection.empty.shiftClick(itemD, orderedIDs: ordered), sel([itemD], itemD, [itemD])),
+            (
+                "⇧-click with an anchor gone from the order",
+                sel([itemC], goneAnchor, [itemC]).shiftClick(itemD, orderedIDs: ordered),
+                sel([itemD], itemD, [itemD])
+            ),
+            (
+                "⌘⇧-click",
+                sel([itemB, itemE], itemE, [itemB, itemE]).commandShiftClick(itemH, orderedIDs: ordered),
+                sel([itemB, itemE, itemF, itemG, itemH], itemE, [itemB, itemE])
+            ),
+        ]
+        for click in clicks {
+            #expect(click.after == click.expected, "\(click.name)")
+        }
     }
 
-    // MARK: - commandShiftClick
-
-    @Test func commandShiftClickExtendsTheRangeKeepingExistingIslands() {
-        // Row 14: {B,E} (anchor E, base {B,E}), ⌘⇧-click H → {B,E,F,G,H}.
-        let sel = GridSelection(selection: [itemB, itemE], anchor: itemE, base: [itemB, itemE])
-            .commandShiftClick(itemH, orderedIDs: ordered)
-
-        #expect(sel.selection == Set([itemB, itemE, itemF, itemG, itemH]))
-        #expect(sel.anchor == itemE)
-        #expect(sel.base == [itemB, itemE])
-    }
-
-    // MARK: - pruned
-
-    @Test func prunedKeepsSurvivingSelectionAndBaseWhenAnchorSurvives() {
-        // Row 15: {C,D} (anchor C, base {C,D}), apply removes D → {C}, base {C}.
-        let sel = GridSelection(selection: [itemC, itemD], anchor: itemC, base: [itemC, itemD])
-            .pruned(to: [itemA, itemB, itemC, itemE, itemF, itemG, itemH])
-
-        #expect(sel.selection == [itemC])
-        #expect(sel.anchor == itemC)
-        #expect(sel.base == [itemC])
-    }
-
-    @Test func prunedClearsAnchorAndBaseWhenTheAnchorIsRemoved() {
-        // Row 16: {C,D} (anchor C), apply removes C → selection {D}, anchor nil, base [].
-        let sel = GridSelection(selection: [itemC, itemD], anchor: itemC, base: [itemC, itemD])
-            .pruned(to: [itemA, itemB, itemD, itemE, itemF, itemG, itemH])
-
-        #expect(sel.selection == [itemD])
-        #expect(sel.anchor == nil)
-        #expect(sel.base.isEmpty)
-    }
-
-    // MARK: - reconcilingSelection
-
-    @Test func reconcilingSelectionAdoptsLiveSelectionAsBaseWhenItDiffers() {
-        // After ⌘A the live AppKit selection is everything; the model still held a
-        // stale pre-keyboard base. Reconcile adopts the live set as the new base so a
-        // later ⇧-click unions against "everything" instead of contracting to the
-        // stale base ∪ range.
-        let before = GridSelection(selection: [itemC], anchor: itemC, base: [itemC])
-        let live = Set(ordered)
-        let after = before.reconcilingSelection(live)
-
-        #expect(after.selection == live)
-        #expect(after.anchor == itemC)
-        #expect(after.base == live)
-    }
+    // MARK: - Changes from outside the clicks
 
     // Validates: APP-011
-    @Test func reconcilingSelectionMovesTheAnchorForASingleItemKeyboardMove() {
-        // An unmodified arrow key lands here as a live selection of exactly one item.
-        // The anchor is also the "active item" loupe entry focuses, so it must follow
-        // the arrow — otherwise Return opens loupe on the previously clicked tile.
-        let before = GridSelection(selection: [itemC], anchor: itemC, base: [itemC])
-        let after = before.reconcilingSelection([itemD])
-
-        #expect(after.selection == [itemD])
-        #expect(after.anchor == itemD)
-        #expect(after.base == [itemD])
+    /// The selection follows changes made outside the clicks. A prune keeps the surviving
+    /// selection and base while the anchor survives, and clears anchor and base when it does
+    /// not. A live selection that differs (after ⌘A) becomes the base, so a later ⇧-click
+    /// unions against it rather than a stale base; a live selection of one item (an arrow
+    /// key) moves the anchor too, since the anchor is the item loupe entry focuses.
+    @Test func pruningAndLiveSelectionsCarryTheAnchorAndBase() {
+        let live = Set(ordered)
+        let changes: [(name: String, after: GridSelection, expected: GridSelection)] = [
+            (
+                "prune keeping the anchor",
+                sel([itemC, itemD], itemC, [itemC, itemD]).pruned(to: [itemA, itemB, itemC, itemE, itemF, itemG, itemH]),
+                sel([itemC], itemC, [itemC])
+            ),
+            (
+                "prune removing the anchor",
+                sel([itemC, itemD], itemC, [itemC, itemD]).pruned(to: [itemA, itemB, itemD, itemE, itemF, itemG, itemH]),
+                sel([itemD], nil, [])
+            ),
+            ("live selection of all", sel([itemC], itemC, [itemC]).reconcilingSelection(live), sel(live, itemC, live)),
+            ("live selection of one", sel([itemC], itemC, [itemC]).reconcilingSelection([itemD]), sel([itemD], itemD, [itemD])),
+        ]
+        for change in changes {
+            #expect(change.after == change.expected, "\(change.name)")
+        }
     }
 
     // MARK: - orderedSelection

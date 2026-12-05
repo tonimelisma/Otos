@@ -30,72 +30,75 @@ struct EnrichmentLaunchMemoryTests {
     /// Passes enough to walk far past the window: each claims up to four batches of 32.
     static let passes = 200
 
-    // Validates: ENR-013
-    @Test(.enabled(if: StallReproductionTests.referenceSize))
-    func enrichmentAddsItsWindowNotItsBacklog() async throws {
-        let directory = try makeTestDirectory()
-        let catalog = try ReferenceShapedCatalog.make(in: directory, scale: 1)
-        let store = makeTestStore(location: .databaseFile(catalog.databaseURL))
-        try await store.start(scansSavedLibraries: false)
+    // Weekly (ADR 0078): pull requests leave it out of the build.
+    #if !OTOS_SKIP_WEEKLY_TESTS
+        // Validates: ENR-013
+        @Test(.enabled(if: StallReproductionTests.referenceSize))
+        func enrichmentAddsItsWindowNotItsBacklog() async throws {
+            let directory = try makeTestDirectory()
+            let catalog = try ReferenceShapedCatalog.make(in: directory, scale: 1)
+            let store = makeTestStore(location: .databaseFile(catalog.databaseURL))
+            try await store.start(scansSavedLibraries: false)
 
-        let floor = ProcessResourceSample.current()
-        let materializer = MaterializationCoordinator(
-            store: store,
-            executor: { _, _ in MaterializationResult(outcome: .requestFailed, rerequestCount: 0, elapsedMs: 0) },
-            volumeCapacity: ampleVolumeCapacity,
-            status: { _ in .dataless }
-        )
-        let enrichment = EnrichmentCoordinator(
-            store: store,
-            enricher: MediaEnricher { _, _, _, _, _, _ in .notMaterialized },
-            materializationRequester: materializer
-        )
-        await materializer.start()
-        // The run loop's passes, driven one at a time so their count is the test's. Each claims
-        // and routes as the loop does; the transfers it hands off are never run, so they stay in
-        // flight, as a cloud-only library's downloads do for seconds each.
-        for _ in 0 ..< Self.passes {
-            _ = await enrichment.dequeueEnrichmentWork()
-            _ = await enrichment.dequeueMaterializationSubmissions()
+            let floor = ProcessResourceSample.current()
+            let materializer = MaterializationCoordinator(
+                store: store,
+                executor: { _, _ in MaterializationResult(outcome: .requestFailed, rerequestCount: 0, elapsedMs: 0) },
+                volumeCapacity: ampleVolumeCapacity,
+                status: { _ in .dataless }
+            )
+            let enrichment = EnrichmentCoordinator(
+                store: store,
+                enricher: MediaEnricher { _, _, _, _, _, _ in .notMaterialized },
+                materializationRequester: materializer
+            )
+            await materializer.start()
+            // The run loop's passes, driven one at a time so their count is the test's. Each claims
+            // and routes as the loop does; the transfers it hands off are never run, so they stay in
+            // flight, as a cloud-only library's downloads do for seconds each.
+            for _ in 0 ..< Self.passes {
+                _ = await enrichment.dequeueEnrichmentWork()
+                _ = await enrichment.dequeueMaterializationSubmissions()
+            }
+            let started = ProcessResourceSample.current()
+            let schedule = await enrichment.schedule
+            let demands = schedule.materializations.count
+            let kept = "parked=\(schedule.parked.count) ledger=\(schedule.retryLedger.count) rechecks=\(schedule.readinessRechecks.count)"
+            let claims = store.use().connections.holds.filter { $0.operation == "claimedEnrichmentCandidates" }.reduce(0) { $0 + $1.count }
+            // Each root has its own claim window (`EnrichmentClaimRoom`); the hand-off is shared.
+            let windows = await store.enrichableRootPaths().count
+            let demandBound = await enrichment.claimWindowLimit * windows + enrichment.handoffPolicy.globalOutstandingLimit
+            let vmmap = Self.vmmapSummary()
+            await enrichment.shutdown()
+            await materializer.shutdown()
+            let released = ProcessResourceSample.current()
+            await store.shutdown()
+
+            let hashed = try await Self.hashMeasurement(in: directory)
+            let whole = try await Self.wholeReadMeasurement(in: directory)
+
+            let startMB = Self.megabytes(started.footprintBytes, minus: floor.footprintBytes)
+            let releasedMB = Self.megabytes(released.footprintBytes, minus: floor.footprintBytes)
+            let line = """
+            op=enrichmentLaunchMemory assets=\(catalog.shape.assets) passes=\(Self.passes) claims=\(claims) \
+            demands=\(demands) demandBound=\(demandBound) \(kept) \
+            floorMB=\(floor.footprintBytes / 1_048_576) startedMB=\(started.footprintBytes / 1_048_576) \
+            releasedMB=\(released.footprintBytes / 1_048_576) startAddedMB=\(startMB) releasedAddedMB=\(releasedMB) \
+            hashFileMB=\(Self.hashedFileMB) hashAddedMB=\(hashed) wholeFileMB=\(Self.wholeFileMB) wholeAddedMB=\(whole)
+
+            \(vmmap)
+            """
+            let url = SourceTree.root.appending(path: "build/enrichment-launch-memory/reference.txt")
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(line.utf8).write(to: url)
+
+            #expect(demands <= demandBound, "enrichment holds \(demands) demands, more than its roots' windows and hand-off")
+            #expect(startMB <= Self.startBoundMB, "starting enrichment added \(startMB) MB")
+            #expect(releasedMB <= Self.startBoundMB, "after its claims were given back the footprint was \(releasedMB) MB over the floor")
+            #expect(hashed <= Self.bytesBoundMB, "hashing \(Self.hashedFileMB) MB added \(hashed) MB")
+            #expect(whole <= Self.bytesBoundMB, "reading \(Self.wholeFileMB) MB whole and letting it go added \(whole) MB")
         }
-        let started = ProcessResourceSample.current()
-        let schedule = await enrichment.schedule
-        let demands = schedule.materializations.count
-        let kept = "parked=\(schedule.parked.count) ledger=\(schedule.retryLedger.count) rechecks=\(schedule.readinessRechecks.count)"
-        let claims = store.use().connections.holds.filter { $0.operation == "claimedEnrichmentCandidates" }.reduce(0) { $0 + $1.count }
-        // Each root has its own claim window (`EnrichmentClaimRoom`); the hand-off is shared.
-        let windows = await store.enrichableRootPaths().count
-        let demandBound = await enrichment.claimWindowLimit * windows + enrichment.handoffPolicy.globalOutstandingLimit
-        let vmmap = Self.vmmapSummary()
-        await enrichment.shutdown()
-        await materializer.shutdown()
-        let released = ProcessResourceSample.current()
-        await store.shutdown()
-
-        let hashed = try await Self.hashMeasurement(in: directory)
-        let whole = try await Self.wholeReadMeasurement(in: directory)
-
-        let startMB = Self.megabytes(started.footprintBytes, minus: floor.footprintBytes)
-        let releasedMB = Self.megabytes(released.footprintBytes, minus: floor.footprintBytes)
-        let line = """
-        op=enrichmentLaunchMemory assets=\(catalog.shape.assets) passes=\(Self.passes) claims=\(claims) \
-        demands=\(demands) demandBound=\(demandBound) \(kept) \
-        floorMB=\(floor.footprintBytes / 1_048_576) startedMB=\(started.footprintBytes / 1_048_576) \
-        releasedMB=\(released.footprintBytes / 1_048_576) startAddedMB=\(startMB) releasedAddedMB=\(releasedMB) \
-        hashFileMB=\(Self.hashedFileMB) hashAddedMB=\(hashed) wholeFileMB=\(Self.wholeFileMB) wholeAddedMB=\(whole)
-
-        \(vmmap)
-        """
-        let url = SourceTree.root.appending(path: "build/enrichment-launch-memory/reference.txt")
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data(line.utf8).write(to: url)
-
-        #expect(demands <= demandBound, "enrichment holds \(demands) demands, more than its roots' windows and hand-off")
-        #expect(startMB <= Self.startBoundMB, "starting enrichment added \(startMB) MB")
-        #expect(releasedMB <= Self.startBoundMB, "after its claims were given back the footprint was \(releasedMB) MB over the floor")
-        #expect(hashed <= Self.bytesBoundMB, "hashing \(Self.hashedFileMB) MB added \(hashed) MB")
-        #expect(whole <= Self.bytesBoundMB, "reading \(Self.wholeFileMB) MB whole and letting it go added \(whole) MB")
-    }
+    #endif
 
     /// The footprint a hash-only enrichment of a local file adds, run in a task-group child as
     /// the coordinator runs it.

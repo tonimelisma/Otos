@@ -15,128 +15,140 @@ import VideoToolbox
 /// `build/measurements/image-memory.log` (`docs/research/2026-11-16-first-launch-footprint.md`).
 @Suite(.testScope, .serialized, .enabled(if: ProcessInfo.processInfo.environment["OTOS_SCALE_TEST"] == "1"))
 struct FirstLaunchFootprintTests {
-    // Validates: ENR-031
-    /// A 4K video read for its faces holds one full-resolution frame at a time: two read at
-    /// once, as enrichment does (`videoEnrichCap`), stay within the bound.
-    /// An iPhone records HDR HEVC (10-bit, HLG); an SDR H.264 is the other kind.
-    @Test(arguments: [false, true])
-    func twoFourKVideosReadForFacesStayWithinTheBound(hdr: Bool) async throws {
-        let directory = try makeTestDirectory()
-        let video = directory.appending(path: "uhd.mov")
-        try await Self.writeVideo(to: video, width: 3840, height: 2160, hdr: hdr)
-        let frames = directory.appending(path: "Thumbnails", directoryHint: .isDirectory)
-        // The analysis enrichment runs, its model loaded first so only the reads are measured.
-        let analyze = FaceAnalyzer.bundledAnalysis()
-        _ = try await analyze(AVAssetImageGenerator(asset: AVURLAsset(url: video)).image(at: .zero).image)
-        let peak = try await Self.peakMB {
-            try await withThrowingTaskGroup(of: Void.self) { group in
-                for index in 0 ..< 2 {
-                    group.addTask {
-                        _ = try await VideoFaceReader.read(
-                            AVURLAsset(url: video),
-                            analyzeFaces: analyze,
-                            framesRelativeName: "uhd-\(index).faces.heic",
-                            in: frames
-                        )
-                    }
-                }
-                try await group.waitForAll()
-            }
-        }
-        ImageMemoryFixture.record("op=footprint step=twoFourKVideoFaceReads hdr=\(hdr) peakAboveStartMB=\(peak)")
-        #expect(peak <= Self.videoFaceReadsBoundMB, "two 4K videos read for faces: \(peak) MB")
-    }
-
-    /// The text tower's load when Core ML has no compiled program for it — the first launch
-    /// after an install — and again once it has: the compile's own cost, in this process.
-    @Test func aModelCompiledInProcessCostsItsPeak() async throws {
-        let directory = try makeTestDirectory()
-        let bundle = Bundle(for: CatalogWindowViewModel.self)
-        let source = try #require(BundledModel.url(named: "SigLIP2Text", in: bundle))
-        // A model at a path Core ML has not seen has no compiled program yet.
-        let fresh = directory.appending(path: "SigLIP2Text-\(UUID().uuidString).mlmodelc", directoryHint: .isDirectory)
-        try FileManager.default.copyItem(at: source, to: fresh)
-        // The bundle's files are read-only; the copy is made writable so the test directory
-        // can be removed.
-        for item in try FileManager.default.subpathsOfDirectory(atPath: fresh.path) {
-            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fresh.appending(path: item).path)
-        }
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fresh.path)
-        let configuration = MLModelConfiguration()
-        configuration.computeUnits = SearchEmbedding.computeUnits
-        var cold: MLModel?
-        let coldStart = ContinuousClock.now
-        let coldPeak = try await Self.peakMB { cold = try MLModel(contentsOf: fresh, configuration: configuration) }
-        let coldMs = DiagnosticsTiming.milliseconds(since: coldStart)
-        cold = nil
-        var warm: MLModel?
-        let warmStart = ContinuousClock.now
-        let warmPeak = try await Self.peakMB { warm = try MLModel(contentsOf: fresh, configuration: configuration) }
-        let warmMs = DiagnosticsTiming.milliseconds(since: warmStart)
-        warm = nil
-        ImageMemoryFixture.record(
-            "op=footprint step=textTowerLoad coldPeakAboveStartMB=\(coldPeak) coldMs=\(coldMs) warmPeakAboveStartMB=\(warmPeak) warmMs=\(warmMs)"
-        )
-        #expect(warmPeak <= coldPeak)
-    }
-
-    /// A new library's first enrichment renders every still's preview on the background lane
-    /// at once, as many as the lane admits: 28 photos from a person's cameras (48 MP and 12 MP
-    /// HEIC, 24 MP and 12 MP JPEG), every one asked for together, as the enrichment backlog
-    /// asks. Their peak stays within the bound.
-    @Test func aNewLibrarysStillRendersStayWithinTheBound() async throws {
-        let directory = try makeTestDirectory()
-        var photos: [URL] = []
-        for index in 0 ..< 28 {
-            let camera = Self.cameras[index % Self.cameras.count]
-            let url = directory.appending(path: "photo-\(index).\(camera.ext)")
-            try Self.writePhoto(to: url, width: camera.width, height: camera.height, type: camera.type, seed: index)
-            photos.append(url)
-        }
-        let staging = directory.appending(path: "Thumbnails", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false)
-        // Each still as enrichment makes it: rendered, staged as its HEIC preview and its JPEG
-        // thumbnail.
-        let peak = try await Self.peakMB {
-            try await withThrowingTaskGroup(of: Void.self) { group in
-                for (index, url) in photos.enumerated() {
-                    group.addTask {
-                        // Staged on the lane, as `MediaEnricher` stages a still.
-                        let staged = try await ImageRenderer.background.render(
-                            url, longEdge: ThumbnailStore.previewMaxPixelSize
-                        ) { rendered in
-                            (try? ThumbnailStore.stagePreview(rendered.image, finalRelativeName: "\(index).heic", in: staging)) != nil
-                                && (try? ThumbnailStore.stage(
-                                    ThumbnailStore.scaled(rendered.image, toLongEdge: ThumbnailStore.maxPixelSize),
-                                    finalRelativeName: "\(index).jpg", in: staging
-                                )) != nil
-                        }
-                        #expect(staged)
-                    }
-                }
-                try await group.waitForAll()
-            }
-        }
-        ImageMemoryFixture.record("op=footprint step=newLibraryStillRenders photos=\(photos.count) peakAboveStartMB=\(peak)")
-        #expect(peak <= Self.stillRendersBoundMB, "28 stills rendered on the background lane: \(peak) MB")
-    }
-
-    /// One still of each camera rendered alone: what one decode on the lane costs at its peak,
-    /// recorded for the research note.
-    @Test func eachCamerasStillRenderedAlone() async throws {
-        let directory = try makeTestDirectory()
-        for (index, camera) in Self.cameras.enumerated() {
-            let url = directory.appending(path: "alone-\(index).\(camera.ext)")
-            try Self.writePhoto(to: url, width: camera.width, height: camera.height, type: camera.type, seed: index)
+    // Weekly (ADR 0078): pull requests leave it out of the build.
+    #if !OTOS_SKIP_WEEKLY_TESTS
+        // Validates: ENR-031
+        /// A 4K video read for its faces holds one full-resolution frame at a time: two read at
+        /// once, as enrichment does (`videoEnrichCap`), stay within the bound.
+        /// An iPhone records HDR HEVC (10-bit, HLG); an SDR H.264 is the other kind.
+        @Test(arguments: [false, true])
+        func twoFourKVideosReadForFacesStayWithinTheBound(hdr: Bool) async throws {
+            let directory = try makeTestDirectory()
+            let video = directory.appending(path: "uhd.mov")
+            try await Self.writeVideo(to: video, width: 3840, height: 2160, hdr: hdr)
+            let frames = directory.appending(path: "Thumbnails", directoryHint: .isDirectory)
+            // The analysis enrichment runs, its model loaded first so only the reads are measured.
+            let analyze = FaceAnalyzer.bundledAnalysis()
+            _ = try await analyze(AVAssetImageGenerator(asset: AVURLAsset(url: video)).image(at: .zero).image)
             let peak = try await Self.peakMB {
-                _ = try await ImageRenderer.background.render(url, longEdge: ThumbnailStore.previewMaxPixelSize)
+                try await withThrowingTaskGroup(of: Void.self) { group in
+                    for index in 0 ..< 2 {
+                        group.addTask {
+                            _ = try await VideoFaceReader.read(
+                                AVURLAsset(url: video),
+                                analyzeFaces: analyze,
+                                framesRelativeName: "uhd-\(index).faces.heic",
+                                in: frames
+                            )
+                        }
+                    }
+                    try await group.waitForAll()
+                }
             }
-            ImageMemoryFixture.record(
-                "op=footprint step=stillRenderAlone camera=\(camera.width)x\(camera.height).\(camera.ext) peakAboveStartMB=\(peak)"
-            )
-            #expect(peak <= Self.stillRendersBoundMB)
+            ImageMemoryFixture.record("op=footprint step=twoFourKVideoFaceReads hdr=\(hdr) peakAboveStartMB=\(peak)")
+            #expect(peak <= Self.videoFaceReadsBoundMB, "two 4K videos read for faces: \(peak) MB")
         }
-    }
+    #endif
+
+    // Weekly (ADR 0078): pull requests leave it out of the build.
+    #if !OTOS_SKIP_WEEKLY_TESTS
+        /// The text tower's load when Core ML has no compiled program for it — the first launch
+        /// after an install — and again once it has: the compile's own cost, in this process.
+        @Test func aModelCompiledInProcessCostsItsPeak() async throws {
+            let directory = try makeTestDirectory()
+            let bundle = Bundle(for: CatalogWindowViewModel.self)
+            let source = try #require(BundledModel.url(named: "SigLIP2Text", in: bundle))
+            // A model at a path Core ML has not seen has no compiled program yet.
+            let fresh = directory.appending(path: "SigLIP2Text-\(UUID().uuidString).mlmodelc", directoryHint: .isDirectory)
+            try FileManager.default.copyItem(at: source, to: fresh)
+            // The bundle's files are read-only; the copy is made writable so the test directory
+            // can be removed.
+            for item in try FileManager.default.subpathsOfDirectory(atPath: fresh.path) {
+                try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fresh.appending(path: item).path)
+            }
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fresh.path)
+            let configuration = MLModelConfiguration()
+            configuration.computeUnits = SearchEmbedding.computeUnits
+            var cold: MLModel?
+            let coldStart = ContinuousClock.now
+            let coldPeak = try await Self.peakMB { cold = try MLModel(contentsOf: fresh, configuration: configuration) }
+            let coldMs = DiagnosticsTiming.milliseconds(since: coldStart)
+            cold = nil
+            var warm: MLModel?
+            let warmStart = ContinuousClock.now
+            let warmPeak = try await Self.peakMB { warm = try MLModel(contentsOf: fresh, configuration: configuration) }
+            let warmMs = DiagnosticsTiming.milliseconds(since: warmStart)
+            warm = nil
+            ImageMemoryFixture.record(
+                "op=footprint step=textTowerLoad coldPeakAboveStartMB=\(coldPeak) coldMs=\(coldMs) warmPeakAboveStartMB=\(warmPeak) warmMs=\(warmMs)"
+            )
+            #expect(warmPeak <= coldPeak)
+        }
+    #endif
+
+    // Weekly (ADR 0078): pull requests leave it out of the build.
+    #if !OTOS_SKIP_WEEKLY_TESTS
+        /// A new library's first enrichment renders every still's preview on the background lane
+        /// at once, as many as the lane admits: 28 photos from a person's cameras (48 MP and 12 MP
+        /// HEIC, 24 MP and 12 MP JPEG), every one asked for together, as the enrichment backlog
+        /// asks. Their peak stays within the bound.
+        @Test func aNewLibrarysStillRendersStayWithinTheBound() async throws {
+            let directory = try makeTestDirectory()
+            var photos: [URL] = []
+            for index in 0 ..< 28 {
+                let camera = Self.cameras[index % Self.cameras.count]
+                let url = directory.appending(path: "photo-\(index).\(camera.ext)")
+                try Self.writePhoto(to: url, width: camera.width, height: camera.height, type: camera.type, seed: index)
+                photos.append(url)
+            }
+            let staging = directory.appending(path: "Thumbnails", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false)
+            // Each still as enrichment makes it: rendered, staged as its HEIC preview and its JPEG
+            // thumbnail.
+            let peak = try await Self.peakMB {
+                try await withThrowingTaskGroup(of: Void.self) { group in
+                    for (index, url) in photos.enumerated() {
+                        group.addTask {
+                            // Staged on the lane, as `MediaEnricher` stages a still.
+                            let staged = try await ImageRenderer.background.render(
+                                url, longEdge: ThumbnailStore.previewMaxPixelSize
+                            ) { rendered in
+                                (try? ThumbnailStore.stagePreview(rendered.image, finalRelativeName: "\(index).heic", in: staging)) != nil
+                                    && (try? ThumbnailStore.stage(
+                                        ThumbnailStore.scaled(rendered.image, toLongEdge: ThumbnailStore.maxPixelSize),
+                                        finalRelativeName: "\(index).jpg", in: staging
+                                    )) != nil
+                            }
+                            #expect(staged)
+                        }
+                    }
+                    try await group.waitForAll()
+                }
+            }
+            ImageMemoryFixture.record("op=footprint step=newLibraryStillRenders photos=\(photos.count) peakAboveStartMB=\(peak)")
+            #expect(peak <= Self.stillRendersBoundMB, "28 stills rendered on the background lane: \(peak) MB")
+        }
+    #endif
+
+    // Weekly (ADR 0078): pull requests leave it out of the build.
+    #if !OTOS_SKIP_WEEKLY_TESTS
+        /// One still of each camera rendered alone: what one decode on the lane costs at its peak,
+        /// recorded for the research note.
+        @Test func eachCamerasStillRenderedAlone() async throws {
+            let directory = try makeTestDirectory()
+            for (index, camera) in Self.cameras.enumerated() {
+                let url = directory.appending(path: "alone-\(index).\(camera.ext)")
+                try Self.writePhoto(to: url, width: camera.width, height: camera.height, type: camera.type, seed: index)
+                let peak = try await Self.peakMB {
+                    _ = try await ImageRenderer.background.render(url, longEdge: ThumbnailStore.previewMaxPixelSize)
+                }
+                ImageMemoryFixture.record(
+                    "op=footprint step=stillRenderAlone camera=\(camera.width)x\(camera.height).\(camera.ext) peakAboveStartMB=\(peak)"
+                )
+                #expect(peak <= Self.stillRendersBoundMB)
+            }
+        }
+    #endif
 
     /// The cameras a new library's photos come from (as `script/sandbox-library-media.swift`).
     struct Camera {
@@ -178,16 +190,19 @@ struct FirstLaunchFootprintTests {
     /// research note).
     static let videoFaceReadsBoundMB = 200
 
-    /// The footprint's peak while `body` runs, above where it started, in MB.
-    static func peakMB(_ body: () async throws -> Void) async rethrows -> Int {
-        let peak = FootprintPeak()
-        let before = ImageMemoryFixture.footprintMB()
-        peak.start()
-        defer { peak.stop() }
-        _ = peak.takeMB()
-        try await body()
-        return max(0, peak.takeMB() - before)
-    }
+    // Weekly (ADR 0078): pull requests leave it out of the build.
+    #if !OTOS_SKIP_WEEKLY_TESTS
+        /// The footprint's peak while `body` runs, above where it started, in MB.
+        static func peakMB(_ body: () async throws -> Void) async rethrows -> Int {
+            let peak = FootprintPeak()
+            let before = ImageMemoryFixture.footprintMB()
+            peak.start()
+            defer { peak.stop() }
+            _ = peak.takeMB()
+            try await body()
+            return max(0, peak.takeMB() - before)
+        }
+    #endif
 
     /// A video of `width` × `height`, two seconds of a moving gradient: H.264 8-bit, or with
     /// `hdr` HEVC Main 10 in HLG, as an iPhone records.

@@ -10,15 +10,14 @@ extension AppKitWindowTests {
     @MainActor
     struct ViewModePickerTests {
         // Validates: APP-058
-        @Test func theMapSelectsNoSegmentAndAModeSelectsItsOwn() throws {
+        /// The map selects no segment and each mode selects its own; choosing a segment while
+        /// the map shows delivers that mode.
+        @Test func theMapSelectsNoSegmentAndChoosingOneDeliversThatMode() throws {
             #expect(try selectedSegment(showing: nil) == -1)
             #expect(try selectedSegment(showing: .grid) == 0)
             #expect(try selectedSegment(showing: .loupe) == 1)
             #expect(try selectedSegment(showing: .compare) == 2)
-        }
 
-        // Validates: APP-058
-        @Test func choosingASegmentOnTheMapDeliversThatMode() throws {
             var chosen: [BrowserViewMode] = []
             let host = NSHostingView(rootView: ViewModePicker(viewMode: nil) { chosen.append($0) })
             let window = orderedInTestWindow(width: 300, height: 60, contentView: host)

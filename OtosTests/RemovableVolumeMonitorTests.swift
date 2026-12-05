@@ -14,35 +14,35 @@ import Testing
 /// recorded data, not a guess.
 struct RemovableVolumeMonitorQualificationTests {
     // Validates: APP-017
-    @Test func diskImageIsRejected() {
-        #expect(!RemovableVolumeMonitor.isPhysicalRemovableDevice(deviceModel: "Disk Image"))
-    }
-
-    @Test func missingOrEmptyModelIsRejected() {
-        // Fails closed: no answer is not proof of physical media.
-        #expect(!RemovableVolumeMonitor.isPhysicalRemovableDevice(deviceModel: nil))
-        #expect(!RemovableVolumeMonitor.isPhysicalRemovableDevice(deviceModel: ""))
+    /// A disk image is not physical removable media, and no answer is not proof of it either:
+    /// a missing or empty model fails closed.
+    @Test(arguments: ["Disk Image", nil, ""] as [String?])
+    func aDiskImageOrAnUnknownModelIsRejected(deviceModel: String?) {
+        #expect(!RemovableVolumeMonitor.isPhysicalRemovableDevice(deviceModel: deviceModel))
     }
 }
 
-/// Exercises `deviceModel(forVolumeAt:session:)` against a real mounted disk
-/// image rather than a mocked resource-value dictionary — the fact under
-/// test is what `DiskArbitration` itself reports, which only a live mount
-/// can prove. This is exactly the check that caught the research doc's
-/// initial wrong guess (`kDADiskDescriptionDeviceProtocolKey`, which reports
-/// the unhelpful `"Virtual Interface"` for a disk image, not `"Disk Image"`).
-struct RemovableVolumeMonitorLiveDiskImageTests {
-    // Validates: APP-017
-    @Test func mountedDiskImageReportsDiskImageModel() throws {
-        let image = try MountedTestDiskImage.attach()
-        defer { image.detach() }
+// Weekly (ADR 0078): pull requests leave it out of the build.
+#if !OTOS_SKIP_WEEKLY_TESTS
+    /// Exercises `deviceModel(forVolumeAt:session:)` against a real mounted disk
+    /// image rather than a mocked resource-value dictionary — the fact under
+    /// test is what `DiskArbitration` itself reports, which only a live mount
+    /// can prove. This is exactly the check that caught the research doc's
+    /// initial wrong guess (`kDADiskDescriptionDeviceProtocolKey`, which reports
+    /// the unhelpful `"Virtual Interface"` for a disk image, not `"Disk Image"`).
+    struct RemovableVolumeMonitorLiveDiskImageTests {
+        // Validates: APP-017
+        @Test func mountedDiskImageReportsDiskImageModel() throws {
+            let image = try MountedTestDiskImage.attach()
+            defer { image.detach() }
 
-        let session = DASessionCreate(kCFAllocatorDefault)
-        let reported = RemovableVolumeMonitor.deviceModel(forVolumeAt: image.mountURL, session: session)
-        #expect(reported == "Disk Image")
-        #expect(!RemovableVolumeMonitor.isPhysicalRemovableDevice(deviceModel: reported))
+            let session = DASessionCreate(kCFAllocatorDefault)
+            let reported = RemovableVolumeMonitor.deviceModel(forVolumeAt: image.mountURL, session: session)
+            #expect(reported == "Disk Image")
+            #expect(!RemovableVolumeMonitor.isPhysicalRemovableDevice(deviceModel: reported))
+        }
     }
-}
+#endif
 
 /// APP-017: removable reports are applied in the order DiskArbitration made them, and an
 /// unmount request quiesces a source that resumes only when the request is refused.
@@ -124,36 +124,23 @@ struct RemovableVolumeTrackerTests {
 /// again (`docs/research/2026-11-19-card-mount-reported-before-listed.md`).
 struct RemovableVolumeMountCompletionTests {
     // Validates: APP-017
-    @Test func aCompletedMountAsksForTheMountedSetToBeReadAgain() async {
+    /// A completed mount asks for the mounted set to be read again; an unmount asks for nothing.
+    @Test(arguments: [true, false])
+    func onlyACompletedMountAsksForTheMountedSetToBeReadAgain(mounted: Bool) async {
+        let notification = mounted ? NSWorkspace.didMountNotification : NSWorkspace.didUnmountNotification
+        let expected: [RemovableVolumeMonitor.Event] = mounted ? [.volumesChanged(.mountCompleted)] : []
         let center = NotificationCenter()
         let (events, continuation) = AsyncStream.makeStream(of: RemovableVolumeMonitor.Event.self)
         let observer = RemovableVolumeMonitor.observeMountCompletions(on: center, into: continuation)
         defer { center.removeObserver(observer) }
 
-        center.post(name: NSWorkspace.didMountNotification, object: nil)
+        center.post(name: notification, object: nil)
         continuation.finish()
 
         var received: [RemovableVolumeMonitor.Event] = []
         for await event in events {
             received.append(event)
         }
-        #expect(received == [.volumesChanged(.mountCompleted)])
-    }
-
-    // Validates: APP-017
-    @Test func anUnmountAsksForNothing() async {
-        let center = NotificationCenter()
-        let (events, continuation) = AsyncStream.makeStream(of: RemovableVolumeMonitor.Event.self)
-        let observer = RemovableVolumeMonitor.observeMountCompletions(on: center, into: continuation)
-        defer { center.removeObserver(observer) }
-
-        center.post(name: NSWorkspace.didUnmountNotification, object: nil)
-        continuation.finish()
-
-        var received: [RemovableVolumeMonitor.Event] = []
-        for await event in events {
-            received.append(event)
-        }
-        #expect(received.isEmpty)
+        #expect(received == expected)
     }
 }

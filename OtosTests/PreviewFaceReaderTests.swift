@@ -26,7 +26,8 @@ struct PreviewFaceReaderTests {
 
     // Validates: ENR-026
     /// An Immich still with a stored preview owes faces once; a new version of the asset,
-    /// with its new preview, owes them again. A video never does.
+    /// with its new preview, owes them again, and a reading of the preview the row no longer
+    /// has is not written. A video never owes them.
     @Test func anImmichStillOwesFacesFromEachPreview() async throws {
         let account = try await ImmichAccount.make(in: makeTestDirectory())
         try await account.list([("IMG_1.JPG", "public.jpeg", 42), ("CLIP.MOV", "com.apple.quicktime-movie", 42)])
@@ -43,22 +44,8 @@ struct PreviewFaceReaderTests {
 
         try await account.list([("IMG_1.JPG", "public.jpeg", 43)])
         await account.applySourceImages(for: "IMG_1.JPG", size: 43)
+        #expect(try await account.store.applyPreviewFaces(first.map { PreviewFaceResult(candidate: $0, faces: .noneFound) }) == 0)
         #expect(try await account.store.backgroundReads.previewFaceCandidates(limit: 10).candidates.map(\.id) == [account.id("IMG_1.JPG")])
-        await account.store.shutdown()
-    }
-
-    // Validates: ENR-026
-    /// A reading of a preview the row no longer has is not written.
-    @Test func aReadingOfAnOlderPreviewIsNotWritten() async throws {
-        let account = try await ImmichAccount.make(in: makeTestDirectory())
-        try await account.list([("IMG_1.JPG", "public.jpeg", 42)])
-        await account.applySourceImages(for: "IMG_1.JPG", size: 42)
-        let stale = try await account.store.backgroundReads.previewFaceCandidates(limit: 10).candidates
-
-        try await account.list([("IMG_1.JPG", "public.jpeg", 43)])
-        await account.applySourceImages(for: "IMG_1.JPG", size: 43)
-
-        #expect(try await account.store.applyPreviewFaces(stale.map { PreviewFaceResult(candidate: $0, faces: .noneFound) }) == 0)
         await account.store.shutdown()
     }
 

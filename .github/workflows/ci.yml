@@ -222,6 +222,9 @@ jobs:
         env:
           OTOS_TEST_SHARD: ${{ matrix.shard }}/3
           OTOS_CHECK_FAST_GATES: ubuntuJobs
+          # The weekly tests (`#if !OTOS_SKIP_WEEKLY_TESTS`) compile and run only in the
+          # scheduled and dispatched runs; pull requests leave them out, as Build Cache does.
+          OTOS_SKIP_WEEKLY_TESTS: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '' || '1' }}
         run: script/check.sh
 
       # The look a session with no Mac reads: the dev build this shard tested, launched once per

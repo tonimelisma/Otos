@@ -103,80 +103,79 @@ struct EnrichmentHoldEndingTests {
     // MARK: - The coordinator, at the facts the Store reports
 
     // Validates: ENR-009
-    /// The user deletes a folder of cloud videos while one waits out its pacing. The Store's
-    /// change for the deletion ends the hold: no transfer is spent on the row once the pacing
-    /// passes, and its claim is given back.
-    @Test func aRowDeletedWhileHeldIsNeverFetchedAgain() async throws {
-        let temp = try makeTestDirectory()
-        let root = temp.appending(path: "Videos", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let rootPath = try CatalogPath.normalizedDirectoryPath(for: root)
-        let rel = MediaRelativePath(rawValue: "clip.mov")
-        let row = MediaAssetID(libraryRootPath: rootPath, relativePath: rel)
-        let present = HoldTestPresence()
-        let (watcher, emit) = CatalogFilesystemWatcher.testing()
-        let store = makeTestStore(location: .inMemory, scanner: presenceScanner(rel, present: present), filesystemWatcher: watcher)
-        try await store.start(scansSavedLibraries: false)
-        try await store.addLibrary(url: root)
-        _ = try await waitForCatalogStoreState(store) { !$0.isScanning && $0.testAssets.count == 1 }
-        let coordinator = try EnrichmentCoordinator(
-            store: store,
-            enricher: MediaEnricher { _, _, _, _, _, _ in .transient },
-            originalStatus: { _ in .dataless },
-            schedule: pacedHold(row)
-        )
-        let changes = await store.changeNotifications()
+    /// A row waiting out its pacing is never fetched again once it is gone, and its claim is
+    /// given back: the Store's change for a deleted folder of cloud videos ends its hold, and
+    /// so does the next pass after the user removes its library.
+    @Test func aHeldRowWhoseRowOrLibraryIsGoneIsNeverFetchedAgain() async throws {
+        do {
+            let temp = try makeTestDirectory()
+            let root = temp.appending(path: "Videos", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            let rootPath = try CatalogPath.normalizedDirectoryPath(for: root)
+            let rel = MediaRelativePath(rawValue: "clip.mov")
+            let row = MediaAssetID(libraryRootPath: rootPath, relativePath: rel)
+            let present = HoldTestPresence()
+            let (watcher, emit) = CatalogFilesystemWatcher.testing()
+            let store = makeTestStore(location: .inMemory, scanner: presenceScanner(rel, present: present), filesystemWatcher: watcher)
+            try await store.start(scansSavedLibraries: false)
+            try await store.addLibrary(url: root)
+            _ = try await waitForCatalogStoreState(store) { !$0.isScanning && $0.testAssets.count == 1 }
+            let coordinator = try EnrichmentCoordinator(
+                store: store,
+                enricher: MediaEnricher { _, _, _, _, _, _ in .transient },
+                originalStatus: { _ in .dataless },
+                schedule: pacedHold(row)
+            )
+            let changes = await store.changeNotifications()
 
-        await present.set(false)
-        emit(FilesystemEvent(path: root.appending(path: "clip.mov").path(percentEncoded: false), flags: 0))
-        _ = try await waitForCatalogStoreState(store) { !$0.isScanning && $0.testAssets.isEmpty }
-        // The coordinator hears the change that removed the row, as its consumer delivers it.
-        for await change in changes {
-            await coordinator.noteStoreChange(change)
-            guard change.facts.contains(.membership) else {
-                continue
+            await present.set(false)
+            emit(FilesystemEvent(path: root.appending(path: "clip.mov").path(percentEncoded: false), flags: 0))
+            _ = try await waitForCatalogStoreState(store) { !$0.isScanning && $0.testAssets.isEmpty }
+            // The coordinator hears the change that removed the row, as its consumer delivers it.
+            for await change in changes {
+                await coordinator.noteStoreChange(change)
+                guard change.facts.contains(.membership) else {
+                    continue
+                }
+                if case let .named(rows) = change.rows, !rows.ids.contains(row) {
+                    continue
+                }
+                if change.rows == .none {
+                    continue
+                }
+                break
             }
-            if case let .named(rows) = change.rows, !rows.ids.contains(row) {
-                continue
-            }
-            if change.rows == .none {
-                continue
-            }
-            break
+
+            let submitted = await coordinator.dequeueMaterializationSubmissions(now: start.advanced(by: pacing))
+            #expect(submitted.isEmpty)
+            #expect(await coordinator.schedule.hasDemand(for: row) == false)
+            await coordinator.shutdown()
         }
 
-        let submitted = await coordinator.dequeueMaterializationSubmissions(now: start.advanced(by: pacing))
-        #expect(submitted.isEmpty)
-        #expect(await coordinator.schedule.hasDemand(for: row) == false)
-        await coordinator.shutdown()
-    }
+        do {
+            let temp = try makeTestDirectory()
+            let root = temp.appending(path: "Videos", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            let store = makeTestStore(location: .inMemory, scanner: fixedScanner(["clip.mov"]))
+            try await store.start(scansSavedLibraries: false)
+            try await store.addLibrary(url: root)
+            let scanned = try await waitForCatalogStoreState(store) { !$0.isScanning && $0.testAssets.count == 1 }
+            let row = try #require(scanned.testAssets.first?.id)
+            let coordinator = try EnrichmentCoordinator(
+                store: store,
+                enricher: MediaEnricher { _, _, _, _, _, _ in .transient },
+                originalStatus: { _ in .dataless },
+                schedule: pacedHold(row)
+            )
 
-    // Validates: ENR-009
-    /// The user removes a library while one of its rows waits out its pacing: the next pass
-    /// drops the hold, so nothing of the removed library is fetched again.
-    @Test func aRemovedLibrarysHeldRowIsNeverFetchedAgain() async throws {
-        let temp = try makeTestDirectory()
-        let root = temp.appending(path: "Videos", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let store = makeTestStore(location: .inMemory, scanner: fixedScanner(["clip.mov"]))
-        try await store.start(scansSavedLibraries: false)
-        try await store.addLibrary(url: root)
-        let scanned = try await waitForCatalogStoreState(store) { !$0.isScanning && $0.testAssets.count == 1 }
-        let row = try #require(scanned.testAssets.first?.id)
-        let coordinator = try EnrichmentCoordinator(
-            store: store,
-            enricher: MediaEnricher { _, _, _, _, _, _ in .transient },
-            originalStatus: { _ in .dataless },
-            schedule: pacedHold(row)
-        )
+            _ = try await store.removeLibrary(path: row.libraryRootPath)
+            _ = await coordinator.dequeueEnrichmentWork(now: start.advanced(by: pacing))
 
-        _ = try await store.removeLibrary(path: row.libraryRootPath)
-        _ = await coordinator.dequeueEnrichmentWork(now: start.advanced(by: pacing))
-
-        let submitted = await coordinator.dequeueMaterializationSubmissions(now: start.advanced(by: pacing))
-        #expect(submitted.isEmpty)
-        #expect(await coordinator.schedule.hasDemand(for: row) == false)
-        await coordinator.shutdown()
+            let submitted = await coordinator.dequeueMaterializationSubmissions(now: start.advanced(by: pacing))
+            #expect(submitted.isEmpty)
+            #expect(await coordinator.schedule.hasDemand(for: row) == false)
+            await coordinator.shutdown()
+        }
     }
 
     // Validates: ENR-009

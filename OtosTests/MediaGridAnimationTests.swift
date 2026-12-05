@@ -3,10 +3,11 @@ import Testing
 
 struct MediaGridAnimationTests {
     // Validates: APP-033
-    /// Import arrivals land left of the strip's anchored tile. The restore scrolls the strip
-    /// by their width, so animating the survivors would draw a lurch the restore already
-    /// cancelled — every visible tile ends where it started (APP-033).
-    @Test func suppressesStripAnimationWhenArrivalsShiftTheAnchoredTile() {
+    /// Import arrivals left of the strip's anchored tile shift it, and the restore scrolls the
+    /// strip by their width, so animating the survivors would draw a lurch the restore already
+    /// cancelled: that animation is suppressed. A change that keeps the anchored tile at its
+    /// index, or removes the anchor, scrolls nothing, so its animation is kept.
+    @Test func theStripAnimatesUnlessArrivalsShiftTheAnchoredTile() {
         let ids = assetIDs(10)
         #expect(
             MediaGridAnimation.suppressesAnchoredStripAnimation(
@@ -15,13 +16,6 @@ struct MediaGridAnimationTests {
                 nextOrderedIDs: assetIDs(3, prefix: "fresh") + ids
             )
         )
-    }
-
-    // Validates: APP-033
-    /// Changes that leave the anchored tile at its index scroll nothing, so the motion the
-    /// animation draws (a neighbor closing a gap to the right) is real.
-    @Test func keepsStripAnimationWhenTheAnchoredTileKeepsItsIndex() {
-        let ids = assetIDs(10)
         #expect(
             !MediaGridAnimation.suppressesAnchoredStripAnimation(
                 anchorID: ids[4],
@@ -29,12 +23,6 @@ struct MediaGridAnimationTests {
                 nextOrderedIDs: ids.filter { $0 != ids[7] }
             )
         )
-    }
-
-    // Validates: APP-033
-    /// A removed anchor leaves the scroll untouched, so nothing is cancelled.
-    @Test func keepsStripAnimationWhenTheAnchoredTileIsRemoved() {
-        let ids = assetIDs(10)
         #expect(
             !MediaGridAnimation.suppressesAnchoredStripAnimation(
                 anchorID: ids[4],

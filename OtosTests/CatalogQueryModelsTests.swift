@@ -2,7 +2,9 @@
 import Testing
 
 struct CatalogQueryModelsTests {
-    @Test func canonicalExtensionUsesApplePreferenceForKnownAliases() {
+    /// A known type's extension takes Apple's preferred spelling whatever its alias; an
+    /// unknown type keeps the source's own spelling.
+    @Test func canonicalExtensionUsesApplePreferenceForKnownTypesAndKeepsUnknownSpelling() {
         #expect(CanonicalMediaExtension.forDateTimeName(
             contentTypeIdentifier: "public.heif",
             sourceExtension: "HIF"
@@ -19,9 +21,6 @@ struct CatalogQueryModelsTests {
             contentTypeIdentifier: "public.tiff",
             sourceExtension: "TIF"
         ) == "tiff")
-    }
-
-    @Test func canonicalExtensionPreservesUnknownSourceSpelling() {
         #expect(CanonicalMediaExtension.forDateTimeName(
             contentTypeIdentifier: nil,
             sourceExtension: "Odd"

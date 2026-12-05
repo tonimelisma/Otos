@@ -90,33 +90,27 @@ private enum SnapshotError: Error {
 @Suite(.testScope)
 struct OriginalsReadOnlyTests {
     // Validates: MED-001
-    @Test func addLibraryAndFullScanLeaveOriginalTreeUnchanged() async throws {
+    /// Adding a library, its full scan with companion inventory, and removing the library
+    /// each leave the original tree unchanged.
+    @Test func addScanCompanionInventoryAndRemoveLibraryLeaveOriginalTreeUnchanged() async throws {
         let root = try makeFixtureRoot(named: "scan")
+        try Data("sidecar".utf8).write(to: root.appending(path: "photo.xmp"))
+        try Data("captions".utf8).write(to: root.appending(path: "photo.srt"))
         let before = try FilesystemTreeSnapshot.capture(root: root)
         let store = makeTestStore(location: .inMemory, scanCadence: .milliseconds(10))
         try await store.start(scansSavedLibraries: false)
         try await store.addLibrary(url: root)
         _ = try await waitForCatalogStoreState(store) { !$0.isScanning }
         try assertUnchanged(before, root: root)
-    }
-
-    // Validates: MED-001
-    @Test func companionInventoryAndRemoveLibraryLeaveOriginalTreeUnchanged() async throws {
-        let root = try makeFixtureRoot(named: "companions")
-        try Data("sidecar".utf8).write(to: root.appending(path: "photo.xmp"))
-        try Data("captions".utf8).write(to: root.appending(path: "photo.srt"))
-        let store = makeTestStore(location: .inMemory, scanCadence: .milliseconds(10))
-        try await store.start(scansSavedLibraries: false)
-        try await store.addLibrary(url: root)
-        _ = try await waitForCatalogStoreState(store) { !$0.isScanning }
-        let beforeRemove = try FilesystemTreeSnapshot.capture(root: root)
         let path = try CatalogPath.normalizedDirectoryPath(for: root)
         #expect(try await store.removeLibrary(path: path) == .removed)
-        try assertUnchanged(beforeRemove, root: root)
+        try assertUnchanged(before, root: root)
     }
 
     // Validates: MED-001
-    @Test func previewDecodeLeavesOriginalTreeUnchanged() async throws {
+    /// A preview decode and a materialization of an original that is already local leave
+    /// the original tree unchanged.
+    @Test func previewDecodeAndMaterializationLeaveOriginalTreeUnchanged() async throws {
         let root = try makeFixtureRoot(named: "preview")
         let before = try FilesystemTreeSnapshot.capture(root: root)
         let id = MediaAssetID(
@@ -128,6 +122,23 @@ struct OriginalsReadOnlyTests {
             materializationRequester: ClosureMaterializationRequester(status: { _ in .materialized }) { _ in .testMaterialized }
         )
         _ = await loader.preview(for: .init(id: id, detail: nil, targetLongEdge: 256))
+        try assertUnchanged(before, root: root)
+
+        let store = makeTestStore(location: .inMemory, scanCadence: .milliseconds(10))
+        try await store.start(scansSavedLibraries: false)
+        let coordinator = MaterializationCoordinator(
+            store: store,
+            executor: { _, _ in
+                MaterializationResult(outcome: .alreadyMaterialized, rerequestCount: 0, elapsedMs: 0)
+            },
+            volumeCapacity: ampleVolumeCapacity
+        )
+        let result = await coordinator.materialize(
+            .init(id: id, sourceSize: 14, isVideo: false, priority: .background)
+        )
+        await coordinator.shutdown()
+
+        #expect(result.isMaterialized)
         try assertUnchanged(before, root: root)
     }
 
@@ -159,32 +170,6 @@ struct OriginalsReadOnlyTests {
             Issue.record("Expected enrichment to complete, got \(outcome)")
             return
         }
-        try assertUnchanged(before, root: root)
-    }
-
-    // Validates: MED-001
-    @Test func materializationCoordinatorLeavesOriginalTreeUnchanged() async throws {
-        let root = try makeFixtureRoot(named: "materialization")
-        let before = try FilesystemTreeSnapshot.capture(root: root)
-        let store = makeTestStore(location: .inMemory, scanCadence: .milliseconds(10))
-        try await store.start(scansSavedLibraries: false)
-        let coordinator = MaterializationCoordinator(
-            store: store,
-            executor: { _, _ in
-                MaterializationResult(outcome: .alreadyMaterialized, rerequestCount: 0, elapsedMs: 0)
-            },
-            volumeCapacity: ampleVolumeCapacity
-        )
-        let id = MediaAssetID(
-            libraryRootPath: LibraryRootPath(rawValue: root.path),
-            relativePath: MediaRelativePath(rawValue: "original.jpg")
-        )
-        let result = await coordinator.materialize(
-            .init(id: id, sourceSize: 14, isVideo: false, priority: .background)
-        )
-        await coordinator.shutdown()
-
-        #expect(result.isMaterialized)
         try assertUnchanged(before, root: root)
     }
 

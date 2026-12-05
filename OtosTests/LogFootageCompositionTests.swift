@@ -37,23 +37,30 @@ struct LogFootageCompositionTests {
     }
 
     // Validates: APP-103
-    @Test func theTrackFactsCarryTheFilesLogEncodingAndRange() async throws {
-        let facts = try await VideoTrackFacts.read(AVURLAsset(url: Self.sonyClip()))
+    /// A tagged log clip's track facts carry its log encoding and video range, it is composed to
+    /// HLG BT.2020 even unedited, and its unedited poster is its converted first frame. A clip not
+    /// known to be log has no log encoding, is drawn as recorded (no composition), and has no
+    /// poster of Otos's own (its thumbnail is QuickLook's).
+    @Test func aLogClipIsKnownComposedToHLGAndPosteredConvertedAndAnUntaggedOneIsNot() async throws {
+        let sony = try await Self.sonyClip()
+        let untaggedClip = try await Self.untaggedClip()
+
+        let facts = try await VideoTrackFacts.read(AVURLAsset(url: sony))
         #expect(facts.logEncoding == LogEncoding(curve: .sLog3, gamut: .sGamut3Cine))
         #expect(!facts.fullRange)
-        let untagged = try await VideoTrackFacts.read(AVURLAsset(url: Self.untaggedClip()))
+        let untagged = try await VideoTrackFacts.read(AVURLAsset(url: untaggedClip))
         #expect(untagged.logEncoding == nil)
-    }
 
-    // Validates: APP-103
-    @Test func aLogClipIsComposedToHLGEvenUnedited() async throws {
-        let asset = try await AVURLAsset(url: Self.sonyClip())
+        let asset = AVURLAsset(url: sony)
         let composition = try #require(try await VideoEditComposition.make(for: asset, recipe: .neutral))
         #expect(composition.colorTransferFunction == AVVideoTransferFunction_ITU_R_2100_HLG)
         #expect(composition.colorPrimaries == AVVideoColorPrimaries_ITU_R_2020)
         #expect(composition.colorYCbCrMatrix == AVVideoYCbCrMatrix_ITU_R_2020)
-        // A clip that is not known to be log is still drawn as recorded.
-        #expect(try await VideoEditComposition.make(for: AVURLAsset(url: Self.untaggedClip()), recipe: .neutral) == nil)
+        #expect(try await VideoEditComposition.make(for: AVURLAsset(url: untaggedClip), recipe: .neutral) == nil)
+
+        let poster = try #require(try await VideoEditComposition.poster(of: sony, recipe: .neutral, longEdge: 256))
+        #expect(poster.width == LogClipFixtures.patchWidth * Self.scenes.count)
+        #expect(try await VideoEditComposition.poster(of: untaggedClip, recipe: .neutral, longEdge: 256) == nil)
     }
 
     // Validates: APP-103
@@ -87,32 +94,21 @@ struct LogFootageCompositionTests {
     }
 
     // Validates: APP-103
-    /// An unedited log clip's poster is its converted first frame; a clip not known to be
-    /// log has no poster of Otos's own (its thumbnail is QuickLook's).
-    @Test func anUneditedLogClipHasAConvertedPosterAndAnUntaggedOneNone() async throws {
-        let poster = try #require(try await VideoEditComposition.poster(of: Self.sonyClip(), recipe: .neutral, longEdge: 256))
-        #expect(poster.width == LogClipFixtures.patchWidth * Self.scenes.count)
-        #expect(try await VideoEditComposition.poster(of: Self.untaggedClip(), recipe: .neutral, longEdge: 256) == nil)
-    }
-
-    // Validates: APP-103
-    /// An unedited export copies the original: no re-encode, no conversion; the writer
-    /// writes nothing and says the original is the file.
-    @Test func anUneditedLogClipExportsAsRecorded() async throws {
+    /// An unedited export copies the original: no re-encode, no conversion; the writer writes
+    /// nothing and says the original is the file. An edited export of a log clip is the
+    /// converted, edited picture: HLG BT.2020.
+    @Test func aLogClipExportsAsRecordedUneditedAndInHLGEdited() async throws {
         let original = try await Self.sonyClip()
-        let written = try makeTestDirectory().appending(path: "export.mov")
-        let result = try await MediaFileWriter.writeVideo(original, recipe: .neutral, removingLocation: false, to: written)
+        let directory = try makeTestDirectory()
+
+        let unedited = directory.appending(path: "unedited.mov")
+        let result = try await MediaFileWriter.writeVideo(original, recipe: .neutral, removingLocation: false, to: unedited)
         #expect(result == .original)
-        #expect(!FileManager.default.fileExists(atPath: written.path(percentEncoded: false)))
-    }
+        #expect(!FileManager.default.fileExists(atPath: unedited.path(percentEncoded: false)))
 
-    // Validates: APP-103
-    /// An edited export of a log clip is the converted, edited picture: HLG BT.2020.
-    @Test func anEditedLogClipExportsInHLG() async throws {
-        let original = try await Self.sonyClip()
-        let written = try makeTestDirectory().appending(path: "export.mov")
-        try await MediaFileWriter.writeVideo(original, recipe: EditRecipe(exposure: 0.5), removingLocation: false, to: written)
-        #expect(try await Self.transferFunction(of: written) == (kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG as String))
+        let edited = directory.appending(path: "edited.mov")
+        try await MediaFileWriter.writeVideo(original, recipe: EditRecipe(exposure: 0.5), removingLocation: false, to: edited)
+        #expect(try await Self.transferFunction(of: edited) == (kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG as String))
     }
 
     // Validates: APP-103

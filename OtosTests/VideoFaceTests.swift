@@ -17,8 +17,10 @@ struct VideoFaceTests {
     // MARK: - One face per person
 
     // Validates: ENR-031
-    /// Frames of one person are one face, kept by its sharpest reading; another person in
-    /// the video stays a face of their own.
+    /// Frames of one person are one face, kept by its sharpest reading; another person in the
+    /// video stays a face of their own. Two faces of one frame are two people, however alike
+    /// (twins side by side stay two), and a face the model cannot tell anyone by is never
+    /// joined with another, as assignment never compares it with one.
     @Test func eachPersonInAVideoIsOneFaceKeptByItsSharpestReading() {
         let frames = [
             [Self.face(person: 1, quality: 0.4), Self.face(person: 2, quality: 0.6)],
@@ -28,27 +30,18 @@ struct VideoFaceTests {
         let kept = VideoFaceReader.onePerPerson(frames)
         #expect(kept.map(\.frame) == [0, 1])
         #expect(kept.map(\.face) == [1, 0])
-    }
 
-    // Validates: ENR-031
-    /// Two faces of one frame are two people, however alike: twins side by side stay two.
-    @Test func twoFacesOfOneFrameAreNeverOnePerson() {
-        let kept = VideoFaceReader.onePerPerson([[Self.face(person: 1, quality: 0.5), Self.face(person: 1, quality: 0.4)]])
-        #expect(kept.count == 2)
-    }
+        let twins = VideoFaceReader.onePerPerson([[Self.face(person: 1, quality: 0.5), Self.face(person: 1, quality: 0.4)]])
+        #expect(twins.count == 2)
 
-    // Validates: ENR-031
-    /// A face the model cannot tell anyone by is never joined with another, as assignment
-    /// never compares it with one.
-    @Test func anUnrecognisableFaceIsNeverJoined() {
         let blurred = DetectedFace(
             box: CGRect(x: 0.1, y: 0.1, width: 0.2, height: 0.2),
             landmarks: Self.face(person: 1, quality: 0.5).landmarks,
             quality: 0.5,
             embedding: FaceRecognisability.direction
         )
-        let kept = VideoFaceReader.onePerPerson([[blurred], [blurred], [Self.face(person: 1, quality: 0.5)]])
-        #expect(kept.count == 3)
+        let unjoined = VideoFaceReader.onePerPerson([[blurred], [blurred], [Self.face(person: 1, quality: 0.5)]])
+        #expect(unjoined.count == 3)
     }
 
     // Validates: ENR-031
@@ -200,21 +193,6 @@ struct VideoFaceTests {
         #expect(result.metadata == nil)
     }
 
-    // Validates: ENR-031
-    /// An Immich account's video owes its faces under the account claim, beside its metadata;
-    /// a camera's videos are never read for faces.
-    @Test func anAccountVideoOwesItsFacesUnderTheAccountClaim() {
-        #expect(LibraryRootKind.immichAccount.firstClaim == .account)
-        #expect(LibraryRootKind.deviceMTP.firstClaim == .metadata)
-        #expect(LibraryRootKind.removableVolume.firstClaim == .metadata)
-        let video = Self.asset(name: "abc/clip.mov", kind: .video, facesStamped: false)
-        #expect(video.needsEnrichment(.account))
-        #expect(EnrichmentScope(claim: .account, asset: video) == .videoFaces)
-        #expect(EnrichmentScope(claim: .account, asset: video).isReadableInRanges)
-        #expect(!Self.asset(name: "abc/clip.mov", kind: .video, facesStamped: true).needsEnrichment(.account))
-        #expect(!Self.asset(name: "abc/a.jpg", kind: .image, facesStamped: false).needsEnrichment(.account))
-    }
-
     static let fixture = SourceTree.mediaFixtures.appending(path: "mov-no-embedded-capture-date.mov")
 
     static func analysis(_ faces: [DetectedFace]) -> FaceAnalysis {
@@ -242,7 +220,6 @@ struct VideoFaceTests {
 
     // MARK: - The claim
 
-    /// A library's video owes its faces until its frames are read; a still never does, since
     /// A remote video whose server stops answering partway is an error whose asset says the
     /// server failed, so enrichment paces the row (`.unanswered`) instead of stamping the
     /// frames it got, or calling the video unreadable. A frame whose bytes never came is not
@@ -304,8 +281,11 @@ struct VideoFaceTests {
     }
 
     // Validates: ENR-031
-    /// its faces come from its preview, and no claim but a library's reads them.
-    @Test func aLibraryVideoOwesItsFacesAndAStillNever() {
+    /// A library's video owes its faces until its frames are read; a still never does, since
+    /// its faces come from its preview, and no claim but a library's reads them. An Immich
+    /// account's video owes its faces under the account claim, beside its metadata, read in
+    /// ranges; a camera's videos are never read for faces.
+    @Test func aVideoOwesItsFacesUnderItsSourcesClaimAndAStillNever() {
         let video = Self.asset(name: "clip.mov", kind: .video, facesStamped: false)
         #expect(video.needsEnrichment(.library))
         #expect(EnrichmentScope(claim: .library, asset: video) == .videoFaces)
@@ -315,6 +295,16 @@ struct VideoFaceTests {
         let still = Self.asset(name: "a.jpg", kind: .image, facesStamped: false)
         #expect(!still.needsEnrichment(.library))
         #expect(EnrichmentScope(claim: .library, asset: still).isEmpty)
+
+        #expect(LibraryRootKind.immichAccount.firstClaim == .account)
+        #expect(LibraryRootKind.deviceMTP.firstClaim == .metadata)
+        #expect(LibraryRootKind.removableVolume.firstClaim == .metadata)
+        let accountVideo = Self.asset(name: "abc/clip.mov", kind: .video, facesStamped: false)
+        #expect(accountVideo.needsEnrichment(.account))
+        #expect(EnrichmentScope(claim: .account, asset: accountVideo) == .videoFaces)
+        #expect(EnrichmentScope(claim: .account, asset: accountVideo).isReadableInRanges)
+        #expect(!Self.asset(name: "abc/clip.mov", kind: .video, facesStamped: true).needsEnrichment(.account))
+        #expect(!Self.asset(name: "abc/a.jpg", kind: .image, facesStamped: false).needsEnrichment(.account))
     }
 
     // MARK: - The catalog

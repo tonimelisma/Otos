@@ -11,80 +11,90 @@ struct MediaAssetTileBadgeTests {
     private static let tileSide: CGFloat = 98
 
     // Validates: APP-006
-    @Test func aPortraitVideoShowsItsDurationOnANarrowFace() {
-        let tile = paintedTile(
-            detail: makeDetail(path: "portrait.mp4", kind: .video, durationSeconds: 12),
-            imageWidth: 144,
-            imageHeight: 256
-        )
-        #expect(tile.face.width < 56)
-        #expect(tile.view.shownKindBadge == .durationText("0:12"))
-        let badge = tile.view.shownKindBadgeFrame
-        #expect(badge?.maxX == tile.face.maxX)
-        #expect(badge?.maxY == tile.face.maxY)
+    /// On a narrow 9:16 face a video shows its duration in the face's lower-right corner and a RAW
+    /// shows its label.
+    @Test func aNarrowPortraitFaceShowsItsKindBadge() {
+        do {
+            let tile = paintedTile(
+                detail: makeDetail(path: "portrait.mp4", kind: .video, durationSeconds: 12),
+                imageWidth: 144,
+                imageHeight: 256
+            )
+            #expect(tile.face.width < 56)
+            #expect(tile.view.shownKindBadge == .durationText("0:12"))
+            let badge = tile.view.shownKindBadgeFrame
+            #expect(badge?.maxX == tile.face.maxX)
+            #expect(badge?.maxY == tile.face.maxY)
+        }
+
+        do {
+            let tile = paintedTile(
+                detail: makeDetail(path: "portrait.dng", kind: .raw),
+                imageWidth: 144,
+                imageHeight: 256
+            )
+            #expect(tile.view.shownKindBadge == .rawLabel)
+        }
     }
 
     // Validates: APP-006
-    @Test func aRawPortraitShowsItsLabelOnANarrowFace() {
-        let tile = paintedTile(
-            detail: makeDetail(path: "portrait.dng", kind: .raw),
-            imageWidth: 144,
-            imageHeight: 256
-        )
-        #expect(tile.view.shownKindBadge == .rawLabel)
-    }
+    /// A face narrower than the kind badge shows it overhanging the face, centered on it, its bottom
+    /// on the face's and inside the tile; a face shorter than the badge shows it standing on the
+    /// face's bottom edge at its right.
+    @Test func aFaceSmallerThanTheBadgeStillShowsItAtTheFace() throws {
+        do {
+            let tile = paintedTile(
+                detail: makeDetail(path: "sliver.mp4", kind: .video, durationSeconds: 12),
+                imageWidth: 16,
+                imageHeight: 256
+            )
+            #expect(tile.face.width < MediaAssetTileLayout.badgeMinWidth)
+            #expect(tile.view.shownKindBadge == .durationText("0:12"))
+            let badge = try #require(tile.view.shownKindBadgeFrame)
+            #expect(badge.width > tile.face.width)
+            #expect(abs(badge.midX - tile.face.midX) <= 0.5)
+            #expect(badge.maxY == tile.face.maxY)
+            #expect(tile.view.bounds.contains(badge))
+        }
 
-    // Validates: APP-006
-    @Test func aFaceNarrowerThanTheBadgeShowsItOverhangingTheFace() throws {
-        let tile = paintedTile(
-            detail: makeDetail(path: "sliver.mp4", kind: .video, durationSeconds: 12),
-            imageWidth: 16,
-            imageHeight: 256
-        )
-        #expect(tile.face.width < MediaAssetTileLayout.badgeMinWidth)
-        #expect(tile.view.shownKindBadge == .durationText("0:12"))
-        let badge = try #require(tile.view.shownKindBadgeFrame)
-        #expect(badge.width > tile.face.width)
-        #expect(abs(badge.midX - tile.face.midX) <= 0.5)
-        #expect(badge.maxY == tile.face.maxY)
-        #expect(tile.view.bounds.contains(badge))
-    }
-
-    // Validates: APP-006
-    @Test func aFaceShorterThanTheBadgeShowsItAboveTheFacesBottomEdge() throws {
-        let tile = paintedTile(
-            detail: makeDetail(path: "panorama.mp4", kind: .video, durationSeconds: 75),
-            imageWidth: 256,
-            imageHeight: 16
-        )
-        #expect(tile.face.height < MediaAssetTileLayout.badgeHeight)
-        #expect(tile.view.shownKindBadge == .durationText("1:15"))
-        let badge = try #require(tile.view.shownKindBadgeFrame)
-        #expect(badge.maxX == tile.face.maxX)
-        #expect(badge.maxY == tile.face.maxY)
+        do {
+            let tile = paintedTile(
+                detail: makeDetail(path: "panorama.mp4", kind: .video, durationSeconds: 75),
+                imageWidth: 256,
+                imageHeight: 16
+            )
+            #expect(tile.face.height < MediaAssetTileLayout.badgeHeight)
+            #expect(tile.view.shownKindBadge == .durationText("1:15"))
+            let badge = try #require(tile.view.shownKindBadgeFrame)
+            #expect(badge.maxX == tile.face.maxX)
+            #expect(badge.maxY == tile.face.maxY)
+        }
     }
 
     // Validates: APP-056
-    @Test func theEditedMarkShowsBesideTheKindBadgeWhereBothFit() {
-        let tile = paintedTile(
-            detail: makeDetail(path: "edited.mov", kind: .video, editRecipe: EditRecipe(exposure: 1)),
-            imageWidth: 144,
-            imageHeight: 256
-        )
-        #expect(tile.view.shownKindBadge == .filmIcon)
-        #expect(tile.view.showsEditMark)
-    }
+    /// The edited mark shows beside the kind badge on a face wide enough for both, and yields to the
+    /// kind badge on a face narrower than two badges.
+    @Test func theEditedMarkShowsBesideTheKindBadgeOnlyWhereBothFit() {
+        do {
+            let tile = paintedTile(
+                detail: makeDetail(path: "edited.mov", kind: .video, editRecipe: EditRecipe(exposure: 1)),
+                imageWidth: 144,
+                imageHeight: 256
+            )
+            #expect(tile.view.shownKindBadge == .filmIcon)
+            #expect(tile.view.showsEditMark)
+        }
 
-    // Validates: APP-056
-    @Test func theEditedMarkYieldsToTheKindBadgeWhenBothDoNotFit() {
-        let tile = paintedTile(
-            detail: makeDetail(path: "edited.mov", kind: .video, editRecipe: EditRecipe(exposure: 1)),
-            imageWidth: 64,
-            imageHeight: 256
-        )
-        #expect(tile.face.width < MediaAssetTileLayout.badgeMinWidth * 2)
-        #expect(tile.view.shownKindBadge == .filmIcon)
-        #expect(!tile.view.showsEditMark)
+        do {
+            let tile = paintedTile(
+                detail: makeDetail(path: "edited.mov", kind: .video, editRecipe: EditRecipe(exposure: 1)),
+                imageWidth: 64,
+                imageHeight: 256
+            )
+            #expect(tile.face.width < MediaAssetTileLayout.badgeMinWidth * 2)
+            #expect(tile.view.shownKindBadge == .filmIcon)
+            #expect(!tile.view.showsEditMark)
+        }
     }
 
     // Validates: APP-006, APP-056

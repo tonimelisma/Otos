@@ -105,36 +105,35 @@ struct FilesystemReconcilerTests {
 }
 
 struct FilesystemDirtyAccumulatorTests {
-    @Test func subtreeAbsorbsDescendantFiles() {
-        var dirt = FilesystemDirtyAccumulator()
-        dirt.insertFile(MediaRelativePath(rawValue: "a/b/c.jpg"), action: .upsert)
-        dirt.insertSubtree(MediaRelativePath(rawValue: "a/b"))
-        #expect(dirt.files.isEmpty)
-        #expect(dirt.subtrees == [MediaRelativePath(rawValue: "a/b")])
-    }
+    /// A wider scope absorbs every narrower one inside it: a subtree absorbs the files and
+    /// subtrees under it, and the root clears every file and subtree. A sibling that only
+    /// shares a name prefix (`a/b2.jpg` beside `a/b`) is not inside it and stays.
+    @Test func aWiderScopeAbsorbsOnlyTheScopesInsideIt() {
+        let ab = MediaRelativePath(rawValue: "a/b")
 
-    @Test func ancestorSubtreeAbsorbsDescendantSubtree() {
-        var dirt = FilesystemDirtyAccumulator()
-        dirt.insertSubtree(MediaRelativePath(rawValue: "a/b/c"))
-        dirt.insertSubtree(MediaRelativePath(rawValue: "a/b"))
-        #expect(dirt.subtrees == [MediaRelativePath(rawValue: "a/b")])
-    }
+        var files = FilesystemDirtyAccumulator()
+        files.insertFile(MediaRelativePath(rawValue: "a/b/c.jpg"), action: .upsert)
+        files.insertSubtree(ab)
+        #expect(files.files.isEmpty)
+        #expect(files.subtrees == [ab])
 
-    @Test func rootClearsNarrowerScopes() {
-        var dirt = FilesystemDirtyAccumulator()
-        dirt.insertFile(MediaRelativePath(rawValue: "x.jpg"), action: .upsert)
-        dirt.insertSubtree(MediaRelativePath(rawValue: "y"))
-        dirt.insertRoot()
-        #expect(dirt.isRootDirty)
-        #expect(dirt.files.isEmpty)
-        #expect(dirt.subtrees.isEmpty)
-    }
+        var subtrees = FilesystemDirtyAccumulator()
+        subtrees.insertSubtree(MediaRelativePath(rawValue: "a/b/c"))
+        subtrees.insertSubtree(ab)
+        #expect(subtrees.subtrees == [ab])
 
-    @Test func siblingPrefixNotAbsorbed() {
-        var dirt = FilesystemDirtyAccumulator()
-        dirt.insertSubtree(MediaRelativePath(rawValue: "a/b"))
-        dirt.insertFile(MediaRelativePath(rawValue: "a/b2.jpg"), action: .upsert)
-        #expect(dirt.subtrees == [MediaRelativePath(rawValue: "a/b")])
-        #expect(dirt.files.keys.contains(MediaRelativePath(rawValue: "a/b2.jpg")))
+        var root = FilesystemDirtyAccumulator()
+        root.insertFile(MediaRelativePath(rawValue: "x.jpg"), action: .upsert)
+        root.insertSubtree(MediaRelativePath(rawValue: "y"))
+        root.insertRoot()
+        #expect(root.isRootDirty)
+        #expect(root.files.isEmpty)
+        #expect(root.subtrees.isEmpty)
+
+        var sibling = FilesystemDirtyAccumulator()
+        sibling.insertSubtree(ab)
+        sibling.insertFile(MediaRelativePath(rawValue: "a/b2.jpg"), action: .upsert)
+        #expect(sibling.subtrees == [ab])
+        #expect(sibling.files.keys.contains(MediaRelativePath(rawValue: "a/b2.jpg")))
     }
 }

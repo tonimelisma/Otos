@@ -12,6 +12,8 @@ import Testing
 @MainActor
 struct CatalogWindowViewModelUndoTests {
     // Validates: APP-039
+    /// A choice that changes nothing registers no undo; Like registers Undo Like, undo restores
+    /// Not Rated with Redo Like offered, and redo reapplies the like.
     @Test func likeThenUndoRestoresNotRatedAndRedoReappliesLike() async throws {
         try await withCatalogedLibrary(fileCount: 2) { library in
             let model = makeUndoModel(store: library.store)
@@ -19,6 +21,10 @@ struct CatalogWindowViewModelUndoTests {
             model.startMediaChoiceForwarding(writer: .store(library.store))
             defer { model.mediaChoiceForwardingTask?.cancel() }
             model.selectAll()
+            #expect(!model.undoMenuState.canUndo)
+
+            model.submitMediaChoice(.notRated, origin: .keyboard)
+            try await expectSettledChoices([.notRated, .notRated], model, library)
             #expect(!model.undoMenuState.canUndo)
 
             model.submitMediaChoice(.liked, origin: .keyboard)
@@ -64,22 +70,6 @@ struct CatalogWindowViewModelUndoTests {
 
             model.undoLastChange()
             try await expectSettledChoices([.liked, .disliked, .notRated], model, library)
-        }
-    }
-
-    // Validates: APP-039
-    @Test func aChoiceThatChangesNothingRegistersNoUndo() async throws {
-        try await withCatalogedLibrary(fileCount: 1) { library in
-            let model = makeUndoModel(store: library.store)
-            model.applyState(undoWindowState(ids: library.ids))
-            model.startMediaChoiceForwarding(writer: .store(library.store))
-            defer { model.mediaChoiceForwardingTask?.cancel() }
-            model.selectAll()
-
-            model.submitMediaChoice(.notRated, origin: .keyboard)
-            try await expectSettledChoices([.notRated], model, library)
-
-            #expect(!model.undoMenuState.canUndo)
         }
     }
 

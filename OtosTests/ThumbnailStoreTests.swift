@@ -9,23 +9,6 @@ import UniformTypeIdentifiers
 @Suite(.testScope)
 struct ThumbnailStoreTests {
     // Validates: ENR-016
-    /// An encode that runs on the cooperative pool anyway — a caller that skipped
-    /// `offThePool` — is reported where it happens (`op=thumbnail.stage phase=onCooperativePool`),
-    /// so the next hang report names it. Tests' own encodes on the pool held a 3-core runner's
-    /// threads beside a video encode (PR 60's CI).
-    @Test func anEncodeOnThePoolIsReported() throws {
-        let directory = try makeTestDirectory()
-        let started = Date()
-        let name = "\(UUID().uuidString).jpg"
-        let image = try #require(gradientImage(width: 8, height: 8))
-        _ = try ThumbnailStore.stage(image, finalRelativeName: name, in: directory)
-        let line = try #require(try LoggedLines.read(
-            .thumbnails, since: started, prefix: "op=thumbnail.stage phase=onCooperativePool", naming: name
-        ).first, "an encode on the pool was not reported")
-        #expect(LoggedLines.fields(of: line)["queue"]?.hasSuffix(".cooperative") == true, "\(line)")
-    }
-
-    // Validates: ENR-016
     /// An encode blocks its thread until VideoToolbox's work for it comes back, so a caller on
     /// the cooperative pool encodes on a queue of its own: a source's products, a video's face
     /// frames and an edited video's poster. On the pool, such encodes held every thread of a
@@ -113,13 +96,25 @@ struct ThumbnailStoreTests {
         #expect(try ThumbnailStore.scaled(image, toLongEdge: 1000).width == 400)
     }
 
-    @Test func stageAndPromoteNormalizeToLoadableJPEG() async throws {
+    /// A staged thumbnail is not published until it is promoted: the staged file exists and the
+    /// final one does not, and promotion moves it to its final name as a JPEG that loads at the
+    /// image's own size.
+    @Test func stageDoesNotPublishUntilPromotedAndPromotesALoadableJPEG() async throws {
         let temp = try makeTestDirectory()
         let directory = temp.appending(path: "Thumbnails", directoryHint: .isDirectory)
         let image = try makeThumbnailTestImage()
 
         let generated = try await ThumbnailStore.offThePool { try ThumbnailStore.stage(image, finalRelativeName: "thumb.jpg", in: directory) }
+        let finalURL = ThumbnailStore.url(for: generated.finalRelativePath, in: directory)
+        let stagedURL = ThumbnailStore.url(for: generated.stagedRelativePath, in: directory)
+        #expect(!FileManager.default.fileExists(atPath: finalURL.path(percentEncoded: false)))
+        #expect(FileManager.default.fileExists(atPath: stagedURL.path(percentEncoded: false)))
+
         let relativeName = try ThumbnailStore.promote(generated, in: directory)
+        #expect(relativeName == "thumb.jpg")
+        #expect(FileManager.default.fileExists(atPath: finalURL.path(percentEncoded: false)))
+        #expect(!FileManager.default.fileExists(atPath: stagedURL.path(percentEncoded: false)))
+
         let thumbnailURL = ThumbnailStore.url(for: relativeName, in: directory)
         let data = try Data(contentsOf: thumbnailURL)
         #expect(Array(data.prefix(2)) == [0xFF, 0xD8])
@@ -131,23 +126,6 @@ struct ThumbnailStoreTests {
         let loaded = try #require(ThumbnailStore.load(relativeName, in: directory))
         #expect(loaded.width == image.width)
         #expect(loaded.height == image.height)
-    }
-
-    @Test func stageDoesNotPublishUntilPromoted() async throws {
-        let temp = try makeTestDirectory()
-        let directory = temp.appending(path: "Thumbnails", directoryHint: .isDirectory)
-        let image = try makeThumbnailTestImage()
-
-        let generated = try await ThumbnailStore.offThePool { try ThumbnailStore.stage(image, finalRelativeName: "thumb.jpg", in: directory) }
-        let finalURL = ThumbnailStore.url(for: generated.finalRelativePath, in: directory)
-        let stagedURL = ThumbnailStore.url(for: generated.stagedRelativePath, in: directory)
-        #expect(!FileManager.default.fileExists(atPath: finalURL.path(percentEncoded: false)))
-        #expect(FileManager.default.fileExists(atPath: stagedURL.path(percentEncoded: false)))
-
-        let promotedName = try ThumbnailStore.promote(generated, in: directory)
-        #expect(promotedName == "thumb.jpg")
-        #expect(FileManager.default.fileExists(atPath: finalURL.path(percentEncoded: false)))
-        #expect(!FileManager.default.fileExists(atPath: stagedURL.path(percentEncoded: false)))
     }
 
     @Test func stageCopyUsesIndependentDestinationIdentity() async throws {

@@ -128,6 +128,13 @@ otos_build_settings() {
     ENABLE_CODE_COVERAGE=NO
     COMPILER_INDEX_STORE_ENABLE=NO
   )
+  # OTOS_SKIP_WEEKLY_TESTS=1 leaves the weekly tests out of the build: their files sit inside
+  # `#if !OTOS_SKIP_WEEKLY_TESTS`, so a pull request's shards and the Build Cache that feeds
+  # them neither compile nor run them, and the weekly run and every Mac build do both.
+  if [[ "${OTOS_SKIP_WEEKLY_TESTS:-}" == 1 ]]; then
+    OTOS_BUILD_SETTINGS+=('SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) OTOS_SKIP_WEEKLY_TESTS')
+    echo "op=build.settings weeklyTests=skipped"
+  fi
   otos_seed_source_packages "$root"
 }
 

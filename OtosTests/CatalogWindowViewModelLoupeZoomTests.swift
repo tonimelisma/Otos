@@ -41,40 +41,44 @@ struct CatalogWindowViewModelLoupeZoomTests {
         #expect(model.loupeZoomCommand?.target == .fit)
     }
 
-    @Test func toggleGoesToActualSizeAboutTheClickAndBack() {
-        let model = makeZoomModel(loader: FakePreviewLoader())
-        let ids = makeIDs(count: 1)
-        model.applyState(zoomWindowState(ids: ids))
-        model.openLoupe(id: ids[0])
-        model.reportLoupeZoom(LoupeZoomReport(asset: ids[0], magnification: 0.5, fit: 0.5))
-
-        model.toggleLoupeZoom(at: CGPoint(x: 10, y: 20))
-        #expect(model.loupeZoomCommand?.target == .magnification(1))
-        #expect(model.loupeZoomCommand?.anchor == CGPoint(x: 10, y: 20))
-        let first = model.loupeZoomCommand?.generation
-
-        model.reportLoupeZoom(LoupeZoomReport(asset: ids[0], magnification: 1, fit: 0.5))
-        model.toggleLoupeZoom()
-        #expect(model.loupeZoomCommand?.target == .fit)
-        #expect(model.loupeZoomCommand?.generation != first)
-    }
-
     // Validates: APP-040
-    @Test func escapeReturnsToFitThenExits() {
-        let model = makeZoomModel(loader: FakePreviewLoader())
-        let ids = makeIDs(count: 1)
-        model.applyState(zoomWindowState(ids: ids))
-        model.openLoupe(id: ids[0])
-        model.reportLoupeZoom(LoupeZoomReport(asset: ids[0], magnification: 1, fit: 0.5))
+    /// The loupe's zoom toggle goes to actual size about the clicked point and back to fit,
+    /// each as a new command; Escape first returns a zoomed photo to fit, then leaves the
+    /// loupe for the grid and drops its zoom report.
+    @Test func toggleGoesToActualSizeAndBackAndEscapeReturnsToFitThenExits() {
+        do {
+            let model = makeZoomModel(loader: FakePreviewLoader())
+            let ids = makeIDs(count: 1)
+            model.applyState(zoomWindowState(ids: ids))
+            model.openLoupe(id: ids[0])
+            model.reportLoupeZoom(LoupeZoomReport(asset: ids[0], magnification: 0.5, fit: 0.5))
 
-        model.loupeEscape()
-        #expect(model.viewMode == .loupe)
-        #expect(model.loupeZoomCommand?.target == .fit)
+            model.toggleLoupeZoom(at: CGPoint(x: 10, y: 20))
+            #expect(model.loupeZoomCommand?.target == .magnification(1))
+            #expect(model.loupeZoomCommand?.anchor == CGPoint(x: 10, y: 20))
+            let first = model.loupeZoomCommand?.generation
 
-        model.reportLoupeZoom(LoupeZoomReport(asset: ids[0], magnification: 0.5, fit: 0.5))
-        model.loupeEscape()
-        #expect(model.viewMode == .grid)
-        #expect(model.loupeZoomReport == nil)
+            model.reportLoupeZoom(LoupeZoomReport(asset: ids[0], magnification: 1, fit: 0.5))
+            model.toggleLoupeZoom()
+            #expect(model.loupeZoomCommand?.target == .fit)
+            #expect(model.loupeZoomCommand?.generation != first)
+        }
+        do {
+            let model = makeZoomModel(loader: FakePreviewLoader())
+            let ids = makeIDs(count: 1)
+            model.applyState(zoomWindowState(ids: ids))
+            model.openLoupe(id: ids[0])
+            model.reportLoupeZoom(LoupeZoomReport(asset: ids[0], magnification: 1, fit: 0.5))
+
+            model.loupeEscape()
+            #expect(model.viewMode == .loupe)
+            #expect(model.loupeZoomCommand?.target == .fit)
+
+            model.reportLoupeZoom(LoupeZoomReport(asset: ids[0], magnification: 0.5, fit: 0.5))
+            model.loupeEscape()
+            #expect(model.viewMode == .grid)
+            #expect(model.loupeZoomReport == nil)
+        }
     }
 
     // Validates: APP-040

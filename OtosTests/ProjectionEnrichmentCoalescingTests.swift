@@ -182,11 +182,15 @@ struct ProjectionEnrichmentCoalescingTests {
         }
     }
 
-    // Validates: ARC-018
+    // Validates: ARC-018, ARC-022
     /// End-to-end: detail-only enrichment batches read neither the order nor the options; a
     /// capture date read from bytes reads that one row again, keyed, and reorders, and leaves
-    /// the options standing, since a date offers no other type or place.
-    @Test func detailOnlyEnrichmentBatchesSkipTheOrderAndOptionsReads() async throws {
+    /// the options standing, since a date offers no other type or place. N capture-date writes
+    /// cost reads in proportion to N, never N times the library (ADR 0005, "Keyed re-reads"):
+    /// each re-reads only the rows its change named and merges them into the order held, which
+    /// is then exactly what a full read gives. On the reference catalog, while a sync brought
+    /// metadata for 152 rows, the order was read whole 125 times.
+    @Test func enrichmentWritesReadOnlyTheirRowsAndKeepTheOrderAFullReadGives() async throws {
         let window = try await settledWindow()
         defer { window.recording.cancel() }
         let baseline = await window.reads
@@ -216,22 +220,11 @@ struct ProjectionEnrichmentCoalescingTests {
         }
         #expect(reordered.last?.mediaGrid.orderedAssetIDs.first == reorderTarget)
         try await waitForProjectionQuiescence(window.projection)
-        let final = await window.reads
-        #expect(final.order == afterDetail.order, "afterDetail=\(afterDetail) final=\(final)")
+        let afterDate = await window.reads
+        #expect(afterDate.order == afterDetail.order, "afterDetail=\(afterDetail) afterDate=\(afterDate)")
         #expect(await window.keyedReads == 1)
-        #expect(final.options == afterDetail.options, "afterDetail=\(afterDetail) final=\(final)")
-        await window.store.shutdown()
-    }
+        #expect(afterDate.options == afterDetail.options, "afterDetail=\(afterDetail) afterDate=\(afterDate)")
 
-    // Validates: ARC-022
-    /// N capture-date writes cost reads in proportion to N, never N times the library (ADR 0005,
-    /// "Keyed re-reads"): each re-reads only the rows its change named and merges them into the
-    /// order held, which is then exactly what a full read gives. On the reference catalog, while
-    /// a sync brought metadata for 152 rows, the order was read whole 125 times.
-    @Test func captureDateWritesReadOnlyTheirRowsAndKeepTheOrderAFullReadGives() async throws {
-        let window = try await settledWindow()
-        defer { window.recording.cancel() }
-        let before = await window.reads
         // Rows from the middle and both ends move to the top, the bottom, and between others,
         // some onto another row's exact time, one write at a time as a sync writes them.
         let moves: [(index: Int, offset: TimeInterval)] = [
@@ -245,9 +238,9 @@ struct ProjectionEnrichmentCoalescingTests {
                 ])
             }
         }
-        let after = await window.reads
-        #expect(after.order == before.order, "before=\(before) after=\(after)")
-        #expect(await window.keyedReads == UInt64(moves.count))
+        let afterMoves = await window.reads
+        #expect(afterMoves.order == afterDate.order, "afterDate=\(afterDate) afterMoves=\(afterMoves)")
+        #expect(await window.keyedReads == 1 + UInt64(moves.count))
         let shown = try #require(await window.recorder.snapshot().last)
         let full = try await window.store.windowReads.orderedAssetIDs(
             for: shown.queryDescriptor,
@@ -320,17 +313,26 @@ struct ProjectionEnrichmentCoalescingTests {
 
     // Validates: ARC-018
     /// Copies kept together change what the Duplicates rows hold, never the library's order
-    /// or its options: the change is published as a refresh with neither read again.
-    @Test func aWriteThatCannotChangeTheOrderIsPublishedWithoutReadingIt() async throws {
+    /// or its options: the change is published as a refresh with neither read again. A choice
+    /// is a stack fact (ADR 0052) and what the choices filter selects by, so the order is read
+    /// again; it offers no other type or place, so the options are not.
+    @Test func onlyAWriteThatCanChangeTheOrderReadsItAgain() async throws {
         let window = try await settledWindow()
         defer { window.recording.cancel() }
         let before = await window.reads
         try await window.publish {
             _ = try await window.store.keepCopiesTogether([Array(window.ids.prefix(2))])
         }
-        let after = await window.reads
-        #expect(after == before, "before=\(before) after=\(after)")
+        let kept = await window.reads
+        #expect(kept == before, "before=\(before) kept=\(kept)")
         #expect(await window.recorder.snapshot().last?.mediaGrid.orderedAssetIDs == window.ids)
+
+        try await window.publish {
+            _ = try await window.store.setMediaChoice(.liked, for: [window.ids[0]])
+        }
+        let chosen = await window.reads
+        #expect(chosen.order == kept.order + 1, "kept=\(kept) chosen=\(chosen)")
+        #expect(chosen.options == kept.options, "kept=\(kept) chosen=\(chosen)")
         await window.store.shutdown()
     }
 
@@ -357,22 +359,6 @@ struct ProjectionEnrichmentCoalescingTests {
         }
         try await window.publish {
             _ = await window.store.applyEnrichmentBatch(results)
-        }
-        let after = await window.reads
-        #expect(after.order == before.order + 1, "before=\(before) after=\(after)")
-        #expect(after.options == before.options, "before=\(before) after=\(after)")
-        await window.store.shutdown()
-    }
-
-    // Validates: ARC-018
-    /// A choice is a stack fact (ADR 0052) and what the choices filter selects by, so the order
-    /// is read again; it offers no other type or place, so the options are not.
-    @Test func aStackFactReadsTheOrderAgain() async throws {
-        let window = try await settledWindow()
-        defer { window.recording.cancel() }
-        let before = await window.reads
-        try await window.publish {
-            _ = try await window.store.setMediaChoice(.liked, for: [window.ids[0]])
         }
         let after = await window.reads
         #expect(after.order == before.order + 1, "before=\(before) after=\(after)")

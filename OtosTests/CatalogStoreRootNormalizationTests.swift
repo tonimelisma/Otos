@@ -44,31 +44,10 @@ struct CatalogStoreRootNormalizationTests {
     }
 
     // Validates: ARC-004
-    @Test func startupResolvesSavedSymlinkedRootBeforeScanning() async throws {
-        let fixture = try makeSymlinkedOneDrivePicturesFixture()
-        let databaseURL = fixture.temp.appending(path: "db/catalog.sqlite")
-        let savedSymlinkPath = LibraryRootPath(
-            rawValue: fixture.symlinkedPictures.standardizedFileURL.path(percentEncoded: false)
-        )
-        let resolvedPath = try CatalogPath.normalizedDirectoryPath(for: fixture.pictures)
-        try await writeSavedSymlinkCatalog(databaseURL: databaseURL, rootPath: savedSymlinkPath)
-
-        let store = makeTestStore(
-            location: .databaseFile(databaseURL),
-            scanCadence: .milliseconds(10)
-        )
-        try await store.start()
-
-        let scanned = try await waitForCatalogStoreState(store) { snapshot in
-            !snapshot.isScanning && snapshot.testAssets.map(\.relativePath.rawValue) == ["one.jpg"]
-        }
-        #expect(scanned.libraries.map(\.path) == [resolvedPath])
-        #expect(scanned.testAssets.map(\.relativePath.rawValue) == ["one.jpg"])
-        #expect(try await savedLibraryRootPaths(in: databaseURL) == [resolvedPath.rawValue])
-    }
-
-    // Validates: ARC-004
-    @Test func startupMigratesThumbnailPathsWhenNormalizingSavedRoot() async throws {
+    /// A saved root spelled through a symlink is resolved at startup before it is scanned:
+    /// the catalog and its saved root name the resolved path, and its rows' thumbnails move
+    /// to the names of the resolved path.
+    @Test func startupResolvesSavedSymlinkedRootAndMigratesItsThumbnailPaths() async throws {
         let fixture = try makeSymlinkedOneDrivePicturesFixture()
         let databaseURL = fixture.temp.appending(path: "db/catalog.sqlite")
         let savedSymlinkPath = LibraryRootPath(
@@ -100,9 +79,12 @@ struct CatalogStoreRootNormalizationTests {
         )
         try await store.start()
 
-        _ = try await waitForCatalogStoreState(store) { snapshot in
+        let scanned = try await waitForCatalogStoreState(store) { snapshot in
             !snapshot.isScanning && snapshot.testAssets.map(\.relativePath.rawValue) == ["one.jpg"]
         }
+        #expect(scanned.libraries.map(\.path) == [resolvedPath])
+        #expect(scanned.testAssets.map(\.relativePath.rawValue) == ["one.jpg"])
+        #expect(try await savedLibraryRootPaths(in: databaseURL) == [resolvedPath.rawValue])
         #expect(try await savedAssetThumbnailPaths(in: databaseURL) == [newThumbnail])
         #expect(!FileManager.default.fileExists(
             atPath: thumbnailDirectory.appending(path: oldThumbnail).path(percentEncoded: false)

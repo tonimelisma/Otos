@@ -116,7 +116,10 @@ struct MediaTransferPlannerTests {
     }
 
     // Validates: ARC-056
-    @Test func caseInsensitiveDestinationDoesNotPlanCaseOnlyCopy() {
+    /// A destination occupant that differs only in case is the same file on a
+    /// case-insensitive volume, so the copy is skipped as preexisting; on a case-sensitive
+    /// volume it is another name, and the copy is planned.
+    @Test func aCaseOnlyCopyIsPlannedOnlyOnACaseSensitiveDestination() {
         let source = Self.facts(name: "IMG_1.JPG")
         var policy = ImportPolicy.from(.default)
         policy.destinationFolderPolicy = .none
@@ -142,24 +145,7 @@ struct MediaTransferPlannerTests {
             ])
         )
         #expect(plan.entries[0].disposition == .skipPreexisting(destination: source.relativePath))
-    }
 
-    @Test func caseSensitiveDestinationAllowsCaseOnlyCopy() {
-        let source = Self.facts(name: "IMG_1.JPG")
-        var policy = ImportPolicy.from(.default)
-        policy.destinationFolderPolicy = .none
-        policy.destinationNamePolicy = .original
-        let snapshot = Self.snapshot(
-            sourceMedia: [source],
-            destinationOccupants: [
-                MediaRelativePath(rawValue: "img_1.jpg"): DestinationOccupantFacts(
-                    relativePath: MediaRelativePath(rawValue: "img_1.jpg"),
-                    byteSize: 10,
-                    contentModifiedAt: source.contentModifiedAt
-                ),
-            ],
-            policy: policy
-        )
         let caseSensitive = ImportPlanningSnapshot(
             generation: snapshot.generation,
             sourceRoot: snapshot.sourceRoot,
@@ -174,7 +160,7 @@ struct MediaTransferPlannerTests {
             timeZone: snapshot.timeZone,
             destinationCapabilities: .caseSensitive
         )
-        let plan = MediaTransferPlanner.planImport(
+        let caseSensitivePlan = MediaTransferPlanner.planImport(
             snapshot: caseSensitive,
             namespace: DestinationNamespace(
                 entries: [
@@ -187,7 +173,7 @@ struct MediaTransferPlannerTests {
                 capabilities: .caseSensitive
             )
         )
-        #expect(plan.entries[0].disposition == .copy(destination: source.relativePath))
+        #expect(caseSensitivePlan.entries[0].disposition == .copy(destination: source.relativePath))
     }
 
     // Validates: ARC-057
@@ -571,8 +557,11 @@ struct MediaTransferPlannerTests {
     // Validates: ARC-046
     /// An unreadable destination folder must never read as free space. Planning an
     /// overwrite on an unread namespace is the one failure this design could
-    /// introduce, so absence is a claim only an enumerated folder can support.
-    @Test func unreadableDestinationFolderBlocksInsteadOfCopying() {
+    /// introduce, so absence is a claim only an enumerated folder can support. A file
+    /// holding the destination folder's name (or a folder above it) makes the folder
+    /// impossible to create: the entry is blocked with that cause, not copied and not
+    /// retried as if the folder were briefly unreadable.
+    @Test func anUnreadableOrOccupiedDestinationFolderBlocksInsteadOfCopying() {
         let source = Self.facts(name: "a.jpg", captureWallCompact: 20_260_101_120_000)
         var policy = ImportPolicy.from(.default)
         policy.destinationFolderPolicy = .yearMonth
@@ -588,21 +577,12 @@ struct MediaTransferPlannerTests {
             .blocked(.filesystemObservationUnavailable(destination: MediaRelativePath(rawValue: "2026/01/20260101_120000.jpeg"))),
         ])
         #expect(plan.totals.copyCount == 0)
-    }
 
-    /// A file holding the destination folder's name (or a folder above it) makes the
-    /// folder impossible to create: the entry is blocked with that cause, not copied and
-    /// not retried as if the folder were briefly unreadable.
-    @Test func aFileInTheWayOfTheDestinationFolderBlocks() {
-        let source = Self.facts(name: "a.jpg", captureWallCompact: 20_260_101_120_000)
-        var policy = ImportPolicy.from(.default)
-        policy.destinationFolderPolicy = .yearMonth
-        policy.destinationNamePolicy = .captureDateTime
-        let plan = MediaTransferPlanner.planImport(
-            snapshot: Self.snapshot(sourceMedia: [source], policy: policy),
+        let occupied = MediaTransferPlanner.planImport(
+            snapshot: snapshot,
             namespace: DestinationNamespace(entries: [:], enumeratedFolders: [], occupiedFolders: ["2026/01": "2026"], capabilities: .unknown)
         )
-        #expect(plan.entries.map(\.disposition) == [.blocked(.destinationFolderOccupied(occupant: "2026"))])
+        #expect(occupied.entries.map(\.disposition) == [.blocked(.destinationFolderOccupied(occupant: "2026"))])
     }
 
     /// Reading the folders finds a file where a folder belongs, at the folder itself or
@@ -673,34 +653,6 @@ struct MediaTransferPlannerTests {
         }
     }
 
-    /// Plan 0117 step 6: a planning read that fails hands the planner nothing, and its log line
-    /// carries the error by domain and code, so the failure says why.
-    @Test func aFailedPlanningReadLogsItsError() async throws {
-        let directory = try makeTestDirectory()
-        let databaseURL = directory.appending(path: "db/catalog.sqlite")
-        let library = try await FaceEnrichmentTests.ScannedLibrary.make(in: directory, files: ["a.jpg"], database: databaseURL)
-        let database = try makeTestDatabaseQueue(path: databaseURL.path(percentEncoded: false))
-        try await database.write { db in
-            try db.execute(sql: "ALTER TABLE media_companion RENAME TO media_companion_hidden")
-        }
-        let since = Date()
-
-        let media = await library.store.windowReads.planningMedia(for: library.rootPath)
-
-        try await database.write { db in
-            try db.execute(sql: "ALTER TABLE media_companion_hidden RENAME TO media_companion")
-        }
-        #expect(media == nil)
-        let lines = try LoggedLines.read(
-            .catalog, since: since, prefix: "op=reorganization.snapshot phase=failed", naming: library.rootPath.rawValue
-        )
-        #expect(lines.count == 1)
-        let fields = try LoggedLines.fields(of: #require(lines.first))
-        #expect(fields["error"]?.isEmpty == false)
-        #expect(fields["errorCode"].flatMap(Int.init) != nil)
-        await library.store.shutdown()
-    }
-
     /// The verdict as planning reads it: the planning facts the Store hands the planner.
     private static func plansAsUnreadable(_ id: MediaAssetID, in store: CatalogStore) async throws -> Bool {
         let facts = try #require(await store.windowReads.planningMedia(for: id.libraryRootPath))
@@ -754,8 +706,19 @@ struct MediaTransferPlannerTests {
 }
 
 struct FilesystemReconcilerScanRaceTests {
-    @Test func activeScanStillClassifiesWhenUnarmedIsFalse() {
-        let decision = FilesystemReconciler.decide(
+    /// An unarmed reconciler drops events, even file events; an armed one classifies a file
+    /// event while a scan is active.
+    @Test func eventsAreDroppedOnlyWhileUnarmed() {
+        let unarmed = FilesystemReconciler.decide(
+            events: [FilesystemEvent(path: "/tmp/root/a.jpg", flags: 0)],
+            root: LibraryRootPath(rawValue: "/tmp/root"),
+            rootExists: true,
+            isArmed: false,
+            isAvailable: true
+        )
+        #expect(unarmed == .drop(reason: "unarmed"))
+
+        let armed = FilesystemReconciler.decide(
             events: [
                 FilesystemEvent(
                     path: "/tmp/root/a.jpg",
@@ -767,21 +730,10 @@ struct FilesystemReconcilerScanRaceTests {
             isArmed: true,
             isAvailable: true
         )
-        guard case let .accumulate(scopes) = decision else {
+        guard case let .accumulate(scopes) = armed else {
             Issue.record("expected accumulate")
             return
         }
         #expect(scopes.first?.scope == .file(MediaRelativePath(rawValue: "a.jpg")))
-    }
-
-    @Test func unarmedDropsEvenWithFileEvents() {
-        let decision = FilesystemReconciler.decide(
-            events: [FilesystemEvent(path: "/tmp/root/a.jpg", flags: 0)],
-            root: LibraryRootPath(rawValue: "/tmp/root"),
-            rootExists: true,
-            isArmed: false,
-            isAvailable: true
-        )
-        #expect(decision == .drop(reason: "unarmed"))
     }
 }

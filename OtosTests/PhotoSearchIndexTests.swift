@@ -136,42 +136,38 @@ struct PhotoSearchIndexTests {
         #expect(try await catalog.store.backgroundReads.searchTextCandidates(limit: 10).candidates.count == 2)
     }
 
+    /// How a text reading fails once: Vision's reader lost for the session's process, or one
+    /// recognition failing about its picture.
+    enum TextReadingFailure: CaseIterable, Sendable {
+        case readerLost
+        case recognitionFailed
+    }
+
     // Validates: ENR-028
-    /// A text reading that loses Vision's reader for its session's process ends the pass's
-    /// reading with every still not read owed, and the retry after the backoff reads them in a
-    /// new session: Otos reads text again without a relaunch.
-    @Test func aSessionThatEndsIsReplacedAndTheRetryReadsTheRest() async throws {
+    /// A text reading that fails once leaves what it did not read owed, and the retry after
+    /// the backoff reads it: a recognition that fails about one picture leaves that still owed
+    /// while the pass reads the rest, and one that loses Vision's reader for its session's
+    /// process ends the pass's reading, the retry reading the rest in a new session, so Otos
+    /// reads text again without a relaunch.
+    @Test(arguments: TextReadingFailure.allCases)
+    func aFailedTextReadingStaysOwedAndARetryReadsIt(failure: TextReadingFailure) async throws {
         let catalog = try await makeCatalog()
         try await givePreviews(catalog)
-        let lost = Recognitions(failing: 1, with: SearchReadingTests.readerLostError)
-        let reader = SearchTextReader { RecognizingSession(lost.recognize) }
+        let recognitions = switch failure {
+        case .readerLost: Recognitions(failing: 1, with: SearchReadingTests.readerLostError)
+        case .recognitionFailed: Recognitions(failing: 1, with: NSError(domain: NSCocoaErrorDomain, code: NSFileReadUnknownError))
+        }
+        let reader = SearchTextReader { RecognizingSession(recognitions.recognize) }
         let index = PhotoSearchIndex(
             store: catalog.store, thumbnailDirectory: catalog.thumbnails, vectorDirectory: catalog.vectors, bundle: Bundle(for: CatalogWindowViewModel.self),
             cutoff: .none, backoff: (.zero, .zero), textReader: reader
         )
         await index.start()
         try await waitUntil { try await catalog.store.backgroundReads.searchTextCandidates(limit: 10).candidates.isEmpty }
-        #expect(lost.attempted == 3)
-        #expect(await reader.sessionsStarted == 2)
-        #expect(await index.retriesScheduled > 0)
-        await index.shutdown()
-        await catalog.store.shutdown()
-    }
-
-    // Validates: ENR-028
-    /// A recognition that fails about one picture leaves that still owed and the pass reads
-    /// the rest; a retry reads it again.
-    @Test func aFailedRecognitionStaysOwedAndARetryReadsIt() async throws {
-        let catalog = try await makeCatalog()
-        try await givePreviews(catalog)
-        let once = Recognitions(failing: 1, with: NSError(domain: NSCocoaErrorDomain, code: NSFileReadUnknownError))
-        let index = PhotoSearchIndex(
-            store: catalog.store, thumbnailDirectory: catalog.thumbnails, vectorDirectory: catalog.vectors, bundle: Bundle(for: CatalogWindowViewModel.self),
-            cutoff: .none, backoff: (.zero, .zero), textReader: SearchTextReader { RecognizingSession(once.recognize) }
-        )
-        await index.start()
-        try await waitUntil { try await catalog.store.backgroundReads.searchTextCandidates(limit: 10).candidates.isEmpty }
-        #expect(once.attempted == 3)
+        #expect(recognitions.attempted == 3)
+        if failure == .readerLost {
+            #expect(await reader.sessionsStarted == 2)
+        }
         #expect(await index.retriesScheduled > 0)
         await index.shutdown()
         await catalog.store.shutdown()
@@ -1142,8 +1138,10 @@ struct PhotoSearchIndexTests {
     // Validates: ARC-018
     /// A lap that takes up only a fact the search does not read — a choice the user made,
     /// which reads the order again — publishes from the answer it holds: the index is not
-    /// asked to match again.
-    @Test func aLapWithFactsTheSearchDoesNotReadMatchesNothingAgain() async throws {
+    /// asked to match again. A new thumbnail moves what the index holds: the red photo's
+    /// embedding is stale and read again, its revision moves, and the window asks the index
+    /// to match again.
+    @Test func aLapMatchesAgainOnlyWhenTheIndexMoved() async throws {
         let shown = try await showRedSearch()
         let projection = shown.projection
         let matched = await projection.searchMatchCount
@@ -1159,19 +1157,8 @@ struct PhotoSearchIndexTests {
         #expect(await projection.orderQueryCount > ordered)
         #expect(await shown.index.revision == revision)
         #expect(await projection.searchMatchCount == matched)
-        await shown.tearDown()
-    }
 
-    // Validates: ARC-018
-    /// A new thumbnail moves what the index holds: the red photo's embedding is stale and read
-    /// again, its revision moves, and the window asks the index to match again.
-    @Test func aLapAfterTheIndexMovedMatchesAgain() async throws {
-        let shown = try await showRedSearch()
-        let projection = shown.projection
-        let matched = await projection.searchMatchCount
-        let revision = await shown.index.revision
         let red = try #require(shown.catalog.assets.first { $0.id == shown.catalog.red })
-
         try Self.writeJPEG(
             SearchModelTests.solid(red: 0.9, green: 0, blue: 0),
             to: shown.catalog.thumbnails.appending(path: "red-thumb-2.jpg")

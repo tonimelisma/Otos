@@ -10,42 +10,27 @@ import Testing
 @MainActor
 struct CatalogWindowViewModelShareTests {
     // Validates: APP-036
-    @Test func gridSharesOrderedSelection() {
+    /// The shareable list is the current-item resolver's answer in each mode: the Grid's
+    /// selection in display order, the Loupe's focus alone, and only Compare's active pane.
+    @Test func eachModeSharesItsCurrentTargets() {
         let model = makeShareModel()
         let ids = makeIDs(count: 4)
         model.applyState(shareWindowState(ids: ids))
 
         _ = model.applyGridClick(hit: ids[2], modifiers: [], orderedIDs: ids)
         _ = model.applyGridClick(hit: ids[0], modifiers: [.command], orderedIDs: ids)
-
         #expect(model.currentTargetFileURLs == [ids[0].fileURL, ids[2].fileURL])
-    }
 
-    // Validates: APP-036
-    @Test func loupeSharesFocusedAsset() {
-        let model = makeShareModel()
-        let ids = makeIDs(count: 3)
-        model.applyState(shareWindowState(ids: ids))
-        model.selectAll()
-        #expect(model.currentTargetFileURLs.count == 3)
-
-        model.openLoupe(id: ids[1])
-
-        #expect(model.currentTargetFileURLs == [ids[1].fileURL])
-    }
-
-    // Validates: APP-036
-    @Test func compareSharesActivePane() {
-        let model = makeShareModel()
-        let ids = makeIDs(count: 3)
-        model.applyState(shareWindowState(ids: ids))
-        _ = model.applyGridClick(hit: ids[0], modifiers: [], orderedIDs: ids)
-        _ = model.applyGridClick(hit: ids[2], modifiers: [.command], orderedIDs: ids)
         model.enterCompare()
-
         #expect(model.currentTargetFileURLs == [ids[2].fileURL])
         model.activateComparePane(.left)
         #expect(model.currentTargetFileURLs == [ids[0].fileURL])
+        model.exitToGrid()
+
+        model.selectAll()
+        #expect(model.currentTargetFileURLs.count == 4)
+        model.openLoupe(id: ids[1])
+        #expect(model.currentTargetFileURLs == [ids[1].fileURL])
     }
 
     // Validates: APP-036

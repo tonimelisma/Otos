@@ -37,37 +37,30 @@ struct CatalogFilterOptionsTests {
     }
 
     // Validates: APP-013
-    @Test func selectingAWholeKindReplacesItsChildFileTypes() {
+    /// A kind and its file types are one choice: selecting a whole kind replaces its chosen
+    /// file types, removing one file type from a whole kind leaves its other file types, and
+    /// selecting every file type of a kind selects the kind.
+    @Test func aKindAndItsFileTypesAreOneChoice() {
         let options = filterOptions()
         let formatOnly = MediaFilter.all.settingFileType(jpeg, kind: .image, included: true, options: options)
-
         #expect(formatOnly.kinds.isEmpty)
         #expect(formatOnly.fileTypes == [FilterFileType(kind: .image, format: jpeg)])
 
         let allImages = formatOnly.settingKind(.image, included: true)
         #expect(allImages.kinds == [.image])
         #expect(allImages.fileTypes.isEmpty)
-    }
 
-    @Test func removingOneFileTypeFromAWholeKindProducesTheExpectedMixedSubset() {
-        let allImages = MediaFilter(kinds: [.image])
-
-        let withoutJPEG = allImages.settingFileType(jpeg, kind: .image, included: false, options: filterOptions())
-
+        let withoutJPEG = MediaFilter(kinds: [.image]).settingFileType(jpeg, kind: .image, included: false, options: options)
         #expect(withoutJPEG.kinds.isEmpty)
         #expect(withoutJPEG.fileTypes == [
             FilterFileType(kind: .image, format: MediaFormatToken(rawValue: "HEIF")),
             FilterFileType(kind: .image, format: MediaFormatToken(rawValue: "PNG")),
         ])
-    }
 
-    @Test func selectingEveryFileTypeOfAKindSelectsTheKind() {
-        let options = filterOptions()
-        let filter = ["HEIF", "JPEG", "PNG"].reduce(MediaFilter.all) { filter, name in
+        let everyFileType = ["HEIF", "JPEG", "PNG"].reduce(MediaFilter.all) { filter, name in
             filter.settingFileType(MediaFormatToken(rawValue: name), kind: .image, included: true, options: options)
         }
-
-        #expect(filter == MediaFilter(kinds: [.image]))
+        #expect(everyFileType == MediaFilter(kinds: [.image]))
     }
 
     // Validates: APP-025

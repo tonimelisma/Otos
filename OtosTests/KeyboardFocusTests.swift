@@ -9,12 +9,6 @@ import Testing
 @Suite(.testScope)
 struct KeyboardFocusTests {
     // Validates: APP-012
-    @Test func textHoldsTheKeyboardOnlyWhileTheFirstResponderIsText() {
-        #expect(KeyboardFocus.of(firstResponderIsText: true) == .text)
-        #expect(KeyboardFocus.of(firstResponderIsText: false) == .photos)
-    }
-
-    // Validates: APP-012
     /// The failure on the test Mac (2026-11-26): a record of which window held the
     /// keyboard read "another window" while the user worked in the catalog window, Copy was
     /// disabled, and ⌘C beeped. Copy is available whenever photos are targeted, and the

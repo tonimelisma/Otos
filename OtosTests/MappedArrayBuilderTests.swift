@@ -36,7 +36,9 @@ struct MappedArrayBuilderTests {
     }
 
     // Validates: ARC-071
-    @Test func aBuildGivesTheAppendedElementsInOrderAtTheirLength() {
+    /// A build gives the appended elements in order in an array of their count, at every size
+    /// around its chunk boundary; a collect gives what its transform keeps, in order.
+    @Test func aBuildOrCollectGivesTheElementsInOrderAtTheirLength() {
         for count in [0, 1, 511, 512, 513, 100_000] {
             var builder = MappedArrayBuilder<String>()
             for index in 0 ..< count {
@@ -46,9 +48,7 @@ struct MappedArrayBuilderTests {
             let built = builder.finish()
             #expect(built == (0 ..< count).map { "path/\($0).jpg" })
         }
-    }
 
-    @Test func aCollectLeavesOutWhatItsTransformRejects() {
         let kept = MappedArrayBuilder.collect(0 ..< 10000) { $0.isMultiple(of: 3) ? $0 * 2 : nil }
         #expect(kept == (0 ..< 10000).filter { $0.isMultiple(of: 3) }.map { $0 * 2 })
     }

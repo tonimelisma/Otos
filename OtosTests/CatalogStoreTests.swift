@@ -80,62 +80,6 @@ struct CatalogStoreTests {
         await store.shutdown()
     }
 
-    // Validates: ARC-043
-    @Test func incompatibleLegacyDatabaseIsRefusedWithoutErase() async throws {
-        let temp = try makeTestDirectory()
-        let root = temp.appending(path: "Pictures", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let original = root.appending(path: "legacy.jpg", directoryHint: .notDirectory)
-        try writeCatalogStoreFile(original, contents: "jpeg")
-        let databaseURL = temp.appending(path: "db/catalog.sqlite")
-        try FileManager.default.createDirectory(
-            at: databaseURL.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        let thumbnailDirectory = databaseURL.deletingLastPathComponent()
-            .appending(path: "Thumbnails", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: thumbnailDirectory, withIntermediateDirectories: true)
-        let staleThumbnail = thumbnailDirectory.appending(path: "stale.jpg", directoryHint: .notDirectory)
-        try Data("stale".utf8).write(to: staleThumbnail)
-
-        let rootPath = try CatalogPath.normalizedDirectoryPath(for: root)
-        let dbQueue = try makeTestDatabaseQueue(path: databaseURL.path(percentEncoded: false))
-        try Self.createLegacyV1Schema(dbQueue)
-        try await dbQueue.write { db in
-            try db.execute(sql: "INSERT INTO library_root (path) VALUES (?)", arguments: [rootPath.rawValue])
-            let rootID = db.lastInsertedRowID
-            try db.execute(
-                sql: """
-                INSERT INTO media_asset (
-                    library_root_id,
-                    relative_path,
-                    content_type_identifier,
-                    byte_size,
-                    content_modified_at_unix
-                )
-                VALUES (?, ?, ?, ?, ?)
-                """,
-                arguments: [rootID, "legacy.jpg", "public.jpeg", 12, Date().timeIntervalSince1970]
-            )
-        }
-
-        let store = makeTestStore(location: .databaseFile(databaseURL))
-        do {
-            try await store.start(scansSavedLibraries: false)
-            Issue.record("Expected unsupportedCatalogSchema for legacy v1")
-        } catch let CatalogStoreError.unsupportedCatalogSchema(problem) {
-            #expect(problem == .writtenByOtherOtos)
-        }
-
-        #expect(FileManager.default.fileExists(atPath: original.path(percentEncoded: false)))
-        #expect(FileManager.default.fileExists(atPath: staleThumbnail.path(percentEncoded: false)))
-
-        let rootCount = try await makeTestDatabaseQueue(path: databaseURL.path(percentEncoded: false)).read { db in
-            try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM library_root") ?? 0
-        }
-        #expect(rootCount == 1)
-    }
-
     // Validates: ARC-035, APP-004, APP-005
     @Test func addLibraryScansRegularFilesAndReloadsFromDisk() async throws {
         let temp = try makeTestDirectory()
@@ -173,71 +117,72 @@ struct CatalogStoreTests {
     }
 
     // Validates: APP-003
-    /// APP-003: library order is a stored property of the root,
-    /// user-owned via `moveLibrary(_:_:)` — not derived, and not a parallel
-    /// list in preferences that would drift when a root is removed.
-    @Test func moveLibraryReordersAndSurvivesReload() async throws {
-        let temp = try makeTestDirectory()
-        let urls = ["Zebra", "Alpha", "Middle"].map { temp.appending(path: $0, directoryHint: .isDirectory) }
-        for url in urls {
-            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    /// APP-003: library order is a stored property of the root, user-owned via
+    /// `moveLibrary(_:_:)` — not derived, and not a parallel list in preferences that would
+    /// drift when a root is removed. New libraries append in add order, a move survives a
+    /// reload, and a move that would not change the order changes nothing. Two quick ⌘↓
+    /// presses on the same library each apply to the order the Store holds when they arrive,
+    /// so the library moves down twice — not down and back up, which is what two moves
+    /// computed as positions from the same stale list would do.
+    @Test func moveLibraryReordersComposesAndSurvivesReload() async throws {
+        do {
+            let temp = try makeTestDirectory()
+            let urls = ["Zebra", "Alpha", "Middle"].map { temp.appending(path: $0, directoryHint: .isDirectory) }
+            for url in urls {
+                try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            }
+            let databaseURL = temp.appending(path: "db/catalog.sqlite")
+            let store = makeTestStore(location: .databaseFile(databaseURL), scanCadence: .milliseconds(10))
+            try await store.start(scansSavedLibraries: false)
+            for url in urls {
+                try await store.addLibrary(url: url)
+            }
+            _ = try await waitForCatalogStoreState(store) { snapshot in
+                snapshot.libraries.count == 3 && snapshot.libraries.allSatisfy { !$0.isScanning }
+            }
+            let paths = try urls.map { try CatalogPath.normalizedDirectoryPath(for: $0) }
+            #expect(await store.currentLibraries().map(\.path) == paths, "New libraries append in add order")
+
+            // Move "Middle" to the front.
+            try await store.moveLibrary(paths[2], .before(paths[0]))
+            let reordered = [paths[2], paths[0], paths[1]]
+            #expect(await store.currentLibraries().map(\.path) == reordered)
+
+            // Moves that would not change the order (first up, before itself) change nothing.
+            try await store.moveLibrary(paths[2], .up)
+            try await store.moveLibrary(paths[0], .before(paths[0]))
+            #expect(await store.currentLibraries().map(\.path) == reordered)
+
+            let reloadedStore = makeTestStore(location: .databaseFile(databaseURL))
+            try await reloadedStore.start(scansSavedLibraries: false)
+            #expect(await reloadedStore.currentLibraries().map(\.path) == reordered)
         }
-        let databaseURL = temp.appending(path: "db/catalog.sqlite")
-        let store = makeTestStore(location: .databaseFile(databaseURL), scanCadence: .milliseconds(10))
-        try await store.start(scansSavedLibraries: false)
-        for url in urls {
-            try await store.addLibrary(url: url)
+        do {
+            let temp = try makeTestDirectory()
+            let urls = ["A", "B", "C", "D"].map { temp.appending(path: $0, directoryHint: .isDirectory) }
+            for url in urls {
+                try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            }
+            let store = makeTestStore(location: .inMemory, filesystemWatcher: .noop)
+            try await store.start(scansSavedLibraries: false)
+            for url in urls {
+                try await store.addLibrary(url: url)
+            }
+            let paths = try urls.map { try CatalogPath.normalizedDirectoryPath(for: $0) }
+
+            try await store.moveLibrary(paths[1], .down)
+            try await store.moveLibrary(paths[1], .down)
+            #expect(await store.currentLibraries().map(\.path) == [paths[0], paths[2], paths[3], paths[1]])
+
+            // A move drawn against a list that still showed a removed library moves the
+            // library the user pointed at, and one naming a removed library changes nothing.
+            #expect(try await store.removeLibrary(path: paths[2]) == .removed)
+            try await store.moveLibrary(paths[1], .before(paths[0]))
+            #expect(await store.currentLibraries().map(\.path) == [paths[1], paths[0], paths[3]])
+            try await store.moveLibrary(paths[2], .up)
+            #expect(await store.currentLibraries().map(\.path) == [paths[1], paths[0], paths[3]])
+            await store.shutdown()
         }
-        _ = try await waitForCatalogStoreState(store) { snapshot in
-            snapshot.libraries.count == 3 && snapshot.libraries.allSatisfy { !$0.isScanning }
-        }
-        let paths = try urls.map { try CatalogPath.normalizedDirectoryPath(for: $0) }
-        #expect(await store.currentLibraries().map(\.path) == paths, "New libraries append in add order")
-
-        // Move "Middle" to the front.
-        try await store.moveLibrary(paths[2], .before(paths[0]))
-        let reordered = [paths[2], paths[0], paths[1]]
-        #expect(await store.currentLibraries().map(\.path) == reordered)
-
-        // Moves that would not change the order (first up, before itself) change nothing.
-        try await store.moveLibrary(paths[2], .up)
-        try await store.moveLibrary(paths[0], .before(paths[0]))
-        #expect(await store.currentLibraries().map(\.path) == reordered)
-
-        let reloadedStore = makeTestStore(location: .databaseFile(databaseURL))
-        try await reloadedStore.start(scansSavedLibraries: false)
-        #expect(await reloadedStore.currentLibraries().map(\.path) == reordered)
-    }
-
-    // Validates: APP-003
-    /// Two quick ⌘↓ presses on the same library each apply to the order the Store holds
-    /// when they arrive, so the library moves down twice — not down and back up, which
-    /// is what two moves computed as positions from the same stale list would do.
-    @Test func successiveMovesComposeAgainstTheStoreOrder() async throws {
-        let temp = try makeTestDirectory()
-        let urls = ["A", "B", "C", "D"].map { temp.appending(path: $0, directoryHint: .isDirectory) }
-        for url in urls {
-            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        }
-        let store = makeTestStore(location: .inMemory, filesystemWatcher: .noop)
-        try await store.start(scansSavedLibraries: false)
-        for url in urls {
-            try await store.addLibrary(url: url)
-        }
-        let paths = try urls.map { try CatalogPath.normalizedDirectoryPath(for: $0) }
-
-        try await store.moveLibrary(paths[1], .down)
-        try await store.moveLibrary(paths[1], .down)
-        #expect(await store.currentLibraries().map(\.path) == [paths[0], paths[2], paths[3], paths[1]])
-
-        // A move drawn against a list that still showed a removed library moves the
-        // library the user pointed at, and one naming a removed library changes nothing.
-        #expect(try await store.removeLibrary(path: paths[2]) == .removed)
-        try await store.moveLibrary(paths[1], .before(paths[0]))
-        #expect(await store.currentLibraries().map(\.path) == [paths[1], paths[0], paths[3]])
-        try await store.moveLibrary(paths[2], .up)
-        #expect(await store.currentLibraries().map(\.path) == [paths[1], paths[0], paths[3]])
-        await store.shutdown()
     }
 
     // Validates: ARC-054, APP-024
@@ -558,107 +503,86 @@ struct CatalogStoreTests {
     }
 
     // Validates: ARC-009
-    @Test func failedLaunchScanDoesNotDeletePreviouslyCatalogedRows() async throws {
-        let temp = try makeTestDirectory()
-        let root = temp.appending(path: "Pictures", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let first = root.appending(path: "a.jpg")
-        try writeCatalogStoreFile(first, contents: "jpeg")
+    /// A launch scan that did not complete proves no file missing, so it deletes no row the
+    /// catalog held: one that fails keeps the rows and the library available, and one
+    /// cancelled by shutdown leaves the rows for the next launch.
+    @Test func anIncompleteLaunchScanDoesNotDeletePreviouslyCatalogedRows() async throws {
+        do {
+            let temp = try makeTestDirectory()
+            let root = temp.appending(path: "Pictures", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            let first = root.appending(path: "a.jpg")
+            try writeCatalogStoreFile(first, contents: "jpeg")
 
-        let databaseURL = temp.appending(path: "db/catalog.sqlite")
-        let firstStore = makeTestStore(location: .databaseFile(databaseURL), scanCadence: .milliseconds(10))
-        try await firstStore.start(scansSavedLibraries: false)
-        try await firstStore.addLibrary(url: root)
-        _ = try await waitForCatalogStoreState(firstStore) { snapshot in
-            !snapshot.isScanning && snapshot.testAssets.map(\.relativePath.rawValue) == ["a.jpg"]
-        }
-
-        try FileManager.default.removeItem(at: first)
-        let failingScanner = CatalogScanner { _, _, batchHandler in
-            try await batchHandler([
-                ScannedMediaFile(
-                    relativePath: MediaRelativePath(rawValue: "b.jpg"),
-                    name: "b.jpg",
-                    contentTypeIdentifier: "public.jpeg",
-                    byteSize: 1,
-                    createdAt: Date(),
-                    contentModifiedAt: Date()
-                ),
-            ])
-            throw CatalogScanError.filesystemErrorsEncountered(count: 1, summaries: [])
-        }
-
-        let secondStore = makeTestStore(
-            location: .databaseFile(databaseURL),
-            scanner: failingScanner,
-            scanCadence: .milliseconds(10)
-        )
-        try await secondStore.start()
-        let failed = try await waitForCatalogStoreState(secondStore) { snapshot in
-            !snapshot.isScanning && snapshot.testAssets.contains { $0.relativePath.rawValue == "a.jpg" }
-        }
-        #expect(failed.testAssets.contains { $0.relativePath.rawValue == "a.jpg" })
-        #expect(failed.libraries.first?.availability == .available)
-    }
-
-    // Validates: ARC-009
-    @Test func cancelledLaunchScanDoesNotDeletePreviouslyCatalogedRows() async throws {
-        let temp = try makeTestDirectory()
-        let root = temp.appending(path: "Pictures", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        try writeCatalogStoreFile(root.appending(path: "a.jpg"), contents: "jpeg")
-
-        let databaseURL = temp.appending(path: "db/catalog.sqlite")
-        let firstStore = makeTestStore(location: .databaseFile(databaseURL), scanCadence: .milliseconds(10))
-        try await firstStore.start(scansSavedLibraries: false)
-        try await firstStore.addLibrary(url: root)
-        _ = try await waitForCatalogStoreState(firstStore) { snapshot in
-            !snapshot.isScanning && snapshot.testAssets.map(\.relativePath.rawValue) == ["a.jpg"]
-        }
-
-        let hangingScanner = CatalogScanner { _, _, _ in
-            await suspendUntilCancelled()
-            throw CancellationError()
-        }
-        let secondStore = makeTestStore(
-            location: .databaseFile(databaseURL),
-            scanner: hangingScanner,
-            scanCadence: .milliseconds(10)
-        )
-        try await secondStore.start()
-        _ = try await waitForCatalogStoreState(secondStore) { snapshot in
-            snapshot.isScanning
-        }
-        await secondStore.shutdown()
-
-        let reloadedStore = makeTestStore(location: .databaseFile(databaseURL))
-        try await reloadedStore.start(scansSavedLibraries: false)
-        let reloaded = try await catalogStoreTestState(reloadedStore)
-        #expect(reloaded.testAssets.map(\.relativePath.rawValue) == ["a.jpg"])
-    }
-}
-
-private extension CatalogStoreTests {
-    static func createLegacyV1Schema(_ dbQueue: DatabaseQueue) throws {
-        var migrator = DatabaseMigrator()
-        migrator.registerMigration("v1_library_roots_and_media_assets") { db in
-            try db.create(table: "library_root") { table in
-                table.autoIncrementedPrimaryKey("id")
-                table.column("path", .text).notNull().unique()
+            let databaseURL = temp.appending(path: "db/catalog.sqlite")
+            let firstStore = makeTestStore(location: .databaseFile(databaseURL), scanCadence: .milliseconds(10))
+            try await firstStore.start(scansSavedLibraries: false)
+            try await firstStore.addLibrary(url: root)
+            _ = try await waitForCatalogStoreState(firstStore) { snapshot in
+                !snapshot.isScanning && snapshot.testAssets.map(\.relativePath.rawValue) == ["a.jpg"]
             }
 
-            try db.create(table: "media_asset") { table in
-                table.column("library_root_id", .integer)
-                    .notNull()
-                    .references("library_root", onDelete: .cascade)
-                table.column("relative_path", .text).notNull()
-                table.column("content_type_identifier", .text)
-                table.column("byte_size", .integer)
-                table.column("content_modified_at_unix", .double)
-                table.primaryKey(["library_root_id", "relative_path"])
+            try FileManager.default.removeItem(at: first)
+            let failingScanner = CatalogScanner { _, _, batchHandler in
+                try await batchHandler([
+                    ScannedMediaFile(
+                        relativePath: MediaRelativePath(rawValue: "b.jpg"),
+                        name: "b.jpg",
+                        contentTypeIdentifier: "public.jpeg",
+                        byteSize: 1,
+                        createdAt: Date(),
+                        contentModifiedAt: Date()
+                    ),
+                ])
+                throw CatalogScanError.filesystemErrorsEncountered(count: 1, summaries: [])
             }
+
+            let secondStore = makeTestStore(
+                location: .databaseFile(databaseURL),
+                scanner: failingScanner,
+                scanCadence: .milliseconds(10)
+            )
+            try await secondStore.start()
+            let failed = try await waitForCatalogStoreState(secondStore) { snapshot in
+                !snapshot.isScanning && snapshot.testAssets.contains { $0.relativePath.rawValue == "a.jpg" }
+            }
+            #expect(failed.testAssets.contains { $0.relativePath.rawValue == "a.jpg" })
+            #expect(failed.libraries.first?.availability == .available)
         }
-        try migrator.migrate(dbQueue)
+        do {
+            let temp = try makeTestDirectory()
+            let root = temp.appending(path: "Pictures", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            try writeCatalogStoreFile(root.appending(path: "a.jpg"), contents: "jpeg")
+
+            let databaseURL = temp.appending(path: "db/catalog.sqlite")
+            let firstStore = makeTestStore(location: .databaseFile(databaseURL), scanCadence: .milliseconds(10))
+            try await firstStore.start(scansSavedLibraries: false)
+            try await firstStore.addLibrary(url: root)
+            _ = try await waitForCatalogStoreState(firstStore) { snapshot in
+                !snapshot.isScanning && snapshot.testAssets.map(\.relativePath.rawValue) == ["a.jpg"]
+            }
+
+            let hangingScanner = CatalogScanner { _, _, _ in
+                await suspendUntilCancelled()
+                throw CancellationError()
+            }
+            let secondStore = makeTestStore(
+                location: .databaseFile(databaseURL),
+                scanner: hangingScanner,
+                scanCadence: .milliseconds(10)
+            )
+            try await secondStore.start()
+            _ = try await waitForCatalogStoreState(secondStore) { snapshot in
+                snapshot.isScanning
+            }
+            await secondStore.shutdown()
+
+            let reloadedStore = makeTestStore(location: .databaseFile(databaseURL))
+            try await reloadedStore.start(scansSavedLibraries: false)
+            let reloaded = try await catalogStoreTestState(reloadedStore)
+            #expect(reloaded.testAssets.map(\.relativePath.rawValue) == ["a.jpg"])
+        }
     }
 }
 

@@ -11,7 +11,9 @@ struct ScanLeaseControllerTests {
     }
 
     // Validates: ARC-003
-    @Test func enqueueSkipsActiveAndDuplicatePendingPaths() {
+    /// An enqueue skips the path being scanned and paths already pending, and appends the
+    /// rest in order; a front-priority enqueue goes to the head of the queue.
+    @Test func enqueueSkipsActiveAndDuplicatePendingPathsAndFrontGoesFirst() {
         var controller = ScanLeaseController()
         let active = controller.makeActiveScan(rootPath: pathA, rootRowID: 1)
         controller.beginFilesystemScan(active, lane: .fixedLibraries)
@@ -24,13 +26,11 @@ struct ScanLeaseControllerTests {
         controller.enqueue([pathA], knownRoots: knownRoots([pathA, pathB]))
         controller.enqueue([pathA], knownRoots: knownRoots([pathA, pathB]))
         #expect(controller.pendingScanPaths == [pathB, pathA])
-    }
 
-    @Test func enqueueFrontPriorityInsertsAtHead() {
-        var controller = ScanLeaseController()
-        controller.enqueue([pathA], knownRoots: knownRoots([pathA, pathB]))
-        controller.enqueue([pathB], priority: .front, knownRoots: knownRoots([pathA, pathB]))
-        #expect(controller.pendingScanPaths == [pathB, pathA])
+        var front = ScanLeaseController()
+        front.enqueue([pathA], knownRoots: knownRoots([pathA, pathB]))
+        front.enqueue([pathB], priority: .front, knownRoots: knownRoots([pathA, pathB]))
+        #expect(front.pendingScanPaths == [pathB, pathA])
     }
 
     @Test func ownsMatchesFilesystemAndDeviceLeases() {

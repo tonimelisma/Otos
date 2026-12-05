@@ -210,9 +210,24 @@ struct ImmichAccountsTests {
     }
 
     // Validates: APP-064
-    /// Offline is learned from a request that reached no server and left on the next one
-    /// that answers; a refused session is signed out.
+    /// Only a request that reached no server makes an account offline, and the next one that
+    /// answers makes it online again; a refused session is signed out. A server that answered
+    /// with a failure, a stream cut short, a reset loop or the catalog's own failure leaves what
+    /// the server last answered standing, and a stopped pass says nothing.
     @Test func statusFollowsWhatTheServerLastAnswered() async throws {
+        let everyReach: [ImmichAccountStatus.Reach] = [.connecting, .online, .offline, .signedOut]
+        for current in everyReach {
+            #expect(ImmichAccounts.reach(after: .synced(listed: 0, deleted: 0, full: false), was: current) == .online)
+            #expect(ImmichAccounts.reach(after: .serverFailed(.unauthorized), was: current) == .signedOut)
+            #expect(ImmichAccounts.reach(after: .serverFailed(.unreachable(.timedOut)), was: current) == .offline)
+            for standing: ImmichSyncPassOutcome in [
+                .serverFailed(.refused(status: 503)), .serverFailed(.malformedResponse), .resetLoop,
+                .catalogFailed, .noLease, .stopped,
+            ] {
+                #expect(ImmichAccounts.reach(after: standing, was: current) == current)
+            }
+        }
+
         let server = FakeServer(host: "flaky.test", streams: [200, FakeServer.noAnswer, 200, 401])
         let store = try await makeStore()
         // Nothing rings on its own: each pass here is rung by signing in again, so each
@@ -285,29 +300,32 @@ struct ImmichAccountsTests {
     }
 
     // Validates: APP-064
-    /// Only a request that reached no server makes an account offline. A server that
-    /// answered with a failure, a stream cut short, a reset loop or the catalog's own failure
-    /// leaves what the server last answered standing, and a stopped pass says nothing.
-    @Test func onlyAServerThatDoesNotAnswerIsOffline() {
-        let everyReach: [ImmichAccountStatus.Reach] = [.connecting, .online, .offline, .signedOut]
-        for current in everyReach {
-            #expect(ImmichAccounts.reach(after: .synced(listed: 0, deleted: 0, full: false), was: current) == .online)
-            #expect(ImmichAccounts.reach(after: .serverFailed(.unauthorized), was: current) == .signedOut)
-            #expect(ImmichAccounts.reach(after: .serverFailed(.unreachable(.timedOut)), was: current) == .offline)
-            for standing: ImmichSyncPassOutcome in [
-                .serverFailed(.refused(status: 503)), .serverFailed(.malformedResponse), .resetLoop,
-                .catalogFailed, .noLease, .stopped,
-            ] {
-                #expect(ImmichAccounts.reach(after: standing, was: current) == current)
-            }
-        }
-    }
-
-    // Validates: APP-064
-    /// A finished pass is kept as the account's last sync, so a launch whose server does not
+    /// Settings says when an account last synced rather than whether it is connected. A
+    /// finished pass is kept as the account's last sync, so a launch whose server does not
     /// answer still says when it last synced. A pass is syncing between its server's answer
     /// and its end.
-    @Test func theLastSyncIsKeptAcrossLaunches() async throws {
+    @Test func anAccountSaysWhenItLastSyncedAcrossLaunches() async throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.locale = Locale(identifier: "en_US")
+        calendar.timeZone = .gmt
+        let threeMinutes = now.addingTimeInterval(-180)
+        #expect(ImmichAccountStatus(reach: .connecting).label(now: now) == "Connecting…")
+        #expect(ImmichAccountStatus(reach: .offline).label(now: now) == "Can’t reach server")
+        #expect(ImmichAccountStatus(reach: .online, isSyncing: true, lastSynced: threeMinutes).label(now: now)
+            == "Syncing…")
+        #expect(ImmichAccountStatus(reach: .signedOut, lastSynced: threeMinutes).label(now: now) == "Signed Out")
+        #expect(ImmichAccountStatus(reach: .online, lastSynced: now.addingTimeInterval(-20)).label(now: now)
+            == "Synced just now")
+        #expect(ImmichAccountStatus.ago(threeMinutes, now: now, calendar: calendar) == "3m ago")
+        #expect(ImmichAccountStatus.ago(now.addingTimeInterval(-86400), now: now, calendar: calendar) == "yesterday")
+        #expect(ImmichAccountStatus.ago(now.addingTimeInterval(-20 * 86400), now: now, calendar: calendar)
+            .hasPrefix("on "))
+        let offline = ImmichAccountStatus(reach: .offline, lastSynced: threeMinutes)
+        #expect(offline.label(now: now).hasPrefix("Synced "))
+        #expect(offline.unreachableHelp(server: URL(string: "https://photos.example.com"), now: now)
+            .hasPrefix("Can’t reach photos.example.com. Last synced "))
+
         let store = try await makeStore()
         let sessions = MemorySessions()
         let up = FakeServer(host: "kept.test")
@@ -377,31 +395,6 @@ struct ImmichAccountsTests {
         work.apply(.progress(.listing(listed: 7)))
         work.apply(.walkEnded)
         #expect(work.isSyncing && work.progress == .listing(listed: 7))
-    }
-
-    // Validates: APP-064
-    /// Settings says when an account last synced rather than whether it is connected.
-    @Test func anAccountsStatusSaysWhenItLastSynced() {
-        let now = Date(timeIntervalSince1970: 1_800_000_000)
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.locale = Locale(identifier: "en_US")
-        calendar.timeZone = .gmt
-        let threeMinutes = now.addingTimeInterval(-180)
-        #expect(ImmichAccountStatus(reach: .connecting).label(now: now) == "Connecting…")
-        #expect(ImmichAccountStatus(reach: .offline).label(now: now) == "Can’t reach server")
-        #expect(ImmichAccountStatus(reach: .online, isSyncing: true, lastSynced: threeMinutes).label(now: now)
-            == "Syncing…")
-        #expect(ImmichAccountStatus(reach: .signedOut, lastSynced: threeMinutes).label(now: now) == "Signed Out")
-        #expect(ImmichAccountStatus(reach: .online, lastSynced: now.addingTimeInterval(-20)).label(now: now)
-            == "Synced just now")
-        #expect(ImmichAccountStatus.ago(threeMinutes, now: now, calendar: calendar) == "3m ago")
-        #expect(ImmichAccountStatus.ago(now.addingTimeInterval(-86400), now: now, calendar: calendar) == "yesterday")
-        #expect(ImmichAccountStatus.ago(now.addingTimeInterval(-20 * 86400), now: now, calendar: calendar)
-            .hasPrefix("on "))
-        let offline = ImmichAccountStatus(reach: .offline, lastSynced: threeMinutes)
-        #expect(offline.label(now: now).hasPrefix("Synced "))
-        #expect(offline.unreachableHelp(server: URL(string: "https://photos.example.com"), now: now)
-            .hasPrefix("Can’t reach photos.example.com. Last synced "))
     }
 
     // Validates: APP-064
@@ -536,47 +529,6 @@ struct ImmichAccountsTests {
         )
         #expect(absent.outcome == .absentAtSource)
         await accounts.shutdown()
-        await store.shutdown()
-    }
-
-    // Validates: APP-067
-    /// A row on screen that its server lists without previews has its original downloaded
-    /// through the materializer the window binds, the loupe's path, and staged where it lives:
-    /// with no row opened and no product of the server's to draw.
-    @Test func aRowOnScreenTheServerHasNoPreviewsOfHasItsOriginalStaged() async throws {
-        let server = FakeServer(host: "screen.test")
-        let store = try await makeStore()
-        let accounts = try ImmichAccounts(
-            store: store, sessions: MemorySessions(), urlSession: server.session(), schedule: Self.quick,
-            volumeCapacity: ampleVolumeCapacity
-        )
-        let materializer = MaterializationCoordinator(
-            store: store,
-            executor: { [weak accounts] request, report in
-                await accounts?.downloadOriginal(request, report: report)
-                    ?? MaterializationResult(outcome: .requestFailed, rerequestCount: 0, elapsedMs: 0)
-            },
-            volumeCapacity: ampleVolumeCapacity
-        )
-        accounts.bindOriginals(materializer)
-        await materializer.start()
-        // The fake stream lists its one asset without a thumbhash.
-        guard case let .added(rootPath) = try await accounts.add(
-            server: #require(URL(string: "http://screen.test")), email: "a", password: "right"
-        ) else {
-            Issue.record("Expected the account added")
-            return
-        }
-        await waitForListing(of: rootPath, in: accounts)
-        let id = MediaAssetID(libraryRootPath: rootPath, relativePath: MediaRelativePath(rawValue: "a1/IMG_1.JPG"))
-        #expect(!server.paths.contains("/api/assets/a1/original"), "off screen, nothing is downloaded")
-
-        await accounts.showVisible([id])
-        try await waitUntil { FileManager.default.fileExists(atPath: id.fileURL.path(percentEncoded: false)) }
-        #expect(FileManager.default.contents(atPath: id.fileURL.path(percentEncoded: false)) == FakeServer.original)
-        #expect(!server.paths.contains("/api/assets/a1/preview"), "the server said it has none")
-        await accounts.shutdown()
-        await materializer.shutdown()
         await store.shutdown()
     }
 

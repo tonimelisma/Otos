@@ -83,12 +83,28 @@ struct LoupeVideoPreparationTests {
     }
 
     // Validates: APP-020
-    @Test func focusingAVideoPreparesItPausedWithoutAClick() async throws {
+    /// Opening a video prepares it, paused, with no click: from the frame it is opened in, once
+    /// its kind is known, the pane shows its wait rather than a poster that looks finished, and
+    /// the prepared video is the one opened.
+    @Test func focusingAVideoPreparesItPausedWithoutAClickShowingItsWait() async throws {
         let (store, id) = try await makeVideoCatalog()
-        let model = await makeModel(store: store, previewOutcome: .unavailable)
+        let source = HeldVideoSource(failsFirst: false)
+        let model = await makeModel(
+            store: store,
+            previewOutcome: .unavailable,
+            videoLoader: VideoPreviewLoader(status: source.status, materializationRequester: source.requester)
+        )
         model.applyState(makeLoupeVideoState(orderedIDs: [id]))
 
         model.openLoupe(id: id)
+        await source.gate.waitForArrivals(1)
+        #expect(model.loupeVideo == .preparing(id))
+        #expect(PanePresentation.overlay(
+            paneID: id, isDownloading: false, video: model.loupeVideo.map { ($0.id, $0.phase) },
+            transfers: model.paneTransfers
+        ) == .waiting(nil))
+
+        await source.gate.open()
         try await waitForVideoState(model)
 
         // No Try Again anywhere in this test: opening was enough.
@@ -137,31 +153,6 @@ struct LoupeVideoPreparationTests {
         try await waitForVideoState(model)
         #expect(model.loupeVideoState?.id == id)
         #expect(source.attempts == 2)
-    }
-
-    // Validates: APP-020
-    /// Opening a video shows its wait from the frame it is opened in, once its kind is
-    /// known, rather than a poster that looks finished.
-    @Test func aVideoBeingPreparedIsShownAsAWait() async throws {
-        let (store, id) = try await makeVideoCatalog()
-        let source = HeldVideoSource(failsFirst: false)
-        let model = await makeModel(
-            store: store,
-            previewOutcome: .unavailable,
-            videoLoader: VideoPreviewLoader(status: source.status, materializationRequester: source.requester)
-        )
-        model.applyState(makeLoupeVideoState(orderedIDs: [id]))
-
-        model.openLoupe(id: id)
-        await source.gate.waitForArrivals(1)
-        #expect(model.loupeVideo == .preparing(id))
-        #expect(PanePresentation.overlay(
-            paneID: id, isDownloading: false, video: model.loupeVideo.map { ($0.id, $0.phase) },
-            transfers: model.paneTransfers
-        ) == .waiting(nil))
-
-        await source.gate.open()
-        try await waitForVideoState(model)
     }
 }
 
