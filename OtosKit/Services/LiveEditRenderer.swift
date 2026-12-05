@@ -18,6 +18,8 @@ import UniformTypeIdentifiers
 /// An actor whose executor is its own serial queue: development is blocking CPU and GPU
 /// work, and it runs on that queue rather than on a shared executor (ADR 0032 rule 6).
 /// Its state — the open photo and the context — is not `Sendable` and never leaves it.
+/// Each call that develops is counted while it runs (`DevelopCensus`: `edit` for the pane's
+/// renderer, `defaultAuto` for enrichment's reader), so a render lane's develop logs it beside.
 ///
 /// Renders are at the stored preview's size, so the image shown while dragging is the
 /// one the photo's preview will be once the edit is saved, and `RenderedEditImages`
@@ -102,37 +104,56 @@ actor LiveEditRenderer {
         queue.asUnownedSerialExecutor()
     }
 
+    /// The name its develops are counted under (`DevelopCensus`): the edit pane's, or
+    /// enrichment's default Auto reader's.
+    private let censusKind: DevelopCensus.Kind
+    /// How deep the calls counting a develop are, so a call inside another counts once.
+    private var censusDepth = 0
+
     /// The Edit pane's renderer, on a queue of its own at the user's priority.
     init() {
-        self.init(label: "net.melisma.Otos.render.edit", qos: .userInitiated)
+        self.init(label: "net.melisma.Otos.render.edit", qos: .userInitiated, census: .edit)
     }
 
-    private init(label: String, qos: DispatchQoS) {
+    private init(label: String, qos: DispatchQoS, census: DevelopCensus.Kind) {
         queue = DispatchSerialQueue(label: label, qos: qos)
+        censusKind = census
+    }
+
+    /// Runs `body`, which develops the open photo, counted as one develop of this renderer.
+    private func counted<T>(_ body: () throws -> T) rethrows -> T {
+        guard censusDepth == 0 else { return try body() }
+        censusDepth += 1
+        defer { censusDepth -= 1 }
+        return try DevelopCensus.during(censusKind, body)
     }
 
     /// Enrichment's reader of Auto applied by default (ADR 0075): the Edit pane's own reading, on
     /// a queue of its own at enrichment's priority, one photo at a time.
-    static let defaultAuto = LiveEditRenderer(label: "net.melisma.Otos.render.auto", qos: .utility)
+    static let defaultAuto = LiveEditRenderer(label: "net.melisma.Otos.render.auto", qos: .utility, census: .defaultAuto)
 
     /// Auto for the RAW at `url` as shot, as Apply Auto writes it by default (ADR 0075): the photo
     /// is opened, read exactly as the Edit pane's Auto reads it with no edit
     /// (`autoAdjustment(_:recipe:)`), and let go, all in one turn of this actor, so no other read
     /// opens another photo in between.
     func defaultAutoReading(_ url: URL) throws -> AutoAdjustmentReading {
-        defer { close() }
-        _ = try open(url)
-        guard let reading = try autoAdjustment(url, recipe: .neutral) else {
-            throw ImageRenderer.RenderError.unreadable
+        try counted {
+            defer { close() }
+            _ = try open(url)
+            guard let reading = try autoAdjustment(url, recipe: .neutral) else {
+                throw ImageRenderer.RenderError.unreadable
+            }
+            return reading
         }
-        return reading
     }
 
     /// Opens the photo at `url`, if it is not the one open, and reports its facts and
     /// upright size.
     func open(_ url: URL) throws -> OpenedEditPhoto {
-        let photo = try openPhoto(url)
-        return OpenedEditPhoto(facts: photo.facts, pixelSize: photo.nativeSize)
+        try counted {
+            let photo = try openPhoto(url)
+            return OpenedEditPhoto(facts: photo.facts, pixelSize: photo.nativeSize)
+        }
     }
 
     /// Opens the video at `url` at its frame `seconds` in, if that is not the frame open, and
@@ -171,7 +192,7 @@ actor LiveEditRenderer {
     /// The photo at `url` with `recipe` applied, at the preview's size, as a pane shows it.
     func render(_ url: URL, recipe: EditRecipe) throws -> DisplayImage {
         let start = ContinuousClock.now
-        guard let image = try DisplayImage.rendered(developed(url, recipe: recipe), context: context) else {
+        guard let image = try counted({ try DisplayImage.rendered(developed(url, recipe: recipe), context: context) }) else {
             throw ImageRenderer.RenderError.renderFailed
         }
         // The size is logged because the scale factor decides it, and a wrong one costs a
@@ -199,7 +220,7 @@ actor LiveEditRenderer {
         at point: CGPoint,
         shown: EditRecipe
     ) throws -> (temperature: Double, tint: Double) {
-        let developed = try developedImage(url, recipe: shown)
+        let developed = try counted { try developedImage(url, recipe: shown) }
         let geometry = EditGeometry(recipe: shown, developedSize: developed.extent.size)
         let location = geometry.developedPoint(atEditedFraction: point)
         guard let photo = open else {
@@ -226,7 +247,7 @@ actor LiveEditRenderer {
     /// being edited, which its next render would then develop again too.
     func analysisImage(_ url: URL, recipe: EditRecipe) throws -> CGImage? {
         guard open?.url == url else { return nil }
-        return try ImageRenderer.bitmap(developed(url, recipe: recipe), context: context)
+        return try counted { try ImageRenderer.bitmap(developed(url, recipe: recipe), context: context) }
     }
 
     /// Auto (ADR 0066) for the open photo as `recipe` frames it: `recipe`'s geometry with every
@@ -238,6 +259,10 @@ actor LiveEditRenderer {
     /// on this queue, which owns its filter. The fit renders with a context of its own that keeps
     /// no intermediates: its candidates are each rendered once.
     func autoAdjustment(_ url: URL, recipe: EditRecipe) throws -> AutoAdjustmentReading? {
+        try counted { try readAuto(url, recipe: recipe) }
+    }
+
+    private func readAuto(_ url: URL, recipe: EditRecipe) throws -> AutoAdjustmentReading? {
         guard open?.url == url else { return nil }
         let start = ContinuousClock.now
         let base = recipe.autoBase

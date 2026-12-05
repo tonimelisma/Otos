@@ -19,15 +19,25 @@ import UniformTypeIdentifiers
 /// for what the user is looking at, so a backlog of enrichment renders never queues in
 /// front of the photo on screen. Each lane develops one RAW at a time — a RAW9
 /// development takes about a second, gains nothing from running beside another, and
-/// holds 160–340 MB — so at most two are in memory at once. Image I/O decodes have their
-/// own queue per lane: up to four at once on `background`, where four measured 2.5× the
-/// throughput of one and eight no more than four (research 2026-10-31-raw9-speed), and
-/// one at a time on `interactive`. On `background` they are also admitted by the pixels
+/// holds 160–340 MB — so the lanes hold at most two at once; the edit pane's renderer and
+/// enrichment's default Auto reader (`LiveEditRenderer`) each develop one more on their own
+/// queues. Image I/O decodes have their own queue per lane: up to four at once on
+/// `background`, where four measured 2.5× the throughput of one and eight no more than four
+/// (research 2026-10-31-raw9-speed), and two on `interactive`, for both Compare panes. On
+/// `background` they are also admitted by the pixels
 /// they decode at (`DecodeBudget`): four HEIC or three 24 MP JPEG previews at once, but one
 /// of a 12 MP JPEG, which decodes whole, so a new library's first enrichment does not peak at
 /// four whole decodes in flight (research 2026-11-17-first-launch-decodes). Each still's
 /// original is decoded by the route its format and size call for (`OriginalRoute`,
 /// `DisplayImage.original`; research 2026-11-17-jpeg-decode-routes).
+///
+/// Every RAW develop logs what set its pace, in one line (`op=render.still`): its wall time
+/// (`developMs`) beside the GPU work Core Image reports for it (`gpuMs`, `passes`), the other
+/// develops running as it started (`beside`, from `DevelopCensus`) and the kernel's memory
+/// pressure then (`systemLevel`, `availablePercent`). Develops beside one cost it 3–23 % on a
+/// quiet machine, too little to hold enrichment's for the user's
+/// (`docs/research/2026-12-04-raw-develop-contention.md`), so these fields are how a slower
+/// develop names its cause.
 ///
 /// The caller has already checked that the original's bytes are local; reading a
 /// dataless file here would block on its download.
@@ -50,6 +60,17 @@ final nonisolated class ImageRenderer: Sendable {
         /// `image` as a layer shows it, when its decode already drew it as one (a JPEG's
         /// `wholeDrawn` route); a pane draws any other rendering once (`DisplayImage.shown`).
         let shown: DisplayImage?
+        /// The GPU work a RAW's develop took; nil for a still Image I/O decoded.
+        var develop: DevelopWork?
+    }
+
+    /// The GPU work of one develop, as Core Image reports it (`CIRenderInfo`): how many passes
+    /// it ran and how long its kernels took. Beside the develop's wall time it says whether a
+    /// slow develop did more GPU work, or waited outside the GPU
+    /// (`docs/research/2026-12-04-raw-develop-contention.md`).
+    struct DevelopWork: Equatable, Sendable {
+        let passes: Int
+        let gpuMs: Int
     }
 
     enum RenderError: Error {
@@ -274,37 +295,57 @@ final nonisolated class ImageRenderer: Sendable {
                     return true
                 }
                 guard begun else { return }
-                let result = Self.renderOnQueue(url, key: key, lane: lane.lane, enqueued: enqueued)
-                // Taken out under the lock: an ask arriving after this starts its own render.
-                let waiters = Self.inFlight.withLock { map -> [InFlightRender.Waiter] in
-                    let waiters = map[key]?.waiters ?? [:]
-                    map[key] = nil
-                    return waiters.sorted { $0.key < $1.key }.map(\.value)
+                let renderAndDeliver = {
+                    let result = Self.renderOnQueue(url, key: key, lane: lane, enqueued: enqueued)
+                    // Taken out under the lock: an ask arriving after this starts its own render.
+                    let waiters = Self.inFlight.withLock { map -> [InFlightRender.Waiter] in
+                        let waiters = map[key]?.waiters ?? [:]
+                        map[key] = nil
+                        return waiters.sorted { $0.key < $1.key }.map(\.value)
+                    }
+                    for waiter in waiters {
+                        waiter.deliver(result)
+                    }
                 }
-                for waiter in waiters {
-                    waiter.deliver(result)
+                // A RAW's develop is counted while the lane holds it, its pixels' `finish` included.
+                if isRAW {
+                    DevelopCensus.during(lane.censusKind, renderAndDeliver)
+                } else {
+                    renderAndDeliver()
                 }
             }
         }
     }
 
+    /// The name a RAW develop on this lane is counted under (`DevelopCensus`).
+    private var censusKind: DevelopCensus.Kind {
+        waiter == .user ? .interactive : .background
+    }
+
     private static func renderOnQueue(
         _ url: URL,
         key: RenderKey,
-        lane: String,
+        lane renderer: ImageRenderer,
         enqueued: ContinuousClock.Instant
     ) -> Result<Rendered, any Error> {
         let start = ContinuousClock.now
         let signpost = OtosSignpost.rendering.beginInterval("ImageRender")
         defer { OtosSignpost.rendering.endInterval("ImageRender", signpost) }
+        let lane = renderer.lane
         do {
             let source = try StillSource.read(url)
+            // What shares the machine as a RAW's develop starts: the develops beside it and the
+            // kernel's memory pressure, read once, here (`DevelopCensus`, `SystemPressure`).
+            let beside = isRAW(url) ? DevelopCensus.beside(renderer.censusKind) : nil
+            let pressure = isRAW(url) ? SystemPressure.kernelMemory() : nil
             let developStart = ContinuousClock.now
             let rendered = try renderNow(source, longEdge: key.longEdge, recipe: key.recipe, route: key.route)
             // The lane's time splits into reading the original and developing it, so a slow
             // render says whether its source or its decoder set the pace; `queueWaitMs` is the
-            // wait for its turn in the budget and its place on the lane.
-            OtosLog.rendering.noticeOperation("render.still", phase: "finish", fields: [
+            // wait for its turn in the budget and its place on the lane. A RAW's develop splits
+            // further: `gpuMs` of its kernels over `passes` passes, against `developMs` of wall
+            // time, beside the develops and the memory pressure it started with.
+            var fields = [
                 "lane": lane,
                 "decoder": rendered.decoder.rawValue,
                 "route": "\(key.route)",
@@ -316,7 +357,16 @@ final nonisolated class ImageRenderer: Sendable {
                 "developMs": "\(DiagnosticsTiming.milliseconds(since: developStart))",
                 "elapsedMs": "\(DiagnosticsTiming.milliseconds(since: start))",
                 "path": url.path(percentEncoded: false),
-            ])
+            ]
+            if let work = rendered.develop {
+                fields["gpuMs"] = "\(work.gpuMs)"
+                fields["passes"] = "\(work.passes)"
+            }
+            if let beside {
+                fields["beside"] = beside
+                fields.merge(pressure?.logFields ?? ["systemLevel": "unknown"]) { $1 }
+            }
+            OtosLog.rendering.noticeOperation("render.still", phase: "finish", fields: fields)
             return .success(rendered)
         } catch {
             OtosLog.rendering.errorOperation("render.still", phase: "failed", fields: [
@@ -712,7 +762,8 @@ final nonisolated class ImageRenderer: Sendable {
     private static func developRAW(_ source: StillSource, longEdge: Int?, recipe: EditRecipe) throws -> Rendered {
         let opened = try openRAW(source, outputLongEdge: longEdge, recipe: recipe)
         let image = try applyingEffects(recipe, applyingGeometry(recipe, developed(opened.filter, recipe: recipe)))
-        return try Rendered(image: bitmap(image), decoder: opened.decoder, nativePixelSize: opened.nativeSize, shown: nil)
+        let (bitmap, work) = try measuredBitmap(image)
+        return Rendered(image: bitmap, decoder: opened.decoder, nativePixelSize: opened.nativeSize, shown: nil, develop: work)
     }
 
     /// Decodes a still that is not a RAW, upright, large enough for the recipe's edited
@@ -739,6 +790,14 @@ final nonisolated class ImageRenderer: Sendable {
         _ image: CIImage,
         context: CIContext = CIContext(options: [.cacheIntermediates: false])
     ) throws -> CGImage {
+        try measuredBitmap(image, context: context).image
+    }
+
+    /// `bitmap(_:context:)`, and the GPU work Core Image reports for the render.
+    static func measuredBitmap(
+        _ image: CIImage,
+        context: CIContext = CIContext(options: [.cacheIntermediates: false])
+    ) throws -> (image: CGImage, work: DevelopWork) {
         let extent = image.extent.integral
         let width = Int(extent.width), height = Int(extent.height)
         guard width > 0, height > 0, let colorSpace = CGColorSpace(name: CGColorSpace.displayP3) else {
@@ -746,15 +805,12 @@ final nonisolated class ImageRenderer: Sendable {
         }
         let rowBytes = width * 4
         var data = Data(count: rowBytes * height)
-        data.withUnsafeMutableBytes { buffer in
-            context.render(
-                image,
-                toBitmap: buffer.baseAddress!,
-                rowBytes: rowBytes,
-                bounds: extent,
-                format: .RGBA8,
-                colorSpace: colorSpace
+        let info = try data.withUnsafeMutableBytes { buffer in
+            let destination = CIRenderDestination(
+                bitmapData: buffer.baseAddress!, width: width, height: height, bytesPerRow: rowBytes, format: .RGBA8
             )
+            destination.colorSpace = colorSpace
+            return try context.startTask(toRender: image, from: extent, to: destination, at: .zero).waitUntilCompleted()
         }
         guard let provider = CGDataProvider(data: data as CFData),
               let cgImage = CGImage(
@@ -773,6 +829,6 @@ final nonisolated class ImageRenderer: Sendable {
         else {
             throw RenderError.renderFailed
         }
-        return cgImage
+        return (cgImage, DevelopWork(passes: info.passCount, gpuMs: Int((info.kernelExecutionTime * 1000).rounded())))
     }
 }

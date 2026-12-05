@@ -295,16 +295,22 @@ actor HandOffPreparer {
         let start = ContinuousClock.now
         let staging = target.deletingLastPathComponent()
             .appending(path: ".\(UUID().uuidString).\(target.pathExtension)")
+        // Where the time went: the original made local, rendered (or a video encoded), written.
+        var ensureLocalMs = 0
+        var renderMs = 0
         do {
             try await ensureLocal(item)
+            ensureLocalMs = DiagnosticsTiming.milliseconds(since: start)
             try FileManager.default.createDirectory(
                 at: target.deletingLastPathComponent(), withIntermediateDirectories: true
             )
             switch item.handOffForm {
             case .renderedStill:
+                let renderStart = ContinuousClock.now
                 let rendered = try await ImageRenderer.interactive.render(
                     item.id.fileURL, longEdge: nil, recipe: item.recipe
                 )
+                renderMs = DiagnosticsTiming.milliseconds(since: renderStart)
                 try Task.checkCancellation()
                 try await MediaFileWriter.writeImage(
                     rendered.image, as: .jpeg, quality: 0.92, metadataOf: item.id.fileURL, removingLocation: false, to: staging
@@ -335,10 +341,16 @@ actor HandOffPreparer {
             ])
             throw failure
         }
+        // `renderMs` is the still's render (its develop's own split is `op=render.still`); the
+        // rest of `elapsedMs` past `ensureLocalMs` is the JPEG write, or a video's encode.
+        let elapsedMs = DiagnosticsTiming.milliseconds(since: start)
         OtosLog.mediaIO.noticeOperation("handOff.prepare", phase: "finish", fields: [
             "id": item.id.relativePath.rawValue,
             "form": item.handOffForm == .editedVideo ? "editedVideo" : "renderedStill",
-            "elapsedMs": "\(DiagnosticsTiming.milliseconds(since: start))",
+            "ensureLocalMs": "\(ensureLocalMs)",
+            "renderMs": "\(renderMs)",
+            "writeMs": "\(elapsedMs - ensureLocalMs - renderMs)",
+            "elapsedMs": "\(elapsedMs)",
         ])
     }
 
