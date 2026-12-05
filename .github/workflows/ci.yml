@@ -67,6 +67,7 @@ jobs:
           script/ci-tested-tree self-test
           script/sandbox-library.sh self-test
           script/requirements-authority-check.sh self-test
+          script/ci-text-hygiene.sh self-test
 
   text-hygiene:
     name: Text Hygiene
