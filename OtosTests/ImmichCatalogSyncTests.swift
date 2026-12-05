@@ -417,179 +417,179 @@ struct ImmichCatalogSyncTests {
     }
 
     // Validates: APP-063
-    /// A stream that ends before `SyncCompleteV1` was cut short: what it applied stays, but
-    /// the pass is not a sync, so no one is told the catalog is current.
-    @Test func aStreamCutShortIsNotASync() async throws {
-        let fixture = try await Fixture.make()
-        let server = ScriptedServer([[Self.asset("a")]])
-        let sync = ImmichCatalogSync(
-            rootPath: fixture.rootPath, source: server, store: fixture.store, volumeCapacity: ampleVolumeCapacity
-        )
-        let reports = Mutex<[ImmichSyncReport]>([])
-        let outcome = await sync.pass { report in reports.withLock { $0.append(report) } }
-        #expect(outcome == .serverFailed(.malformedResponse))
-        #expect(!reports.withLock { $0 }.contains(.listed))
-        #expect(try await fixture.visible() == ["a/IMG.JPG"])
-        await fixture.store.shutdown()
+    /// What a stream applied stays, and every acknowledgement follows the Store's apply of its
+    /// lines: a batch the connection dropped inside is never acknowledged, and the next pass
+    /// replays it. A stream that ends before `SyncCompleteV1` was cut short, so the pass is not
+    /// a sync and no one is told the catalog is current.
+    @Test func aStreamThatEndsEarlyKeepsWhatItAppliedAndIsNoSync() async throws {
+        do {
+            let fixture = try await Fixture.make()
+            let server = ScriptedServer([[Self.asset("a")]])
+            let sync = ImmichCatalogSync(
+                rootPath: fixture.rootPath, source: server, store: fixture.store, volumeCapacity: ampleVolumeCapacity
+            )
+            let reports = Mutex<[ImmichSyncReport]>([])
+            let outcome = await sync.pass { report in reports.withLock { $0.append(report) } }
+            #expect(outcome == .serverFailed(.malformedResponse))
+            #expect(!reports.withLock { $0 }.contains(.listed))
+            #expect(try await fixture.visible() == ["a/IMG.JPG"])
+            await fixture.store.shutdown()
+        }
+
+        do {
+            let fixture = try await Fixture.make()
+            let store = fixture.store
+            let rootPath = fixture.rootPath
+            let heldAtAck = Mutex<[[String]]>([])
+            var first = (0 ..< ImmichCatalogSync.batchSize).map { Self.asset("x\($0)") }
+            first += [Self.asset("late")]
+            let server = ScriptedServer(
+                [first, [Self.asset("late"), Self.complete]],
+                failAfter: [ImmichCatalogSync.batchSize],
+                onAck: { _ in
+                    let ids = await (try? store.windowReads.orderedAssetIDs(
+                        for: CatalogQueryDescriptor(scope: .library(rootPath)), availableLibraryPaths: [rootPath]
+                    ).ids) ?? []
+                    heldAtAck.withLock { $0.append(ids.map(\.relativePath.rawValue)) }
+                }
+            )
+            let sync = ImmichCatalogSync(
+                rootPath: rootPath, source: server, store: store, volumeCapacity: ampleVolumeCapacity
+            )
+
+            #expect(await sync.pass() == .serverFailed(.unreachable(.networkConnectionLost)))
+            #expect(server.acknowledgements.count == 1)
+            #expect(heldAtAck.withLock { $0.first?.count } == ImmichCatalogSync.batchSize)
+            #expect(try await !(fixture.visible().contains("late/IMG.JPG")))
+
+            _ = await sync.pass()
+            #expect(try await fixture.visible().contains("late/IMG.JPG"))
+            await store.shutdown()
+        }
     }
 
     // Validates: APP-064
     /// A pass reports that its server answered as soon as the first line of its stream is
     /// read, once, before any batch is applied and before the pass ends, so a first sync that
-    /// takes minutes is online while it runs. A stream that fails before any line reports
-    /// nothing.
-    @Test func aPassReportsItsServerAnsweredBeforeItEnds() async throws {
-        let fixture = try await Fixture.make()
-        let lines = (0 ..< ImmichCatalogSync.batchSize * 2 + 1).map { Self.asset("x\($0)") }
-        let server = ScriptedServer([lines, lines], failAfter: [ImmichCatalogSync.batchSize * 2, 0])
-        let sync = ImmichCatalogSync(
-            rootPath: fixture.rootPath, source: server, store: fixture.store, volumeCapacity: ampleVolumeCapacity
-        )
-        let acksWhenAnswered = Mutex<[Int]>([])
-        let record: @Sendable (ImmichSyncReport) async -> Void = { report in
-            if report == .answered {
-                acksWhenAnswered.withLock { $0.append(server.acknowledgements.count) }
+    /// takes minutes is online while it runs; a stream that fails before any line reports
+    /// nothing. It reports its listing applied once the stream reaches its end and before any
+    /// of the server's images is fetched; a pass whose stream fails reports no listing.
+    @Test func aPassReportsItsServerAnsweredAndThenItsListingBeforeItsImages() async throws {
+        do {
+            let fixture = try await Fixture.make()
+            let lines = (0 ..< ImmichCatalogSync.batchSize * 2 + 1).map { Self.asset("x\($0)") }
+            let server = ScriptedServer([lines, lines], failAfter: [ImmichCatalogSync.batchSize * 2, 0])
+            let sync = ImmichCatalogSync(
+                rootPath: fixture.rootPath, source: server, store: fixture.store, volumeCapacity: ampleVolumeCapacity
+            )
+            let acksWhenAnswered = Mutex<[Int]>([])
+            let record: @Sendable (ImmichSyncReport) async -> Void = { report in
+                if report == .answered {
+                    acksWhenAnswered.withLock { $0.append(server.acknowledgements.count) }
+                }
             }
+
+            let outcome = await sync.pass(onReport: record)
+            #expect(outcome == .serverFailed(.unreachable(.networkConnectionLost)))
+            #expect(acksWhenAnswered.withLock { $0 } == [0])
+
+            _ = await sync.pass(onReport: record)
+            #expect(acksWhenAnswered.withLock { $0 } == [0])
+            await fixture.store.shutdown()
         }
 
-        let outcome = await sync.pass(onReport: record)
-        #expect(outcome == .serverFailed(.unreachable(.networkConnectionLost)))
-        #expect(acksWhenAnswered.withLock { $0 } == [0])
-
-        _ = await sync.pass(onReport: record)
-        #expect(acksWhenAnswered.withLock { $0 } == [0])
-        await fixture.store.shutdown()
-    }
-
-    // Validates: APP-064
-    /// A pass reports its listing applied once the stream reaches its end and before any of
-    /// the server's images is fetched, which on a first sync takes far longer; a pass whose
-    /// stream fails reports no listing.
-    @Test func aPassReportsItsListingBeforeItFetchesImages() async throws {
-        let fixture = try await FileFixture.make()
-        let preview = try Self.jpeg(width: 300, height: 200)
-        let server = ScriptedServer(
-            [[Self.asset("a"), Self.exif("a", size: 1), Self.complete], [Self.asset("b"), Self.complete]],
-            failAfter: [nil, 1],
-            previews: { _ in preview }
-        )
-        let sync = ImmichCatalogSync(
-            rootPath: fixture.rootPath, source: server, store: fixture.store, volumeCapacity: ampleVolumeCapacity
-        )
-        let previewsWhenListed = Mutex<[Int]>([])
-        let record: @Sendable (ImmichSyncReport) async -> Void = { report in
-            if report == .listed {
-                previewsWhenListed.withLock { $0.append(server.requestedPreviews.count) }
+        do {
+            let fixture = try await FileFixture.make()
+            let preview = try Self.jpeg(width: 300, height: 200)
+            let server = ScriptedServer(
+                [[Self.asset("a"), Self.exif("a", size: 1), Self.complete], [Self.asset("b"), Self.complete]],
+                failAfter: [nil, 1],
+                previews: { _ in preview }
+            )
+            let sync = ImmichCatalogSync(
+                rootPath: fixture.rootPath, source: server, store: fixture.store, volumeCapacity: ampleVolumeCapacity
+            )
+            let previewsWhenListed = Mutex<[Int]>([])
+            let record: @Sendable (ImmichSyncReport) async -> Void = { report in
+                if report == .listed {
+                    previewsWhenListed.withLock { $0.append(server.requestedPreviews.count) }
+                }
             }
-        }
 
-        #expect(await sync.pass(onReport: record) == .synced(listed: 1, deleted: 0, full: false))
-        #expect(previewsWhenListed.withLock { $0 } == [0])
-        #expect(server.requestedPreviews == ["a"])
-        _ = await sync.pass(onReport: record)
-        #expect(previewsWhenListed.withLock { $0 } == [0])
-        await fixture.store.shutdown()
+            #expect(await sync.pass(onReport: record) == .synced(listed: 1, deleted: 0, full: false))
+            #expect(previewsWhenListed.withLock { $0 } == [0])
+            #expect(server.requestedPreviews == ["a"])
+            _ = await sync.pass(onReport: record)
+            #expect(previewsWhenListed.withLock { $0 } == [0])
+            await fixture.store.shutdown()
+        }
     }
 
     // Validates: APP-096
     /// A pass says how far its listing is after each batch it applied, then how far its images
     /// are of the rows owed them when the fetch began: what the Activity row shows
-    /// (`ImmichAccountStatus.SyncProgress`).
-    @Test func aPassReportsHowFarItsListingAndImagesAre() async throws {
-        let fixture = try await FileFixture.make()
-        let preview = try Self.jpeg(width: 300, height: 200)
-        let unsized = (0 ..< ImmichCatalogSync.batchSize * 2 - 3).map { Self.asset("x\($0)") }
-        let sized = [Self.asset("a"), Self.asset("b"), Self.exif("a", size: 1), Self.exif("b", size: 2)]
-        let server = ScriptedServer([unsized + sized + [Self.complete]], previews: { _ in preview })
-        let sync = ImmichCatalogSync(
-            rootPath: fixture.rootPath, source: server, store: fixture.store, volumeCapacity: ampleVolumeCapacity
-        )
-        let progress = Mutex<[ImmichAccountStatus.SyncProgress]>([])
-        let record: @Sendable (ImmichSyncReport) async -> Void = { report in
-            if case let .progress(step) = report {
-                progress.withLock { $0.append(step) }
+    /// (`ImmichAccountStatus.SyncProgress`). The count the image fetch reports against is the
+    /// rows its walk reads: exact, through the walk's own index.
+    @Test func aPassReportsHowFarItsListingAndImagesAreOfTheRowsItsWalkReads() async throws {
+        do {
+            let fixture = try await FileFixture.make()
+            let preview = try Self.jpeg(width: 300, height: 200)
+            let unsized = (0 ..< ImmichCatalogSync.batchSize * 2 - 3).map { Self.asset("x\($0)") }
+            let sized = [Self.asset("a"), Self.asset("b"), Self.exif("a", size: 1), Self.exif("b", size: 2)]
+            let server = ScriptedServer([unsized + sized + [Self.complete]], previews: { _ in preview })
+            let sync = ImmichCatalogSync(
+                rootPath: fixture.rootPath, source: server, store: fixture.store, volumeCapacity: ampleVolumeCapacity
+            )
+            let progress = Mutex<[ImmichAccountStatus.SyncProgress]>([])
+            let record: @Sendable (ImmichSyncReport) async -> Void = { report in
+                if case let .progress(step) = report {
+                    progress.withLock { $0.append(step) }
+                }
             }
+
+            let listed = ImmichCatalogSync.batchSize * 2 - 1
+            #expect(await sync.pass(onReport: record) == .synced(listed: listed, deleted: 0, full: false))
+            let steps = progress.withLock { $0 }
+            let listing = steps.compactMap { step -> Int? in
+                guard case let .listing(count) = step else { return nil }
+                return count
+            }
+            // After each applied batch: the first batch's assets, rising, to all it listed.
+            #expect(listing.first == ImmichCatalogSync.batchSize)
+            #expect(listing == listing.sorted())
+            #expect(listing.last == listed)
+            #expect(Array(steps.drop {
+                if case .listing = $0 {
+                    true
+                } else {
+                    false
+                }
+            }) == [
+                .images(done: 0, total: 2),
+                .images(done: 2, total: 2),
+            ])
+            await fixture.store.shutdown()
         }
 
-        let listed = ImmichCatalogSync.batchSize * 2 - 1
-        #expect(await sync.pass(onReport: record) == .synced(listed: listed, deleted: 0, full: false))
-        let steps = progress.withLock { $0 }
-        let listing = steps.compactMap { step -> Int? in
-            guard case let .listing(count) = step else { return nil }
-            return count
+        do {
+            let fixture = try await FileFixture.make()
+            let server = ScriptedServer([[
+                Self.asset("a"), Self.asset("b"), Self.asset("c"),
+                Self.exif("a", size: 1), Self.exif("b", size: 2), Self.complete,
+            ]])
+            let sync = ImmichCatalogSync(
+                rootPath: fixture.rootPath, source: server, store: fixture.store, volumeCapacity: ampleVolumeCapacity
+            )
+            // The server gives no previews, so the rows stay owed after the pass.
+            _ = await sync.pass()
+            let walked = try await fixture.store.backgroundReads.sourceProductCandidates(
+                rootPath: fixture.rootPath, after: nil, limit: 100
+            )
+            let counted = try await fixture.store.backgroundReads.sourceProductsOwedCount(rootPath: fixture.rootPath)
+            #expect(walked.count == 2)
+            #expect(counted == walked.count)
+            await fixture.store.shutdown()
         }
-        // After each applied batch: the first batch's assets, rising, to all it listed.
-        #expect(listing.first == ImmichCatalogSync.batchSize)
-        #expect(listing == listing.sorted())
-        #expect(listing.last == listed)
-        #expect(Array(steps.drop {
-            if case .listing = $0 {
-                true
-            } else {
-                false
-            }
-        }) == [
-            .images(done: 0, total: 2),
-            .images(done: 2, total: 2),
-        ])
-        await fixture.store.shutdown()
-    }
-
-    // Validates: APP-096
-    /// The count the image fetch reports against is the rows its walk reads: exact, through
-    /// the walk's own index.
-    @Test func theOwedImagesCountIsTheRowsTheWalkReads() async throws {
-        let fixture = try await FileFixture.make()
-        let server = ScriptedServer([[
-            Self.asset("a"), Self.asset("b"), Self.asset("c"),
-            Self.exif("a", size: 1), Self.exif("b", size: 2), Self.complete,
-        ]])
-        let sync = ImmichCatalogSync(
-            rootPath: fixture.rootPath, source: server, store: fixture.store, volumeCapacity: ampleVolumeCapacity
-        )
-        // The server gives no previews, so the rows stay owed after the pass.
-        _ = await sync.pass()
-        let walked = try await fixture.store.backgroundReads.sourceProductCandidates(
-            rootPath: fixture.rootPath, after: nil, limit: 100
-        )
-        let counted = try await fixture.store.backgroundReads.sourceProductsOwedCount(rootPath: fixture.rootPath)
-        #expect(walked.count == 2)
-        #expect(counted == walked.count)
-        await fixture.store.shutdown()
-    }
-
-    // Validates: APP-063
-    /// Every acknowledgement follows the Store's apply of its lines: a batch the
-    /// connection dropped inside is never acknowledged, and the next pass replays it.
-    @Test func aDroppedConnectionAcknowledgesOnlyAppliedBatches() async throws {
-        let fixture = try await Fixture.make()
-        let store = fixture.store
-        let rootPath = fixture.rootPath
-        let heldAtAck = Mutex<[[String]]>([])
-        var first = (0 ..< ImmichCatalogSync.batchSize).map { Self.asset("x\($0)") }
-        first += [Self.asset("late")]
-        let server = ScriptedServer(
-            [first, [Self.asset("late"), Self.complete]],
-            failAfter: [ImmichCatalogSync.batchSize],
-            onAck: { _ in
-                let ids = await (try? store.windowReads.orderedAssetIDs(
-                    for: CatalogQueryDescriptor(scope: .library(rootPath)), availableLibraryPaths: [rootPath]
-                ).ids) ?? []
-                heldAtAck.withLock { $0.append(ids.map(\.relativePath.rawValue)) }
-            }
-        )
-        let sync = ImmichCatalogSync(
-            rootPath: rootPath, source: server, store: store, volumeCapacity: ampleVolumeCapacity
-        )
-
-        #expect(await sync.pass() == .serverFailed(.unreachable(.networkConnectionLost)))
-        #expect(server.acknowledgements.count == 1)
-        #expect(heldAtAck.withLock { $0.first?.count } == ImmichCatalogSync.batchSize)
-        #expect(try await !(fixture.visible().contains("late/IMG.JPG")))
-
-        _ = await sync.pass()
-        #expect(try await fixture.visible().contains("late/IMG.JPG"))
-        await store.shutdown()
     }
 
     /// `run()` is the one loop: a request rings a pass, and passes never overlap.
@@ -733,113 +733,115 @@ struct ImmichCatalogSyncTests {
         await fixture.store.shutdown()
     }
 
-    // Validates: ARC-018
-    /// A preview the server answers it does not have is skipped, not an end to the pass,
-    /// and is not asked for again: not by the next pass, only once a later listing of the
-    /// asset says the server has made its previews. Any other refusal still ends the pass.
-    /// A row the server holds no preview of gets no thumbnail coming, which an empty search
-    /// counts: the write that records it announces the row's images.
-    @Test func aPreviewTheServerDoesNotHaveIsAnnouncedAsTheRowsImages() async throws {
-        let fixture = try await FileFixture.make()
-        let server = ScriptedServer(
-            [[Self.asset("a"), Self.exif("a", size: 1), Self.complete]],
-            previews: { _ in throw ImmichClientError.refused(status: 404) }
-        )
-        let sync = ImmichCatalogSync(
-            rootPath: fixture.rootPath, source: server, store: fixture.store, volumeCapacity: ampleVolumeCapacity
-        )
-        let changes = AsyncValueRecorder<CatalogStoreChange>()
-        let stream = await fixture.store.changeNotifications()
-        let recording = Task {
-            for await change in stream {
-                await changes.append(change)
-            }
-        }
-        defer { recording.cancel() }
-        _ = await sync.pass()
-        #expect(server.requestedPreviews == ["a"])
-        let heard = await changes.waitForValues { $0.contains { $0.facts.contains(.images) } }
-        #expect(heard.first { $0.facts.contains(.images) } == .changed([.images, .detail], rows: .rows([fixture.id("a/IMG.JPG")])))
-        await fixture.store.shutdown()
-    }
-
-    // Validates: APP-065
-    @Test func aPreviewTheServerDoesNotHaveIsNotAskedForAgain() async throws {
-        let fixture = try await FileFixture.make()
-        let preview = try Self.jpeg(width: 300, height: 200)
-        let previewMade = Flag()
-        let server = ScriptedServer(
-            [
-                [Self.asset("a"), Self.asset("b"), Self.asset("c"), Self.exif("a", size: 1), Self.exif("b", size: 1),
-                 Self.exif("c", size: 1), Self.complete],
-                [Self.complete],
-                [Self.asset("a"), Self.complete],
-            ],
-            previews: { id in
-                guard id != "a" || previewMade.isSet else {
-                    throw ImmichClientError.refused(status: 404)
+    // Validates: ARC-018, APP-065
+    /// A preview the server answers it does not have is skipped, not an end to the pass, and
+    /// is not asked for again: not by the next pass, only once a later listing of the asset
+    /// says the server has made its previews. A row the server holds no preview of gets no
+    /// thumbnail coming, which an empty search counts: the write that records it announces the
+    /// row's images. A refused session ends the pass, and a server failing now (a 5xx, a 429)
+    /// keeps the previews it gave and leaves the failed one owed, never recorded absent.
+    @Test func aPreviewTheServerDoesNotHaveIsAnnouncedAndNotAskedForAgain() async throws {
+        do {
+            let fixture = try await FileFixture.make()
+            let server = ScriptedServer(
+                [[Self.asset("a"), Self.exif("a", size: 1), Self.complete]],
+                previews: { _ in throw ImmichClientError.refused(status: 404) }
+            )
+            let sync = ImmichCatalogSync(
+                rootPath: fixture.rootPath, source: server, store: fixture.store, volumeCapacity: ampleVolumeCapacity
+            )
+            let changes = AsyncValueRecorder<CatalogStoreChange>()
+            let stream = await fixture.store.changeNotifications()
+            let recording = Task {
+                for await change in stream {
+                    await changes.append(change)
                 }
-                return preview
             }
-        )
-        let sync = ImmichCatalogSync(
-            rootPath: fixture.rootPath, source: server, store: fixture.store, volumeCapacity: ampleVolumeCapacity
-        )
-        _ = await sync.pass()
-        #expect(server.requestedPreviews.sorted() == ["a", "b", "c"])
-        #expect(try await fixture.store.backgroundReads.sourceProductCandidates(rootPath: fixture.rootPath, after: nil, limit: 10)
-            .isEmpty)
+            defer { recording.cancel() }
+            _ = await sync.pass()
+            #expect(server.requestedPreviews == ["a"])
+            let heard = await changes.waitForValues { $0.contains { $0.facts.contains(.images) } }
+            #expect(heard.first { $0.facts.contains(.images) } == .changed([.images, .detail], rows: .rows([fixture.id("a/IMG.JPG")])))
+            await fixture.store.shutdown()
+        }
 
-        _ = await sync.pass()
-        #expect(server.requestedPreviews.sorted() == ["a", "b", "c"])
-
-        previewMade.set()
-        _ = await sync.pass()
-        #expect(server.requestedPreviews.sorted() == ["a", "a", "b", "c"])
-        #expect(try await fixture.store.backgroundReads.sourceProductCandidates(rootPath: fixture.rootPath, after: nil, limit: 10)
-            .isEmpty)
-
-        await fixture.store.shutdown()
-
-        let signedOutFixture = try await FileFixture.make()
-        let signedOut = ScriptedServer(
-            [[Self.asset("d"), Self.exif("d", size: 1), Self.complete]],
-            previews: { _ in throw ImmichClientError.unauthorized }
-        )
-        let refusedSession = ImmichCatalogSync(
-            rootPath: signedOutFixture.rootPath, source: signedOut, store: signedOutFixture.store,
-            volumeCapacity: ampleVolumeCapacity
-        )
-        _ = await refusedSession.pass()
-        #expect(await refusedSession.fetchProducts() == .serverFailed(made: 0))
-        #expect(try await signedOutFixture.store.backgroundReads.sourceProductCandidates(
-            rootPath: signedOutFixture.rootPath, after: nil, limit: 10
-        ).map(\.sourceItemID) == ["d"])
-        await signedOutFixture.store.shutdown()
-
-        // A server failing now (a 5xx, a 429) says nothing about the asset: the preview it
-        // had already given is kept, and the failed one stays owed, never recorded absent.
-        for status in [429, 500, 503] {
-            let failingFixture = try await FileFixture.make()
-            let failing = ScriptedServer(
-                [[Self.asset("e"), Self.asset("f"), Self.exif("e", size: 1), Self.exif("f", size: 1), Self.complete]],
+        do {
+            let fixture = try await FileFixture.make()
+            let preview = try Self.jpeg(width: 300, height: 200)
+            let previewMade = Flag()
+            let server = ScriptedServer(
+                [
+                    [Self.asset("a"), Self.asset("b"), Self.asset("c"), Self.exif("a", size: 1), Self.exif("b", size: 1),
+                     Self.exif("c", size: 1), Self.complete],
+                    [Self.complete],
+                    [Self.asset("a"), Self.complete],
+                ],
                 previews: { id in
-                    guard id == "e" else {
-                        throw ImmichClientError.refused(status: status)
+                    guard id != "a" || previewMade.isSet else {
+                        throw ImmichClientError.refused(status: 404)
                     }
                     return preview
                 }
             )
-            let failingSync = ImmichCatalogSync(
-                rootPath: failingFixture.rootPath, source: failing, store: failingFixture.store,
+            let sync = ImmichCatalogSync(
+                rootPath: fixture.rootPath, source: server, store: fixture.store, volumeCapacity: ampleVolumeCapacity
+            )
+            _ = await sync.pass()
+            #expect(server.requestedPreviews.sorted() == ["a", "b", "c"])
+            #expect(try await fixture.store.backgroundReads.sourceProductCandidates(rootPath: fixture.rootPath, after: nil, limit: 10)
+                .isEmpty)
+
+            _ = await sync.pass()
+            #expect(server.requestedPreviews.sorted() == ["a", "b", "c"])
+
+            previewMade.set()
+            _ = await sync.pass()
+            #expect(server.requestedPreviews.sorted() == ["a", "a", "b", "c"])
+            #expect(try await fixture.store.backgroundReads.sourceProductCandidates(rootPath: fixture.rootPath, after: nil, limit: 10)
+                .isEmpty)
+
+            await fixture.store.shutdown()
+
+            let signedOutFixture = try await FileFixture.make()
+            let signedOut = ScriptedServer(
+                [[Self.asset("d"), Self.exif("d", size: 1), Self.complete]],
+                previews: { _ in throw ImmichClientError.unauthorized }
+            )
+            let refusedSession = ImmichCatalogSync(
+                rootPath: signedOutFixture.rootPath, source: signedOut, store: signedOutFixture.store,
                 volumeCapacity: ampleVolumeCapacity
             )
-            _ = await failingSync.pass()
-            #expect(try await failingFixture.store.backgroundReads.sourceProductCandidates(
-                rootPath: failingFixture.rootPath, after: nil, limit: 10
-            ).map(\.sourceItemID) == ["f"])
-            #expect(await failingSync.fetchProducts() == .serverFailed(made: 0))
-            await failingFixture.store.shutdown()
+            _ = await refusedSession.pass()
+            #expect(await refusedSession.fetchProducts() == .serverFailed(made: 0))
+            #expect(try await signedOutFixture.store.backgroundReads.sourceProductCandidates(
+                rootPath: signedOutFixture.rootPath, after: nil, limit: 10
+            ).map(\.sourceItemID) == ["d"])
+            await signedOutFixture.store.shutdown()
+
+            // A server failing now (a 5xx, a 429) says nothing about the asset: the preview it
+            // had already given is kept, and the failed one stays owed, never recorded absent.
+            for status in [429, 500, 503] {
+                let failingFixture = try await FileFixture.make()
+                let failing = ScriptedServer(
+                    [[Self.asset("e"), Self.asset("f"), Self.exif("e", size: 1), Self.exif("f", size: 1), Self.complete]],
+                    previews: { id in
+                        guard id == "e" else {
+                            throw ImmichClientError.refused(status: status)
+                        }
+                        return preview
+                    }
+                )
+                let failingSync = ImmichCatalogSync(
+                    rootPath: failingFixture.rootPath, source: failing, store: failingFixture.store,
+                    volumeCapacity: ampleVolumeCapacity
+                )
+                _ = await failingSync.pass()
+                #expect(try await failingFixture.store.backgroundReads.sourceProductCandidates(
+                    rootPath: failingFixture.rootPath, after: nil, limit: 10
+                ).map(\.sourceItemID) == ["f"])
+                #expect(await failingSync.fetchProducts() == .serverFailed(made: 0))
+                await failingFixture.store.shutdown()
+            }
         }
     }
 
@@ -1105,29 +1107,79 @@ struct ImmichCatalogSyncTests {
     }
 
     // Validates: APP-063
-    /// A motion part is listed in its still's folder under its own name, with its own
-    /// size: the still's size never lands on it, nor its size on the still.
-    @Test func aLivePhotosMotionPartIsListedInItsStillsFolder() async throws {
-        let fixture = try await Fixture.make()
-        let server = ScriptedServer([[
-            Self.motion("m"),
-            Self.exif("m", size: 2000),
-            Self.asset("s", name: "IMG_1.HEIC", motion: "m"),
-            Self.exif("s", size: 1000),
-            Self.complete,
-        ]])
-        let sync = ImmichCatalogSync(
-            rootPath: fixture.rootPath, source: server, store: fixture.store, volumeCapacity: ampleVolumeCapacity
-        )
+    /// A Live Photo's motion part is listed in its still's folder under its own name, with its
+    /// own size: the still's size never lands on it, nor its size on the still. Its own line
+    /// from earlier in the pass lists it when its still arrives, with no request to the server,
+    /// even before its size is known; with no size and, a hidden asset, none of the server's
+    /// images, its source hides it until the size reaches its row by its own ID. Its own line
+    /// arriving without its still's refreshes the row it already has: its modification time
+    /// and size, in its still's folder, hidden as the still is.
+    @Test func aMotionPartIsListedAndRefreshedInItsStillsFolderFromItsOwnLine() async throws {
+        do {
+            let fixture = try await Fixture.make()
+            let server = ScriptedServer([[
+                Self.motion("m"),
+                Self.exif("m", size: 2000),
+                Self.asset("s", name: "IMG_1.HEIC", motion: "m"),
+                Self.exif("s", size: 1000),
+                Self.complete,
+            ]])
+            let sync = ImmichCatalogSync(
+                rootPath: fixture.rootPath, source: server, store: fixture.store, volumeCapacity: ampleVolumeCapacity
+            )
 
-        #expect(await sync.pass() == .synced(listed: 2, deleted: 0, full: false))
-        #expect(try await fixture.visible() == ["s/IMG_1.HEIC", "s/IMG_1.MOV"])
-        #expect(try await fixture.size(of: "s/IMG_1.HEIC") == 1000)
-        #expect(try await fixture.size(of: "s/IMG_1.MOV") == 2000)
-        #expect(server.requestedDetails.isEmpty)
-        let motionRow = MediaAssetID(libraryRootPath: fixture.rootPath, relativePath: MediaRelativePath(rawValue: "s/IMG_1.MOV"))
-        #expect(try await fixture.store.backgroundReads.sourceItemID(for: motionRow) == "m")
-        await fixture.store.shutdown()
+            #expect(await sync.pass() == .synced(listed: 2, deleted: 0, full: false))
+            #expect(try await fixture.visible() == ["s/IMG_1.HEIC", "s/IMG_1.MOV"])
+            #expect(try await fixture.size(of: "s/IMG_1.HEIC") == 1000)
+            #expect(try await fixture.size(of: "s/IMG_1.MOV") == 2000)
+            #expect(server.requestedDetails.isEmpty)
+            let motionRow = MediaAssetID(libraryRootPath: fixture.rootPath, relativePath: MediaRelativePath(rawValue: "s/IMG_1.MOV"))
+            #expect(try await fixture.store.backgroundReads.sourceItemID(for: motionRow) == "m")
+            await fixture.store.shutdown()
+        }
+
+        do {
+            let fixture = try await Fixture.make()
+            let server = ScriptedServer([
+                [Self.motion("m"), Self.asset("s", name: "IMG_1.HEIC", motion: "m"), Self.complete],
+                [Self.exif("m", size: 2000), Self.complete],
+            ])
+            let sync = ImmichCatalogSync(
+                rootPath: fixture.rootPath, source: server, store: fixture.store, volumeCapacity: ampleVolumeCapacity
+            )
+
+            _ = await sync.pass()
+            #expect(try await fixture.visible() == ["s/IMG_1.HEIC"])
+            #expect(server.requestedDetails.isEmpty)
+            #expect(try await fixture.size(of: "s/IMG_1.MOV") == nil)
+            _ = await sync.pass()
+            #expect(try await fixture.size(of: "s/IMG_1.MOV") == 2000)
+            #expect(try await fixture.visible() == ["s/IMG_1.HEIC", "s/IMG_1.MOV"])
+            await fixture.store.shutdown()
+        }
+
+        do {
+            let fixture = try await Fixture.make()
+            let server = ScriptedServer([
+                [Self.motion("m"), Self.exif("m", size: 2), Self.asset("s", name: "IMG_1.HEIC", trashed: true, motion: "m"),
+                 Self.complete],
+                [Self.asset("m", name: "IMG_1.MOV", type: .video, visibility: .hidden, modified: 1_700_000_900),
+                 Self.exif("m", size: 3), Self.complete],
+            ])
+            let sync = ImmichCatalogSync(
+                rootPath: fixture.rootPath, source: server, store: fixture.store, volumeCapacity: ampleVolumeCapacity
+            )
+
+            _ = await sync.pass()
+            _ = await sync.pass()
+            let motion = MediaAssetID(libraryRootPath: fixture.rootPath, relativePath: MediaRelativePath(rawValue: "s/IMG_1.MOV"))
+            let row = try #require(try await fixture.store.windowReads.mediaAssets(for: [motion])[motion])
+            #expect(row.byteSize == 3)
+            #expect(row.contentModifiedAt == Date(timeIntervalSince1970: 1_700_000_900))
+            #expect(try await fixture.store.backgroundReads.sourceItemRows(["m"], in: fixture.rootPath)["m"]?.isInSourceTrash == true)
+            #expect(server.requestedDetails.isEmpty)
+            await fixture.store.shutdown()
+        }
     }
 
     // Validates: APP-063
@@ -1192,32 +1244,6 @@ struct ImmichCatalogSyncTests {
     }
 
     // Validates: APP-063
-    /// A motion part's own line, arriving without its still's, refreshes the row it already
-    /// has: its modification time and size, in its still's folder, hidden as the still is.
-    @Test func aMotionPartsOwnLineRefreshesItsRowWhereItLives() async throws {
-        let fixture = try await Fixture.make()
-        let server = ScriptedServer([
-            [Self.motion("m"), Self.exif("m", size: 2), Self.asset("s", name: "IMG_1.HEIC", trashed: true, motion: "m"),
-             Self.complete],
-            [Self.asset("m", name: "IMG_1.MOV", type: .video, visibility: .hidden, modified: 1_700_000_900),
-             Self.exif("m", size: 3), Self.complete],
-        ])
-        let sync = ImmichCatalogSync(
-            rootPath: fixture.rootPath, source: server, store: fixture.store, volumeCapacity: ampleVolumeCapacity
-        )
-
-        _ = await sync.pass()
-        _ = await sync.pass()
-        let motion = MediaAssetID(libraryRootPath: fixture.rootPath, relativePath: MediaRelativePath(rawValue: "s/IMG_1.MOV"))
-        let row = try #require(try await fixture.store.windowReads.mediaAssets(for: [motion])[motion])
-        #expect(row.byteSize == 3)
-        #expect(row.contentModifiedAt == Date(timeIntervalSince1970: 1_700_000_900))
-        #expect(try await fixture.store.backgroundReads.sourceItemRows(["m"], in: fixture.rootPath)["m"]?.isInSourceTrash == true)
-        #expect(server.requestedDetails.isEmpty)
-        await fixture.store.shutdown()
-    }
-
-    // Validates: APP-063
     /// A video listed on its own that becomes a Live Photo's motion part leaves its own
     /// folder: its `hidden` line removes the row it had there, whether the still comes in
     /// a later pass or the line follows the timeline line in the same batch, and the motion
@@ -1247,32 +1273,6 @@ struct ImmichCatalogSyncTests {
         #expect(rows["m"]?.relativePath.rawValue == "s/IMG_1.MOV")
 
         _ = await sync.pass()
-        #expect(try await fixture.visible() == ["s/IMG_1.HEIC", "s/IMG_1.MOV"])
-        await fixture.store.shutdown()
-    }
-
-    // Validates: APP-063
-    /// A motion part whose own line came earlier in the pass is listed from it when its
-    /// still arrives, with no request to the server, even before the server has reported its
-    /// size. With no size and, a hidden asset, none of the server's images, it is one the
-    /// server has not read, which its source hides (v84); the size reaches its row by its own
-    /// ID when it comes, and shows it.
-    @Test func aMotionPartIsListedFromItsOwnLineBeforeItsSizeIsKnown() async throws {
-        let fixture = try await Fixture.make()
-        let server = ScriptedServer([
-            [Self.motion("m"), Self.asset("s", name: "IMG_1.HEIC", motion: "m"), Self.complete],
-            [Self.exif("m", size: 2000), Self.complete],
-        ])
-        let sync = ImmichCatalogSync(
-            rootPath: fixture.rootPath, source: server, store: fixture.store, volumeCapacity: ampleVolumeCapacity
-        )
-
-        _ = await sync.pass()
-        #expect(try await fixture.visible() == ["s/IMG_1.HEIC"])
-        #expect(server.requestedDetails.isEmpty)
-        #expect(try await fixture.size(of: "s/IMG_1.MOV") == nil)
-        _ = await sync.pass()
-        #expect(try await fixture.size(of: "s/IMG_1.MOV") == 2000)
         #expect(try await fixture.visible() == ["s/IMG_1.HEIC", "s/IMG_1.MOV"])
         await fixture.store.shutdown()
     }
@@ -1318,73 +1318,73 @@ struct ImmichCatalogSyncTests {
 
 extension ImmichCatalogSyncTests {
     // Validates: APP-065
-    /// A burst listed after the last pass, three rows owed the server's images, the walk not
-    /// reached them: the rows on screen get theirs at once, in the screen's order, and no
-    /// other row's is asked for.
-    @Test func theRowsOnScreenGetTheServersImagesAheadOfTheWalk() async throws {
-        let fixture = try await FileFixture.make()
-        let preview = try Self.jpeg(width: 300, height: 200)
-        let serves = Flag()
-        let server = ScriptedServer(
-            [[Self.asset("a"), Self.asset("b"), Self.asset("c"), Self.exif("a", size: 1), Self.exif("b", size: 1),
-              Self.exif("c", size: 1), Self.complete]],
-            previews: { _ in
-                guard serves.isSet else {
-                    throw URLError(.networkConnectionLost)
+    /// The rows on screen get the server's images ahead of the walk: for a burst listed after
+    /// the last pass whose walk has not reached it, the rows on screen get theirs at once, in
+    /// the screen's order, and no other row's is asked for. The loop for the rows on screen
+    /// fetches as soon as they are shown, with no pass running.
+    @Test func theRowsOnScreenGetTheServersImagesAtOnceAheadOfTheWalk() async throws {
+        do {
+            let fixture = try await FileFixture.make()
+            let preview = try Self.jpeg(width: 300, height: 200)
+            let serves = Flag()
+            let server = ScriptedServer(
+                [[Self.asset("a"), Self.asset("b"), Self.asset("c"), Self.exif("a", size: 1), Self.exif("b", size: 1),
+                  Self.exif("c", size: 1), Self.complete]],
+                previews: { _ in
+                    guard serves.isSet else {
+                        throw URLError(.networkConnectionLost)
+                    }
+                    return preview
                 }
-                return preview
-            }
-        )
-        let sync = ImmichCatalogSync(
-            rootPath: fixture.rootPath, source: server, store: fixture.store, volumeCapacity: ampleVolumeCapacity
-        )
-        // The pass lists all three; its walk stops at the first preview the server fails.
-        _ = await sync.pass()
-        serves.set()
-        let requestedBefore = server.requestedPreviews.count
+            )
+            let sync = ImmichCatalogSync(
+                rootPath: fixture.rootPath, source: server, store: fixture.store, volumeCapacity: ampleVolumeCapacity
+            )
+            // The pass lists all three; its walk stops at the first preview the server fails.
+            _ = await sync.pass()
+            serves.set()
+            let requestedBefore = server.requestedPreviews.count
 
-        let onScreen = [fixture.id("c/IMG.JPG"), fixture.id("b/IMG.JPG")]
-        let outcome = await sync.fetchVisibleProducts(onScreen)
+            let onScreen = [fixture.id("c/IMG.JPG"), fixture.id("b/IMG.JPG")]
+            let outcome = await sync.fetchVisibleProducts(onScreen)
 
-        #expect(outcome == .finished(made: 2, unreadable: 0))
-        #expect(Array(server.requestedPreviews.dropFirst(requestedBefore)) == ["c", "b"])
-        let assets = try await fixture.store.windowReads.mediaAssets(for: onScreen + [fixture.id("a/IMG.JPG")])
-        #expect(onScreen.allSatisfy { assets[$0]?.thumbnailPath != nil })
-        #expect(assets[fixture.id("a/IMG.JPG")]?.thumbnailPath == nil, "a row off screen waits for the walk")
-        await fixture.store.shutdown()
-    }
+            #expect(outcome == .finished(made: 2, unreadable: 0))
+            #expect(Array(server.requestedPreviews.dropFirst(requestedBefore)) == ["c", "b"])
+            let assets = try await fixture.store.windowReads.mediaAssets(for: onScreen + [fixture.id("a/IMG.JPG")])
+            #expect(onScreen.allSatisfy { assets[$0]?.thumbnailPath != nil })
+            #expect(assets[fixture.id("a/IMG.JPG")]?.thumbnailPath == nil, "a row off screen waits for the walk")
+            await fixture.store.shutdown()
+        }
 
-    // Validates: APP-065
-    /// The loop for the rows on screen fetches as soon as they are shown, with no pass
-    /// running: what a listed row on screen waited for was the next poll's pass.
-    @Test func showingRowsFetchesTheirImagesWithNoPassRunning() async throws {
-        let fixture = try await FileFixture.make()
-        let preview = try Self.jpeg(width: 300, height: 200)
-        let serves = Flag()
-        let server = ScriptedServer(
-            [[Self.asset("a"), Self.exif("a", size: 1), Self.complete]],
-            previews: { _ in
-                guard serves.isSet else {
-                    throw URLError(.networkConnectionLost)
+        do {
+            let fixture = try await FileFixture.make()
+            let preview = try Self.jpeg(width: 300, height: 200)
+            let serves = Flag()
+            let server = ScriptedServer(
+                [[Self.asset("a"), Self.exif("a", size: 1), Self.complete]],
+                previews: { _ in
+                    guard serves.isSet else {
+                        throw URLError(.networkConnectionLost)
+                    }
+                    return preview
                 }
-                return preview
-            }
-        )
-        let sync = ImmichCatalogSync(
-            rootPath: fixture.rootPath, source: server, store: fixture.store, volumeCapacity: ampleVolumeCapacity
-        )
-        _ = await sync.pass()
-        serves.set()
-        let loop = Task { await sync.runVisible() }
-        let row = fixture.id("a/IMG.JPG")
+            )
+            let sync = ImmichCatalogSync(
+                rootPath: fixture.rootPath, source: server, store: fixture.store, volumeCapacity: ampleVolumeCapacity
+            )
+            _ = await sync.pass()
+            serves.set()
+            let loop = Task { await sync.runVisible() }
+            let row = fixture.id("a/IMG.JPG")
 
-        sync.showVisible([row])
-        try await waitUntil { try await fixture.store.windowReads.mediaAssets(for: [row])[row]?.thumbnailPath != nil }
-        #expect(server.requestedPreviews == ["a", "a"], "the pass's failed ask, then the screen's")
+            sync.showVisible([row])
+            try await waitUntil { try await fixture.store.windowReads.mediaAssets(for: [row])[row]?.thumbnailPath != nil }
+            #expect(server.requestedPreviews == ["a", "a"], "the pass's failed ask, then the screen's")
 
-        sync.finish()
-        await loop.value
-        await fixture.store.shutdown()
+            sync.finish()
+            await loop.value
+            await fixture.store.shutdown()
+        }
     }
 }
 

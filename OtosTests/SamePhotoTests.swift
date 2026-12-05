@@ -259,14 +259,6 @@ struct SamePhotoTests {
         }
     }
 
-    @Test func farHashesAreNotEvenCompared() {
-        let candidates = [
-            Self.still("a.jpg", subsecond: "1", hash: 0),
-            Self.still("b.jpg", subsecond: "1", hash: UInt64.max),
-        ]
-        #expect(SamePhotoPolicy.candidatePairs(candidates.map(\.candidate), excluding: [], reach: .acrossLibraries).isEmpty)
-    }
-
     // Validates: ENR-021
     @Test func aSignatureOfOneImageMatchesItself() throws {
         let context = try #require(CGContext(

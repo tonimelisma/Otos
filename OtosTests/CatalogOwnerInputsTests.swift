@@ -111,95 +111,84 @@ struct CatalogOwnerInputsTests {
 
     // MARK: - Each owner's wakes, delivered through the Store
 
-    // Validates: ARC-018
-    /// A change no input names (place names), the owner's own kind of write (a duplicates fact)
-    /// and a change it reads (a library added), then a closing duplicates fact. Once the owner has
-    /// heard every change a probe heard, it rang for exactly the changes that touch its inputs,
-    /// and at least one did.
-    @Test func theRenderSignatureRefresherWakesOnlyOnWhatItReads() async throws {
-        let (store, library) = try await Self.store()
-        let refresher = RenderSignatureRefresher(store: store, thumbnailDirectory: nil)
-        await refresher.start()
-        let probe = await ChangeProbe(store, heard: { await refresher.changesHeard }, wakes: { await refresher.wakes })
-        try await Self.deliverChanges(to: store, library: library)
-        try await probe.expectWakes(of: RenderSignatureRefresher.inputs, in: store)
-        let inputs = await RenderSignatureRefresher.inputs.facts(in: store, owner: "test")
-        #expect(!CatalogStoreChange.changed(.duplicateFacts).touches(inputs), "its own signature writes")
-        await refresher.shutdown()
-        await store.shutdown()
+    /// The owners whose wakes are delivered through the Store.
+    enum WakingOwner: CaseIterable, Sendable {
+        case renderSignatures, previewFaces, placeNames, searchIndex, descriptions
     }
 
     // Validates: ARC-018
-    @Test func thePreviewFaceReaderWakesOnlyOnWhatItReads() async throws {
+    /// A change no input names (place names), the owner's own kind of write (a duplicates
+    /// fact) and a change it reads (a library added), then a closing duplicates fact. Once the
+    /// owner has heard every change a probe heard, it rang for exactly the changes that touch
+    /// its inputs, and at least one did — except the place name reader, whose own writes and a
+    /// change it does not read ring nothing, and which a change of the user's locale, which the
+    /// catalog does not hold, rings. A description waits for its still's search readings,
+    /// which the Store announces (`.searchContent`), so the writer needs no word from the
+    /// search index.
+    @Test(arguments: WakingOwner.allCases)
+    func anOwnerWakesOnlyOnWhatItReads(_ owner: WakingOwner) async throws {
         let (store, library) = try await Self.store()
-        let reader = PreviewFaceReader(store: store, thumbnailDirectory: nil) { _ in throw CocoaError(.featureUnsupported) }
-        await reader.start()
-        // The forwarder subscribes in its own task: its first drain says it has.
-        try await waitUntil { await reader.drains >= 1 }
-        let probe = await ChangeProbe(store, heard: { await reader.changesHeard }, wakes: { await reader.wakes })
-        try await Self.deliverChanges(to: store, library: library)
-        try await probe.expectWakes(of: PreviewFaceReader.inputs, in: store)
-        let inputs = await PreviewFaceReader.inputs.facts(in: store, owner: "test")
-        #expect(!CatalogStoreChange.changed([.faces, .detail]).touches(inputs), "its own face writes")
-        await reader.shutdown()
-        await store.shutdown()
-    }
-
-    // Validates: ARC-018
-    /// The place name reader's own writes and a change it does not read ring nothing; a change
-    /// of the user's locale, which the catalog does not hold, rings it.
-    @Test func thePlaceNameReaderWakesOnItsInputsAndTheLocale() async throws {
-        let (store, library) = try await Self.store()
-        let (localeChanges, localeChanged) = AsyncStream<Void>.makeStream()
-        let reader = PlaceNameReader(
-            store: store, namer: PlaceNameReader.Namer { _, _ in .none }, localeChanges: { localeChanges }
-        )
-        await reader.start()
-        let probe = await ChangeProbe(store, heard: { await reader.changesHeard }, wakes: { await reader.wakes })
-        try await Self.deliverChanges(to: store, library: library)
-        try await probe.expectWakes(of: PlaceNameReader.inputs, in: store, expectsAWake: false)
-        let inputs = await PlaceNameReader.inputs.facts(in: store, owner: "test")
-        #expect(!CatalogStoreChange.changed(.placeNames).touches(inputs), "its own name writes")
-        let before = await reader.wakes
-        localeChanged.yield()
-        try await waitUntil { await reader.wakes > before }
-        await reader.shutdown()
-        await store.shutdown()
-    }
-
-    // Validates: ARC-018
-    @Test func theSearchIndexAsksForAPassOnlyOnWhatItReads() async throws {
-        let (store, library) = try await Self.store()
-        let index = try PhotoSearchIndex(
-            store: store, thumbnailDirectory: nil, vectorDirectory: makeTestDirectory().appending(path: "SearchIndex"),
-            bundle: Bundle(for: CatalogWindowViewModel.self),
-            textReader: .readingNoText()
-        )
-        await index.start()
-        let probe = await ChangeProbe(store, heard: { await index.changesHeard }, wakes: { await Int(index.requested) })
-        try await Self.deliverChanges(to: store, library: library)
-        try await probe.expectWakes(of: PhotoSearchIndex.inputs, in: store)
-        let inputs = await PhotoSearchIndex.inputs.facts(in: store, owner: "test")
-        #expect(!CatalogStoreChange.changed([.searchContent, .searchReadings]).touches(inputs), "its own search writes")
-        await index.shutdown()
-        await store.shutdown()
-    }
-
-    // Validates: ARC-018
-    /// A description waits for its still's search readings, which the Store now announces
-    /// (`.searchContent`), so the writer needs no word from the search index.
-    @Test func theDescriptionWriterAsksForAWalkOnlyOnWhatItReads() async throws {
-        let (store, library) = try await Self.store()
-        let writer = PhotoDescriptionWriter(store: store, thumbnailDirectory: nil) { _, _ in .declined }
-        await writer.start()
-        // The first request is made once the forwarder holds the change stream.
-        try await waitUntil { await writer.requested >= 1 }
-        let probe = await ChangeProbe(store, heard: { await writer.changesHeard }, wakes: { await Int(writer.requested) })
-        try await Self.deliverChanges(to: store, library: library)
-        try await probe.expectWakes(of: PhotoDescriptionWriter.inputs, in: store)
-        let inputs = await PhotoDescriptionWriter.inputs.facts(in: store, owner: "test")
-        #expect(CatalogStoreChange.changed(.searchContent).touches(inputs))
-        await writer.shutdown()
+        switch owner {
+        case .renderSignatures:
+            let refresher = RenderSignatureRefresher(store: store, thumbnailDirectory: nil)
+            await refresher.start()
+            let probe = await ChangeProbe(store, heard: { await refresher.changesHeard }, wakes: { await refresher.wakes })
+            try await Self.deliverChanges(to: store, library: library)
+            try await probe.expectWakes(of: RenderSignatureRefresher.inputs, in: store)
+            let inputs = await RenderSignatureRefresher.inputs.facts(in: store, owner: "test")
+            #expect(!CatalogStoreChange.changed(.duplicateFacts).touches(inputs), "its own signature writes")
+            await refresher.shutdown()
+        case .previewFaces:
+            let reader = PreviewFaceReader(store: store, thumbnailDirectory: nil) { _ in throw CocoaError(.featureUnsupported) }
+            await reader.start()
+            // The forwarder subscribes in its own task: its first drain says it has.
+            try await waitUntil { await reader.drains >= 1 }
+            let probe = await ChangeProbe(store, heard: { await reader.changesHeard }, wakes: { await reader.wakes })
+            try await Self.deliverChanges(to: store, library: library)
+            try await probe.expectWakes(of: PreviewFaceReader.inputs, in: store)
+            let inputs = await PreviewFaceReader.inputs.facts(in: store, owner: "test")
+            #expect(!CatalogStoreChange.changed([.faces, .detail]).touches(inputs), "its own face writes")
+            await reader.shutdown()
+        case .placeNames:
+            let (localeChanges, localeChanged) = AsyncStream<Void>.makeStream()
+            let reader = PlaceNameReader(
+                store: store, namer: PlaceNameReader.Namer { _, _ in .none }, localeChanges: { localeChanges }
+            )
+            await reader.start()
+            let probe = await ChangeProbe(store, heard: { await reader.changesHeard }, wakes: { await reader.wakes })
+            try await Self.deliverChanges(to: store, library: library)
+            try await probe.expectWakes(of: PlaceNameReader.inputs, in: store, expectsAWake: false)
+            let inputs = await PlaceNameReader.inputs.facts(in: store, owner: "test")
+            #expect(!CatalogStoreChange.changed(.placeNames).touches(inputs), "its own name writes")
+            let before = await reader.wakes
+            localeChanged.yield()
+            try await waitUntil { await reader.wakes > before }
+            await reader.shutdown()
+        case .searchIndex:
+            let index = try PhotoSearchIndex(
+                store: store, thumbnailDirectory: nil, vectorDirectory: makeTestDirectory().appending(path: "SearchIndex"),
+                bundle: Bundle(for: CatalogWindowViewModel.self),
+                textReader: .readingNoText()
+            )
+            await index.start()
+            let probe = await ChangeProbe(store, heard: { await index.changesHeard }, wakes: { await Int(index.requested) })
+            try await Self.deliverChanges(to: store, library: library)
+            try await probe.expectWakes(of: PhotoSearchIndex.inputs, in: store)
+            let inputs = await PhotoSearchIndex.inputs.facts(in: store, owner: "test")
+            #expect(!CatalogStoreChange.changed([.searchContent, .searchReadings]).touches(inputs), "its own search writes")
+            await index.shutdown()
+        case .descriptions:
+            let writer = PhotoDescriptionWriter(store: store, thumbnailDirectory: nil) { _, _ in .declined }
+            await writer.start()
+            // The first request is made once the forwarder holds the change stream.
+            try await waitUntil { await writer.requested >= 1 }
+            let probe = await ChangeProbe(store, heard: { await writer.changesHeard }, wakes: { await Int(writer.requested) })
+            try await Self.deliverChanges(to: store, library: library)
+            try await probe.expectWakes(of: PhotoDescriptionWriter.inputs, in: store)
+            let inputs = await PhotoDescriptionWriter.inputs.facts(in: store, owner: "test")
+            #expect(CatalogStoreChange.changed(.searchContent).touches(inputs))
+            await writer.shutdown()
+        }
         await store.shutdown()
     }
 

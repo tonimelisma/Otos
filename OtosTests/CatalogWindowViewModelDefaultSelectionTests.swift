@@ -37,25 +37,55 @@ struct ViewModelDefaultSelectionTests {
         #expect(state.title == "Pictures")
     }
 
+    // Validates: ARC-005, APP-002
+    /// A card that becomes available takes the user to it: a remembered card reinserted, and
+    /// a new card inserted even after the user chose another row (APP-002), since the
+    /// one-time startup default is not the only automatic jump. Navigating away and seeing the
+    /// same attachment again is not a new insertion.
     @MainActor
-    @Test func reinsertingRememberedCardAutoSelectsIt() {
-        let model = makePolicyTestViewModel()
-        let unavailable = removableSource(
-            path: "/Volumes/CARD",
-            identity: .volume(uuid: "card"),
-            availability: .unavailable
-        )
-        let available = removableSource(
-            path: "/Volumes/CARD",
-            identity: .volume(uuid: "card"),
-            availability: .available
-        )
-        let previous = windowState(removableSources: [unavailable])
-        let next = windowState(removableSources: [available])
+    @Test func insertingACardSelectsIt() {
+        do {
+            let model = makePolicyTestViewModel()
+            let unavailable = removableSource(
+                path: "/Volumes/CARD",
+                identity: .volume(uuid: "card"),
+                availability: .unavailable
+            )
+            let available = removableSource(
+                path: "/Volumes/CARD",
+                identity: .volume(uuid: "card"),
+                availability: .available
+            )
+            let previous = windowState(removableSources: [unavailable])
+            let next = windowState(removableSources: [available])
 
-        model.applySidebarSelectionPolicy(previous: previous, next: next)
+            model.applySidebarSelectionPolicy(previous: previous, next: next)
 
-        #expect(model.sidebarSelection == .library(available.path))
+            #expect(model.sidebarSelection == .library(available.path))
+        }
+        do {
+            let model = makePolicyTestViewModel()
+            let library = CatalogLibraryState(
+                root: LibraryRoot(path: LibraryRootPath(rawValue: "/Users/example/Pictures")),
+                availability: .available,
+                activity: .idle
+            )
+            let loaded = windowState(libraries: [library])
+            model.applySidebarSelectionPolicy(previous: .empty, next: loaded)
+            model.selectSidebar(.library(library.path))
+
+            let card = removableSource(
+                path: "/Volumes/CARD", identity: .volume(uuid: "card"), availability: .available, attachmentGeneration: 1
+            )
+            let withCard = windowState(libraries: [library], removableSources: [card])
+            model.applySidebarSelectionPolicy(previous: loaded, next: withCard)
+            #expect(model.sidebarSelection == .library(card.path))
+
+            // Navigating away and seeing the same attachment again is not a new insertion.
+            model.selectSidebar(.library(library.path))
+            model.applySidebarSelectionPolicy(previous: withCard, next: withCard)
+            #expect(model.sidebarSelection == .library(library.path))
+        }
     }
 
     @MainActor
@@ -75,34 +105,6 @@ struct ViewModelDefaultSelectionTests {
 
         model.applySidebarSelectionPolicy(previous: empty, next: loaded)
         #expect(model.hasAppliedInitialDefault == true)
-        #expect(model.sidebarSelection == .library(library.path))
-    }
-
-    // Validates: ARC-005, APP-002
-    /// Inserting a card takes the user to it even after they chose another row
-    /// (APP-002): the one-time startup default is not the only automatic jump.
-    @MainActor
-    @Test func insertingACardAfterTheUserChoseALibrarySelectsTheCard() {
-        let model = makePolicyTestViewModel()
-        let library = CatalogLibraryState(
-            root: LibraryRoot(path: LibraryRootPath(rawValue: "/Users/example/Pictures")),
-            availability: .available,
-            activity: .idle
-        )
-        let loaded = windowState(libraries: [library])
-        model.applySidebarSelectionPolicy(previous: .empty, next: loaded)
-        model.selectSidebar(.library(library.path))
-
-        let card = removableSource(
-            path: "/Volumes/CARD", identity: .volume(uuid: "card"), availability: .available, attachmentGeneration: 1
-        )
-        let withCard = windowState(libraries: [library], removableSources: [card])
-        model.applySidebarSelectionPolicy(previous: loaded, next: withCard)
-        #expect(model.sidebarSelection == .library(card.path))
-
-        // Navigating away and seeing the same attachment again is not a new insertion.
-        model.selectSidebar(.library(library.path))
-        model.applySidebarSelectionPolicy(previous: withCard, next: withCard)
         #expect(model.sidebarSelection == .library(library.path))
     }
 

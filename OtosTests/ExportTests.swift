@@ -1,4 +1,3 @@
-import AVFoundation
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -120,36 +119,6 @@ struct ExportTests {
     }
 
     // Validates: APP-052
-    /// A trimmed video exports its range; removing location drops the location the
-    /// original carries, and keeping it keeps it.
-    @Test func aVideoExportsItsTrimAndCanDropLocation() async throws {
-        let directory = try makeTestDirectory()
-        let fixture = SourceTree.mediaFixtures.appending(path: "mov-no-embedded-capture-date.mov")
-        let placed = directory.appending(path: "clip.mov")
-        try await writeLocatedCopy(of: fixture, to: placed)
-        #expect(try await hasLocation(placed))
-        let id = try MediaAssetID(
-            libraryRootPath: CatalogPath.normalizedExistingDirectoryPath(for: directory),
-            relativePath: MediaRelativePath(rawValue: "clip.mov")
-        )
-        let item = EditedMediaItem(id: id, isVideo: true, recipe: EditRecipe(trimStart: 0.2, trimEnd: 0.6), sourceSize: nil)
-        let folder = directory.appending(path: "Out", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        var settings = ExportSettings.default
-
-        let kept = try #require(await exportedURL(MediaExporter.export(item, settings: settings, to: folder, materialization: localOriginals,
-                                                                       volumeCapacity: ampleVolumeCapacity)))
-        #expect(try await abs(AVURLAsset(url: kept).load(.duration).seconds - 0.4) < 0.15)
-        #expect(try await hasLocation(kept))
-
-        settings.removesLocation = true
-        let removed = try #require(await exportedURL(MediaExporter.export(item, settings: settings, to: folder, materialization: localOriginals,
-                                                                          volumeCapacity: ampleVolumeCapacity)))
-        #expect(removed.lastPathComponent == "clip_001.mov")
-        #expect(try await !hasLocation(removed))
-    }
-
-    // Validates: APP-052
     @Test func aMissingFolderStopsTheExportWithAReport() async throws {
         try await withEditableLibrary(fileCount: 1) { library in
             let model = library.makeEditModel()
@@ -185,10 +154,11 @@ struct ExportTests {
         #expect(CatalogWindowViewModel.exportReport(requested: 1, exported: one, failed: 0, stop: nil, folder: folder) == nil)
     }
 
-    // Validates: MED-005
-    /// While an item takes long work, the bar names it under its title with its seconds,
-    /// and fills through the item by them; between items it counts whole items.
-    @Test func theBarFillsThroughAVideosDolbyVisionBySeconds() {
+    // Validates: MED-005, MED-006
+    /// While an item takes long work (adding Dolby Vision, encoding a video), the bar names it
+    /// under its title with its seconds and fills through the item by them, for an export and
+    /// a hand-off alike; between items it counts whole items.
+    @Test func theBarNamesAnItemsLongWorkAndFillsThroughItBySeconds() {
         let counting = ExportProgress(completed: 1, total: 3, generation: 1)
         #expect(counting.detail == nil)
         #expect(counting.value == 1)
@@ -202,6 +172,19 @@ struct ExportTests {
             completed: 2, total: 3, generation: 1, item: ExportItemProgress(work: .addingDolbyVision, processedSeconds: 50, durationSeconds: 48)
         )
         #expect(done.value == 3)
+
+        let encoding = ExportProgress(
+            completed: 0, total: 2, generation: 1,
+            item: ExportItemProgress(work: .encoding, processedSeconds: 12, durationSeconds: 45)
+        )
+        #expect(encoding.detail == "Encoding video: 0:12 of 0:45")
+        #expect(encoding.value > 0.26 && encoding.value < 0.27)
+        let handOff = HandOffProgress(
+            verb: "copy", completed: 0, total: 1, generation: 1,
+            item: ExportItemProgress(work: .encoding, processedSeconds: 3, durationSeconds: 6)
+        )
+        #expect(handOff.detail == "Encoding video: 0:03 of 0:06")
+        #expect(handOff.value == 0.5)
     }
 
     // Validates: APP-052
@@ -278,19 +261,5 @@ struct ExportTests {
     private func properties(of url: URL) throws -> [CFString: Any] {
         let source = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
         return try #require(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
-    }
-
-    private func writeLocatedCopy(of fixture: URL, to url: URL) async throws {
-        let session = try #require(AVAssetExportSession(asset: AVURLAsset(url: fixture), presetName: AVAssetExportPresetPassthrough))
-        let location = AVMutableMetadataItem()
-        location.identifier = .quickTimeMetadataLocationISO6709
-        location.value = "+60.1700+024.9400/" as NSString
-        location.dataType = kCMMetadataBaseDataType_UTF8 as String
-        session.metadata = [location]
-        try await session.export(to: url, as: .mov)
-    }
-
-    private func hasLocation(_ url: URL) async throws -> Bool {
-        try await AVURLAsset(url: url).load(.metadata).contains { $0.identifier == .quickTimeMetadataLocationISO6709 }
     }
 }

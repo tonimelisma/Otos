@@ -14,37 +14,37 @@ struct WindowStateApplyTests {
     // Validates: ARC-064
     /// A pass that rebuilt the grid's content equal to the last one publishes the last one's,
     /// so the window sees it unchanged without comparing; a different order is new content.
-    @Test func anEqualRebuiltContentIsPublishedAsTheLastOne() {
-        let ids = makeIDs(4)
-        let first = windowState(ids: ids).sharingUnchanged(with: nil)
-        let rebuilt = windowState(ids: ids.map { makeID($0.relativePath.rawValue) }, detailRefresh: 2)
-        #expect(!rebuilt.mediaGrid.sharesContent(with: first.mediaGrid))
-
-        let republished = rebuilt.sharingUnchanged(with: first)
-        #expect(republished.mediaGrid.sharesContent(with: first.mediaGrid))
-        #expect(republished.mediaGrid.detailRefreshGeneration == 2)
-
-        let reordered = windowState(ids: ids.reversed()).sharingUnchanged(with: first)
-        #expect(!reordered.mediaGrid.sharesContent(with: first.mediaGrid))
-        #expect(reordered.mediaGrid.orderedAssetIDs == ids.reversed())
-    }
-
-    // Validates: ARC-064
     /// The same order over other days, or with other stacks, is other content; with other
     /// stacks only, it is the same order, which the grid's gate and Story tell by identity.
-    @Test func otherDaysOrStacksAreOtherContent() {
-        let ids = makeIDs(2)
-        let day = Date(timeIntervalSince1970: 86400)
-        let first = windowState(ids: ids, dayBuckets: [day, day]).sharingUnchanged(with: nil)
-        let movedDay = windowState(ids: ids, dayBuckets: [day, nil]).sharingUnchanged(with: first)
-        #expect(!movedDay.mediaGrid.sharesContent(with: first.mediaGrid))
-        #expect(!movedDay.mediaGrid.sharesOrder(with: first.mediaGrid))
+    @Test func anEqualRebuiltContentIsPublishedAsTheLastOneAndOtherOrdersDaysOrStacksAreNot() {
+        do {
+            let ids = makeIDs(4)
+            let first = windowState(ids: ids).sharingUnchanged(with: nil)
+            let rebuilt = windowState(ids: ids.map { makeID($0.relativePath.rawValue) }, detailRefresh: 2)
+            #expect(!rebuilt.mediaGrid.sharesContent(with: first.mediaGrid))
 
-        let stacks = CatalogGridStacks(tiles: [:], shownForHiddenMember: [makeID("hidden.CR3"): ids[0]])
-        let stacked = windowState(ids: ids, dayBuckets: [day, day], stacks: stacks).sharingUnchanged(with: first)
-        #expect(!stacked.mediaGrid.sharesContent(with: first.mediaGrid))
-        #expect(stacked.mediaGrid.sharesOrder(with: first.mediaGrid))
-        #expect(stacked.mediaGrid.stacks == stacks)
+            let republished = rebuilt.sharingUnchanged(with: first)
+            #expect(republished.mediaGrid.sharesContent(with: first.mediaGrid))
+            #expect(republished.mediaGrid.detailRefreshGeneration == 2)
+
+            let reordered = windowState(ids: ids.reversed()).sharingUnchanged(with: first)
+            #expect(!reordered.mediaGrid.sharesContent(with: first.mediaGrid))
+            #expect(reordered.mediaGrid.orderedAssetIDs == ids.reversed())
+        }
+        do {
+            let ids = makeIDs(2)
+            let day = Date(timeIntervalSince1970: 86400)
+            let first = windowState(ids: ids, dayBuckets: [day, day]).sharingUnchanged(with: nil)
+            let movedDay = windowState(ids: ids, dayBuckets: [day, nil]).sharingUnchanged(with: first)
+            #expect(!movedDay.mediaGrid.sharesContent(with: first.mediaGrid))
+            #expect(!movedDay.mediaGrid.sharesOrder(with: first.mediaGrid))
+
+            let stacks = CatalogGridStacks(tiles: [:], shownForHiddenMember: [makeID("hidden.CR3"): ids[0]])
+            let stacked = windowState(ids: ids, dayBuckets: [day, day], stacks: stacks).sharingUnchanged(with: first)
+            #expect(!stacked.mediaGrid.sharesContent(with: first.mediaGrid))
+            #expect(stacked.mediaGrid.sharesOrder(with: first.mediaGrid))
+            #expect(stacked.mediaGrid.stacks == stacks)
+        }
     }
 
     /// The gate tells a republished order from a new one by identity: an equal order handed
@@ -220,94 +220,90 @@ struct WindowStateApplyTests {
     // MARK: - A scope the user has left does not act
 
     // Validates: APP-080
-    /// Clicking another row while the duplicates list shows leaves the list on screen until
-    /// the new scope publishes; from the click on, neither its Move Copies to Trash nor the
-    /// targets of ⌘⌫ act, and once the new scope shows, its own targets do.
-    @Test func theDuplicatesListLeftForAnotherRowNoLongerActs() throws {
-        let model = makeViewModel()
-        let ids = makeIDs(2)
-        let copies = ids.enumerated().map { index, id in
-            DuplicateCopy(
-                id: id, libraryDisplayName: "Pictures", libraryKind: .library, kind: .image, captureLocalTime: nil, byteSize: 1,
-                createdAt: Date(timeIntervalSince1970: Double(index)), pixelWidth: 4, pixelHeight: 3,
-                mediaChoice: .notRated, isEdited: false, hasCompanions: false
-            )
+    /// The pane of a scope the user has left stays on screen until the new scope publishes,
+    /// and from the click on nothing on it acts. The duplicates list's Move Copies to Trash and
+    /// the targets of ⌘⌫ do not act, and once the new scope shows, its own targets do; a loupe
+    /// left for People keeps its photo and has no targets; a grid left for another row opens,
+    /// drags out and edits nothing.
+    @Test func aPaneLeftForAnotherRowNoLongerActs() throws {
+        do {
+            let model = makeViewModel()
+            let ids = makeIDs(2)
+            let copies = ids.enumerated().map { index, id in
+                DuplicateCopy(
+                    id: id, libraryDisplayName: "Pictures", libraryKind: .library, kind: .image, captureLocalTime: nil, byteSize: 1,
+                    createdAt: Date(timeIntervalSince1970: Double(index)), pixelWidth: 4, pixelHeight: 3,
+                    mediaChoice: .notRated, isEdited: false, hasCompanions: false
+                )
+            }
+            let digest = try #require(ContentDigest(data: Data(repeating: 7, count: ContentDigest.byteCount)))
+            let group = DuplicateGroupPolicy.group(id: .identical(digest, library: nil), copies: copies, keptPairs: [])
+
+            model.selectSidebar(.duplicates)
+            var duplicates = windowState(ids: ids, scope: .duplicates)
+            duplicates.duplicates = CatalogDuplicatesState(groups: [group])
+            duplicates.queryGeneration = model.queryGeneration
+            model.applyState(duplicates)
+            model.selectDuplicateCopy(ids[0], modifiers: [], orderedIDs: ids)
+            #expect(model.showsSelectedScope)
+            #expect(model.canMoveDuplicatesToTrash)
+            #expect(model.canMoveTargetedMediaToTrash)
+            #expect(model.canKeepSelectedDuplicateCopy)
+
+            model.selectSidebar(.allMedia)
+            // The pane is All Media's from the click, waiting (DES-118): the list is not drawn.
+            #expect(!model.showsDuplicatesList)
+            #expect(model.detailPane == CatalogDetailPane(surface: nil, content: .waiting(showsIndicator: false)))
+            #expect(!model.showsSelectedScope)
+            #expect(!model.canMoveDuplicatesToTrash)
+            #expect(!model.canMoveTargetedMediaToTrash)
+            #expect(!model.canKeepSelectedDuplicateCopy)
+            #expect(model.targetIDs(.current).isEmpty)
+            let picks = model.duplicatesSession.picks
+            model.duplicatesActions.keep(ids[1])
+            #expect(model.duplicatesSession.picks == picks)
+            model.duplicatesActions.moveAll()
+            #expect(model.trashSizingTask == nil)
+            #expect(!model.undoMenuState.canUndo)
+
+            var allMedia = windowState(ids: ids)
+            allMedia.duplicates = duplicates.duplicates
+            allMedia.queryGeneration = model.queryGeneration
+            model.applyState(allMedia)
+            #expect(model.showsSelectedScope)
+            _ = model.applyGridClick(hit: ids[1], modifiers: [], orderedIDs: ids)
+            #expect(model.targetIDs(.current) == [ids[1]])
+            #expect(!model.canMoveDuplicatesToTrash, "the list's act is the list's alone")
         }
-        let digest = try #require(ContentDigest(data: Data(repeating: 7, count: ContentDigest.byteCount)))
-        let group = DuplicateGroupPolicy.group(id: .identical(digest, library: nil), copies: copies, keptPairs: [])
+        do {
+            let model = makeViewModel()
+            let ids = makeIDs(3)
+            model.applyState(windowState(ids: ids).sharingUnchanged(with: nil))
+            model.openLoupe(id: ids[1])
+            #expect(model.targetIDs(.current) == [ids[1]])
 
-        model.selectSidebar(.duplicates)
-        var duplicates = windowState(ids: ids, scope: .duplicates)
-        duplicates.duplicates = CatalogDuplicatesState(groups: [group])
-        duplicates.queryGeneration = model.queryGeneration
-        model.applyState(duplicates)
-        model.selectDuplicateCopy(ids[0], modifiers: [], orderedIDs: ids)
-        #expect(model.showsSelectedScope)
-        #expect(model.canMoveDuplicatesToTrash)
-        #expect(model.canMoveTargetedMediaToTrash)
-        #expect(model.canKeepSelectedDuplicateCopy)
+            model.selectSidebar(.people)
+            #expect(model.viewMode == .loupe)
+            #expect(model.targetIDs(.current).isEmpty)
+            #expect(model.targetIDs(.item(ids[0])).isEmpty)
+        }
+        do {
+            let model = makeViewModel()
+            let ids = makeIDs(3)
+            model.applyState(windowState(ids: ids).sharingUnchanged(with: nil))
+            _ = model.applyGridClick(hit: ids[0], modifiers: [], orderedIDs: ids)
+            #expect(model.dragWriters(for: [ids[0]]).count == 1)
 
-        model.selectSidebar(.allMedia)
-        // The pane is All Media's from the click, waiting (DES-118): the list is not drawn.
-        #expect(!model.showsDuplicatesList)
-        #expect(model.detailPane == CatalogDetailPane(surface: nil, content: .waiting(showsIndicator: false)))
-        #expect(!model.showsSelectedScope)
-        #expect(!model.canMoveDuplicatesToTrash)
-        #expect(!model.canMoveTargetedMediaToTrash)
-        #expect(!model.canKeepSelectedDuplicateCopy)
-        #expect(model.targetIDs(.current).isEmpty)
-        let picks = model.duplicatesSession.picks
-        model.duplicatesActions.keep(ids[1])
-        #expect(model.duplicatesSession.picks == picks)
-        model.duplicatesActions.moveAll()
-        #expect(model.trashSizingTask == nil)
-        #expect(!model.undoMenuState.canUndo)
-
-        var allMedia = windowState(ids: ids)
-        allMedia.duplicates = duplicates.duplicates
-        allMedia.queryGeneration = model.queryGeneration
-        model.applyState(allMedia)
-        #expect(model.showsSelectedScope)
-        _ = model.applyGridClick(hit: ids[1], modifiers: [], orderedIDs: ids)
-        #expect(model.targetIDs(.current) == [ids[1]])
-        #expect(!model.canMoveDuplicatesToTrash, "the list's act is the list's alone")
-    }
-
-    // Validates: APP-080
-    /// A loupe left for People keeps its photo on screen until People publishes, and nothing
-    /// in it is a target meanwhile.
-    @Test func aLoupeLeftForPeopleHasNoTargets() {
-        let model = makeViewModel()
-        let ids = makeIDs(3)
-        model.applyState(windowState(ids: ids).sharingUnchanged(with: nil))
-        model.openLoupe(id: ids[1])
-        #expect(model.targetIDs(.current) == [ids[1]])
-
-        model.selectSidebar(.people)
-        #expect(model.viewMode == .loupe)
-        #expect(model.targetIDs(.current).isEmpty)
-        #expect(model.targetIDs(.item(ids[0])).isEmpty)
-    }
-
-    // Validates: APP-080
-    /// The grid of the scope left stays on screen, but nothing on it opens, drags out or
-    /// edits until the selected scope publishes (APP-080).
-    @Test func aGridLeftForAnotherRowOpensDragsAndEditsNothing() {
-        let model = makeViewModel()
-        let ids = makeIDs(3)
-        model.applyState(windowState(ids: ids).sharingUnchanged(with: nil))
-        _ = model.applyGridClick(hit: ids[0], modifiers: [], orderedIDs: ids)
-        #expect(model.dragWriters(for: [ids[0]]).count == 1)
-
-        model.selectSidebar(.people)
-        #expect(!model.showsSelectedScope)
-        #expect(model.dragWriters(for: [ids[0]]).isEmpty)
-        #expect(!model.editSession.canEdit)
-        model.openLoupe(id: ids[1])
-        #expect(model.viewMode == .grid)
-        model.enterCompare()
-        #expect(model.viewMode == .grid)
-        #expect(model.galleryActingPerson == nil)
+            model.selectSidebar(.people)
+            #expect(!model.showsSelectedScope)
+            #expect(model.dragWriters(for: [ids[0]]).isEmpty)
+            #expect(!model.editSession.canEdit)
+            model.openLoupe(id: ids[1])
+            #expect(model.viewMode == .grid)
+            model.enterCompare()
+            #expect(model.viewMode == .grid)
+            #expect(model.galleryActingPerson == nil)
+        }
     }
 
     // MARK: - The selected scope from the click on (DES-118)
@@ -315,57 +311,54 @@ struct WindowStateApplyTests {
     // Validates: APP-084
     /// A click changes the pane in the same step: the selected scope's surface and title,
     /// waiting, before its state arrives; the indicator only once a frame has been presented
-    /// without it; the state, when it arrives, fills the pane in.
-    @Test func aSidebarClickShowsTheSelectedScopeBeforeItsStateArrives() {
-        let model = makeViewModel()
-        let ids = makeIDs(3)
-        model.applyState(windowState(ids: ids).sharingUnchanged(with: nil))
-        #expect(model.detailPane == CatalogDetailPane(surface: nil, content: .shown))
+    /// without it; the state, when it arrives, fills the pane in. A state arriving within the
+    /// click's frame never shows the indicator (a frame presented after the state is a report
+    /// about nothing), and every scope intent is a new wait: an indicator shown for the scope
+    /// left does not carry to the next one's first frame.
+    @Test func aSidebarClickShowsTheSelectedScopeAndItsIndicatorOnlyAfterItsOwnFrame() {
+        do {
+            let model = makeViewModel()
+            let ids = makeIDs(3)
+            model.applyState(windowState(ids: ids).sharingUnchanged(with: nil))
+            #expect(model.detailPane == CatalogDetailPane(surface: nil, content: .shown))
 
-        model.selectSidebar(.places)
-        #expect(model.detailPane == CatalogDetailPane(surface: .placesMap, content: .waiting(showsIndicator: false)))
-        #expect(model.windowTitle == "Places")
-        #expect(!model.showsPlacesMap, "nothing of the map is drawn without its state")
-        #expect(!model.showsViewModeSegment)
+            model.selectSidebar(.places)
+            #expect(model.detailPane == CatalogDetailPane(surface: .placesMap, content: .waiting(showsIndicator: false)))
+            #expect(model.windowTitle == "Places")
+            #expect(!model.showsPlacesMap, "nothing of the map is drawn without its state")
+            #expect(!model.showsViewModeSegment)
 
-        model.waitingFramePresented()
-        #expect(model.detailPane == CatalogDetailPane(surface: .placesMap, content: .waiting(showsIndicator: true)))
+            model.waitingFramePresented()
+            #expect(model.detailPane == CatalogDetailPane(surface: .placesMap, content: .waiting(showsIndicator: true)))
 
-        var places = windowState(ids: [], scope: .places)
-        places.map = .empty
-        places.queryGeneration = model.queryGeneration
-        model.applyState(places)
-        #expect(model.detailPane == CatalogDetailPane(surface: .placesMap, content: .shown))
-        #expect(model.showsPlacesMap)
-    }
-
-    // Validates: APP-084
-    /// A scope whose state arrives within the frame of the click never shows the indicator:
-    /// a frame presented after the state is a report about nothing.
-    @Test func aStateArrivingWithinTheClicksFrameShowsNoIndicator() {
-        let model = makeViewModel()
-        model.applyState(windowState(ids: makeIDs(2)).sharingUnchanged(with: nil))
-        model.selectSidebar(.people)
-        var people = windowState(ids: [], scope: .people)
-        people.queryGeneration = model.queryGeneration
-        model.applyState(people)
-        model.waitingFramePresented()
-        #expect(model.detailPane == CatalogDetailPane(surface: .people, content: .shown))
-        #expect(model.waitingFramePresentedScope == nil)
-    }
-
-    // Validates: APP-084
-    /// Every scope intent is a new wait: an indicator shown for the scope left does not carry
-    /// to the next one's first frame.
-    @Test func aNewClickWaitsForItsOwnFrame() {
-        let model = makeViewModel()
-        model.applyState(windowState(ids: makeIDs(2)).sharingUnchanged(with: nil))
-        model.selectSidebar(.people)
-        model.waitingFramePresented()
-        #expect(model.detailPane.content == .waiting(showsIndicator: true))
-        model.selectSidebar(.duplicates)
-        #expect(model.detailPane == CatalogDetailPane(surface: .duplicates, content: .waiting(showsIndicator: false)))
-        #expect(model.windowTitle == "Duplicates")
+            var places = windowState(ids: [], scope: .places)
+            places.map = .empty
+            places.queryGeneration = model.queryGeneration
+            model.applyState(places)
+            #expect(model.detailPane == CatalogDetailPane(surface: .placesMap, content: .shown))
+            #expect(model.showsPlacesMap)
+        }
+        do {
+            let model = makeViewModel()
+            model.applyState(windowState(ids: makeIDs(2)).sharingUnchanged(with: nil))
+            model.selectSidebar(.people)
+            var people = windowState(ids: [], scope: .people)
+            people.queryGeneration = model.queryGeneration
+            model.applyState(people)
+            model.waitingFramePresented()
+            #expect(model.detailPane == CatalogDetailPane(surface: .people, content: .shown))
+            #expect(model.waitingFramePresentedScope == nil)
+        }
+        do {
+            let model = makeViewModel()
+            model.applyState(windowState(ids: makeIDs(2)).sharingUnchanged(with: nil))
+            model.selectSidebar(.people)
+            model.waitingFramePresented()
+            #expect(model.detailPane.content == .waiting(showsIndicator: true))
+            model.selectSidebar(.duplicates)
+            #expect(model.detailPane == CatalogDetailPane(surface: .duplicates, content: .waiting(showsIndicator: false)))
+            #expect(model.windowTitle == "Duplicates")
+        }
     }
 
     // MARK: - Hiding a Move to Trash's items (DES-119)

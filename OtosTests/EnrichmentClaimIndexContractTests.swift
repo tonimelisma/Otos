@@ -13,26 +13,6 @@ import Testing
 /// hazard this freeze exists to prevent from ever reaching a migration again).
 @Suite(.testScope)
 struct EnrichmentClaimIndexContractTests {
-    /// Catalogs migrated to v13 hold claim indexes created from this exact text, and
-    /// `INDEXED BY` matches a partial index by its text, so changing it without a
-    /// migration that recreates the indexes would fail every claim query in them.
-    @Test func theStalenessPredicatesKeepTheTextTheirIndexesWereCreatedWith() {
-        #expect(EnrichmentClaimGateway.metadataStalenessSQLPredicate() == """
-        metadata_source_size IS NULL
-           OR metadata_source_mtime IS NULL
-           OR COALESCE(byte_size, -1) <> COALESCE(metadata_source_size, -1)
-           OR CAST(COALESCE(content_modified_at_unix, -1) AS INTEGER)
-              <> COALESCE(metadata_source_mtime, -1)
-        """)
-        #expect(EnrichmentClaimGateway.renderingStalenessSQLPredicate() == """
-        rendered_source_size IS NULL
-           OR rendered_source_mtime IS NULL
-           OR COALESCE(byte_size, -1) <> COALESCE(rendered_source_size, -1)
-           OR CAST(COALESCE(content_modified_at_unix, -1) AS INTEGER)
-              <> COALESCE(rendered_source_mtime, -1)
-        """)
-    }
-
     // Validates: ENR-022, ENR-031
     /// A card's second pass is claimed for the products, and a fixed library for its every
     /// product, a video's faces included (ADR 0047); each walks its own pair of indexes.

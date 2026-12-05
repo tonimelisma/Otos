@@ -5,7 +5,9 @@ import UniformTypeIdentifiers
 
 struct MediaEligibilityTests {
     // Validates: ARC-035
-    @Test func catalogMediaIncludesImageAndMovieTypes() {
+    /// Image and movie types are catalog media; no type, plain text, audio, documents and
+    /// source code are not.
+    @Test func catalogMediaIsImagesAndMoviesOnly() {
         #expect(MediaEligibility.isCatalogMedia(contentType: .jpeg))
         #expect(MediaEligibility.isCatalogMedia(contentType: .heic))
         #expect(MediaEligibility.isCatalogMedia(contentType: .png))
@@ -13,9 +15,6 @@ struct MediaEligibilityTests {
         #expect(MediaEligibility.isCatalogMedia(contentType: .quickTimeMovie))
         #expect(MediaEligibility.isCatalogMedia(contentTypeIdentifier: "public.jpeg"))
         #expect(MediaEligibility.isCatalogMedia(contentTypeIdentifier: "public.mpeg-4"))
-    }
-
-    @Test func catalogMediaExcludesNilPlainTextAudioAndDocuments() {
         #expect(!MediaEligibility.isCatalogMedia(contentType: nil))
         #expect(!MediaEligibility.isCatalogMedia(contentTypeIdentifier: nil))
         #expect(!MediaEligibility.isCatalogMedia(contentType: .plainText))
@@ -34,6 +33,9 @@ struct MediaEligibilityTests {
         #expect(!MediaEligibility.shouldSkipRelativePath(MediaRelativePath(rawValue: "M4ROOT/CLIP/clip.mp4")))
         #expect(MediaEligibility.isRecognizedCompanion(relativePath: MediaRelativePath(rawValue: "a.xmp")))
         #expect(!MediaEligibility.isRecognizedCompanion(relativePath: MediaRelativePath(rawValue: "a.lrc")))
+        #expect(MediaCompanionKind.recognize(fileExtension: "lrc") == nil)
+        #expect(MediaCompanionKind.recognize(fileExtension: "XMP") == .xmp)
+        #expect(MediaCompanionKind.recognize(fileExtension: "srt") == .srt)
     }
 
     // Validates: APP-032

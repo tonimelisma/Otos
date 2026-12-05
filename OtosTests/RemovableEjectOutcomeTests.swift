@@ -54,11 +54,23 @@ struct RemovableEjectOutcomeTests {
         #expect(withoutCause == "The disk \u{201C}CARD\u{201D} couldn\u{2019}t be ejected.")
     }
 
+    /// What a card's unmount attempts answer.
+    enum Attempts: String, CaseIterable, Sendable {
+        /// Busy twice, then ejected.
+        case busyThenEjected
+        /// Busy every time.
+        case alwaysBusy
+        /// A refusal that is not "busy".
+        case refused
+    }
+
     // Validates: APP-008
-    /// A busy volume is retried on a bounded schedule; the first attempt that
-    /// succeeds ends it.
-    @Test func ejectRetriesWhileTheVolumeIsBusyAndStopsOnceItIsNot() async throws {
-        let (store, root) = try await Self.attachedCard(identity: .volume(uuid: "eject-retry"))
+    /// A busy volume is retried on a bounded schedule and the first attempt that succeeds ends
+    /// it; past the last delay a still-busy volume is reported busy — the alert's wording, not
+    /// silence; a refusal that is not "busy" is not retried.
+    @Test(arguments: Attempts.allCases)
+    func ejectRetriesOnlyWhileTheVolumeIsBusy(attempts answers: Attempts) async throws {
+        let (store, root) = try await Self.attachedCard(identity: .volume(uuid: "eject-\(answers.rawValue)"))
         let attempts = Counter()
         let outcome = await CatalogWindowViewModel.performEjectRemovableSource(
             root,
@@ -66,54 +78,29 @@ struct RemovableEjectOutcomeTests {
             coordinator: nil,
             previewLoader: nil,
             retryDelays: [.milliseconds(10), .milliseconds(10), .milliseconds(10)],
-            ejectAttempts: { _ in { await attempts.next() < 3 ? .busy : .ejected } }
-        )
-        #expect(outcome == .ejected)
-        #expect(await attempts.count == 3)
-    }
-
-    // Validates: APP-008
-    /// Past the last delay a still-busy volume is reported busy — the alert's
-    /// wording, not silence.
-    @Test func ejectReportsBusyOnceRetriesAreExhausted() async throws {
-        let (store, root) = try await Self.attachedCard(identity: .volume(uuid: "eject-exhausted"))
-        let attempts = Counter()
-        let outcome = await CatalogWindowViewModel.performEjectRemovableSource(
-            root,
-            store: store,
-            coordinator: nil,
-            previewLoader: nil,
-            retryDelays: [.milliseconds(10), .milliseconds(10)],
             ejectAttempts: { _ in {
-                _ = await attempts.next()
-                return .busy
+                let attempt = await attempts.next()
+                switch answers {
+                case .busyThenEjected: return attempt < 3 ? .busy : .ejected
+                case .alwaysBusy: return .busy
+                case .refused: return .refused(status: DiskEjector.unixError(EPERM))
+                }
             } }
         )
-        #expect(outcome == .busy(displayName: root.displayName))
-        #expect(await attempts.count == 3, "the first attempt and one per delay")
-    }
-
-    // Validates: APP-008
-    /// A refusal that is not "busy" is not retried.
-    @Test func ejectDoesNotRetryANonBusyRefusal() async throws {
-        let (store, root) = try await Self.attachedCard(identity: .volume(uuid: "eject-failed"))
-        let attempts = Counter()
-        let outcome = await CatalogWindowViewModel.performEjectRemovableSource(
-            root,
-            store: store,
-            coordinator: nil,
-            previewLoader: nil,
-            retryDelays: [.milliseconds(10)],
-            ejectAttempts: { _ in {
-                _ = await attempts.next()
-                return .refused(status: DiskEjector.unixError(EPERM))
-            } }
-        )
-        guard case .failed = outcome else {
-            Issue.record("Expected a failed outcome, got \(outcome)")
-            return
+        switch answers {
+        case .busyThenEjected:
+            #expect(outcome == .ejected)
+            #expect(await attempts.count == 3)
+        case .alwaysBusy:
+            #expect(outcome == .busy(displayName: root.displayName))
+            #expect(await attempts.count == 4, "the first attempt and one per delay")
+        case .refused:
+            guard case .failed = outcome else {
+                Issue.record("Expected a failed outcome, got \(outcome)")
+                return
+            }
+            #expect(await attempts.count == 1)
         }
-        #expect(await attempts.count == 1)
     }
 
     // Validates: APP-008
@@ -216,63 +203,66 @@ struct RemovableEjectOutcomeTests {
     }
 }
 
-/// The eject itself, against a real disk: DiskArbitration's own report decides the
-/// outcome. ExFAT, as camera cards are formatted.
-///
-/// An unmount asks every DiskArbitration client on the Mac that registered for unmount
-/// approval, and any of them may dissent with `kDAReturnBusy`: a holder outside Otos, which
-/// `DiskEjector` reports as `.busy` like an open file. Under a full suite beside other
-/// checks, one such client dissented about ten seconds after the released volume's unmount
-/// was asked for (`docs/research/2026-11-15-a-released-card-refused-by-another-client.md`).
-/// A client can dissent from the eject that follows a successful unmount as well: on GitHub's
-/// 3-core runner a retry that looked for the volume again found none
-/// (`docs/research/2026-11-25-eject-retry-after-a-refused-eject.md`). So the released volume is
-/// ejected as Otos ejects a card (`performEjectRemovableSource`): one Eject
-/// (`DiskEjector.attempts(ofVolumeAt:)`), whose busy refusal is asked again after its backoff,
-/// which nothing can replace — no client reports when it stops dissenting.
-struct DiskEjectorLiveDiskImageTests {
-    // Validates: APP-008
-    @Test func aHeldVolumeIsBusyAndAReleasedOneEjects() async throws {
-        let image = try MountedTestDiskImage.attach(filesystem: "ExFAT")
-        defer { image.detach() }
-        let held = image.mountURL.appending(path: "held.txt")
-        try Data("held".utf8).write(to: held)
-        let handle = try FileHandle(forReadingFrom: held)
+// Weekly (ADR 0078): pull requests leave it out of the build.
+#if !OTOS_SKIP_WEEKLY_TESTS
+    /// The eject itself, against a real disk: DiskArbitration's own report decides the
+    /// outcome. ExFAT, as camera cards are formatted.
+    ///
+    /// An unmount asks every DiskArbitration client on the Mac that registered for unmount
+    /// approval, and any of them may dissent with `kDAReturnBusy`: a holder outside Otos, which
+    /// `DiskEjector` reports as `.busy` like an open file. Under a full suite beside other
+    /// checks, one such client dissented about ten seconds after the released volume's unmount
+    /// was asked for (`docs/research/2026-11-15-a-released-card-refused-by-another-client.md`).
+    /// A client can dissent from the eject that follows a successful unmount as well: on GitHub's
+    /// 3-core runner a retry that looked for the volume again found none
+    /// (`docs/research/2026-11-25-eject-retry-after-a-refused-eject.md`). So the released volume is
+    /// ejected as Otos ejects a card (`performEjectRemovableSource`): one Eject
+    /// (`DiskEjector.attempts(ofVolumeAt:)`), whose busy refusal is asked again after its backoff,
+    /// which nothing can replace — no client reports when it stops dissenting.
+    struct DiskEjectorLiveDiskImageTests {
+        // Validates: APP-008
+        @Test func aHeldVolumeIsBusyAndAReleasedOneEjects() async throws {
+            let image = try MountedTestDiskImage.attach(filesystem: "ExFAT")
+            defer { image.detach() }
+            let held = image.mountURL.appending(path: "held.txt")
+            try Data("held".utf8).write(to: held)
+            let handle = try FileHandle(forReadingFrom: held)
 
-        // One Eject, as Otos ejects a card: the held file refuses its first attempt.
-        let eject = DiskEjector.attempts(ofVolumeAt: image.mountURL)
-        #expect(await eject() == .busy)
-        #expect(FileManager.default.fileExists(atPath: image.mountURL.path(percentEncoded: false)))
+            // One Eject, as Otos ejects a card: the held file refuses its first attempt.
+            let eject = DiskEjector.attempts(ofVolumeAt: image.mountURL)
+            #expect(await eject() == .busy)
+            #expect(FileManager.default.fileExists(atPath: image.mountURL.path(percentEncoded: false)))
 
-        try handle.close()
-        var outcome = await eject()
-        for delay in CatalogWindowViewModel.ejectBusyRetryDelays where outcome == .busy {
-            // time: backoff — a DiskArbitration client outside Otos dissented; none reports when it stops
-            try await Task.sleep(for: delay)
-            outcome = await eject()
+            try handle.close()
+            var outcome = await eject()
+            for delay in CatalogWindowViewModel.ejectBusyRetryDelays where outcome == .busy {
+                // time: backoff — a DiskArbitration client outside Otos dissented; none reports when it stops
+                try await Task.sleep(for: delay)
+                outcome = await eject()
+            }
+            #expect(outcome == .ejected)
+            #expect(!FileManager.default.fileExists(atPath: held.path(percentEncoded: false)))
         }
-        #expect(outcome == .ejected)
-        #expect(!FileManager.default.fileExists(atPath: held.path(percentEncoded: false)))
-    }
 
-    // Validates: APP-008
-    /// A disk that left after the Eject's first attempt — detached, pulled, or ejected by the
-    /// request a client dissented from — is ejected: there is nothing left to eject.
-    /// DiskArbitration answers a request about a disk it no longer lists with
-    /// `kDAReturnBadArgument` (0xF8DA0003, `DADiskListGetDisk` finds no disk), which read as a
-    /// refusal and failed this suite on GitHub's runner twice (#6).
-    @Test func aDiskThatLeftBeforeItsRetryIsEjected() async throws {
-        let image = try MountedTestDiskImage.attach(filesystem: "ExFAT")
-        defer { image.detach() }
-        let held = image.mountURL.appending(path: "held.txt")
-        try Data("held".utf8).write(to: held)
-        let handle = try FileHandle(forReadingFrom: held)
-        let eject = DiskEjector.attempts(ofVolumeAt: image.mountURL)
-        #expect(await eject() == .busy)
-        try handle.close()
+        // Validates: APP-008
+        /// A disk that left after the Eject's first attempt — detached, pulled, or ejected by the
+        /// request a client dissented from — is ejected: there is nothing left to eject.
+        /// DiskArbitration answers a request about a disk it no longer lists with
+        /// `kDAReturnBadArgument` (0xF8DA0003, `DADiskListGetDisk` finds no disk), which read as a
+        /// refusal and failed this suite on GitHub's runner twice (#6).
+        @Test func aDiskThatLeftBeforeItsRetryIsEjected() async throws {
+            let image = try MountedTestDiskImage.attach(filesystem: "ExFAT")
+            defer { image.detach() }
+            let held = image.mountURL.appending(path: "held.txt")
+            try Data("held".utf8).write(to: held)
+            let handle = try FileHandle(forReadingFrom: held)
+            let eject = DiskEjector.attempts(ofVolumeAt: image.mountURL)
+            #expect(await eject() == .busy)
+            try handle.close()
 
-        image.detach()
-        #expect(!FileManager.default.fileExists(atPath: image.mountURL.path(percentEncoded: false)))
-        #expect(await eject() == .ejected)
+            image.detach()
+            #expect(!FileManager.default.fileExists(atPath: image.mountURL.path(percentEncoded: false)))
+            #expect(await eject() == .ejected)
+        }
     }
-}
+#endif

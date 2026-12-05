@@ -103,8 +103,9 @@ struct CatalogProjectionEmptyStateTests {
     // Validates: ARC-018
     /// Rows that were only added carry nothing a duplicate group is built from, so they are
     /// published in the window without a rebuild of the groups; a change to a row the
-    /// catalog holds still rebuilds them.
-    @Test func addedRowsArePublishedWithoutRebuildingDuplicates() async throws {
+    /// catalog holds still rebuilds them. A row only added is one more still not yet checked
+    /// for faces, so People's unchecked tally counts it.
+    @Test func addedRowsArePublishedAndCountedWithoutRebuildingDuplicates() async throws {
         let temp = try makeTestDirectory()
         let store = makeTestStore(location: .inMemory, scanCadence: .milliseconds(10), stagingContainers: StagingContainers(base: temp))
         try await store.start(scansSavedLibraries: false)
@@ -146,7 +147,8 @@ struct CatalogProjectionEmptyStateTests {
             try await waitUntil {
                 let windowSettled = await projection.isQuiescent
                 let duplicatesSettled = await projection.duplicatesAreQuiescent
-                return windowSettled && duplicatesSettled
+                let peopleSettled = await projection.peopleAreQuiescent
+                return windowSettled && duplicatesSettled && peopleSettled
             }
         }
         // The lease's own change is a catalog change: its publication (the account listing)
@@ -154,7 +156,7 @@ struct CatalogProjectionEmptyStateTests {
         let scan = try await store.beginSourceListing(rootPath: rootPath)
         _ = await recorder.waitForState { states in
             states.contains { state in
-                state.duplicates != nil
+                state.duplicates != nil && state.people != nil
                     && state.libraries.contains { $0.path == rootPath && $0.activity == .enumerating }
             }
         }
@@ -162,7 +164,10 @@ struct CatalogProjectionEmptyStateTests {
         let built = await gate.arrivalCount
 
         try await store.applySourceListingChanges(SourceListingChanges(listed: [item("a", size: 10)]), scan: scan)
-        _ = await recorder.waitForState { states in states.contains { $0.mediaGrid.orderedAssetIDs.count == 1 } }
+        let counted = await recorder.waitForState { states in
+            states.contains { $0.mediaGrid.orderedAssetIDs.count == 1 && $0.people?.unchecked.photos == 1 }
+        }
+        #expect(counted.contains { $0.people?.unchecked.photos == 1 })
         try await settle()
         #expect(await gate.arrivalCount == built)
 
@@ -240,75 +245,6 @@ struct CatalogProjectionEmptyStateTests {
         await duplicatesGate.waitForArrivals(groupsBefore + 1)
         try await settle()
         #expect(await peopleGate.arrivalCount == peopleAfterFaces)
-        await store.shutdown()
-    }
-
-    // Validates: ARC-018
-    /// A row only added is one more still not yet checked for faces, so People's unchecked
-    /// tally counts it, though neither the groups nor the assignment are rebuilt for it.
-    @Test func addedRowsAreCountedInPeoplesTallyWithoutRebuildingDuplicates() async throws {
-        let temp = try makeTestDirectory()
-        let store = makeTestStore(location: .inMemory, scanCadence: .milliseconds(10), stagingContainers: StagingContainers(base: temp))
-        try await store.start(scansSavedLibraries: false)
-        let rootPath = try await store.addImmichAccount(
-            server: #require(URL(string: "https://photos.example.com")), userID: "user-1", displayName: "Family"
-        )
-        func item(_ id: String) -> SourceListedItem {
-            SourceListedItem(
-                file: ScannedMediaFile(
-                    relativePath: MediaRelativePath(rawValue: "\(id)/IMG.JPG"),
-                    name: "IMG.JPG",
-                    contentTypeIdentifier: "public.jpeg",
-                    byteSize: 10,
-                    createdAt: Date(timeIntervalSince1970: 1_700_000_000),
-                    contentModifiedAt: Date(timeIntervalSince1970: 1_700_000_000)
-                ),
-                sourceItemID: id,
-                isInSourceTrash: false,
-                sourceHasProducts: true
-            )
-        }
-        let gate = ArrivalGate()
-        await gate.open()
-        let projection = CatalogProjection(volumeCapacity: ampleVolumeCapacity, cadence: .milliseconds(10), duplicatesBuilder: { _, _ in
-            await gate.arrive()
-            return .empty
-        })
-        let recorder = EmptyStateRecorder()
-        let stream = await projection.states(store: store, initialDescriptor: .default)
-        let recordingTask = Task {
-            for await state in stream {
-                await recorder.append(state)
-            }
-        }
-        defer {
-            recordingTask.cancel()
-        }
-        func settle() async throws {
-            try await waitUntil {
-                let windowSettled = await projection.isQuiescent
-                let duplicatesSettled = await projection.duplicatesAreQuiescent
-                let peopleSettled = await projection.peopleAreQuiescent
-                return windowSettled && duplicatesSettled && peopleSettled
-            }
-        }
-        let scan = try await store.beginSourceListing(rootPath: rootPath)
-        _ = await recorder.waitForState { states in
-            states.contains { state in
-                state.people != nil && state.libraries.contains { $0.path == rootPath && $0.activity == .enumerating }
-            }
-        }
-        try await settle()
-        let built = await gate.arrivalCount
-
-        try await store.applySourceListingChanges(SourceListingChanges(listed: [item("a")]), scan: scan)
-        let counted = await recorder.waitForState { states in
-            states.contains { $0.mediaGrid.orderedAssetIDs.count == 1 && $0.people?.unchecked.photos == 1 }
-        }
-        #expect(counted.contains { $0.people?.unchecked.photos == 1 })
-        try await settle()
-        #expect(await gate.arrivalCount == built)
-        await store.endSourceListing(scan: scan)
         await store.shutdown()
     }
 

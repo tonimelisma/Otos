@@ -20,12 +20,11 @@ struct MediaGridDayHeaderPolicyTests {
     }()
 
     // Validates: APP-030
-    @Test func theFirstSectionDoesNotDrawItsOwnHeader() {
+    /// The first day section draws no header of its own (the bar covers it), every other
+    /// section draws its day and count, and an ungrouped section draws nothing.
+    @Test func everyDaySectionButTheFirstDrawsItsDayAndCount() {
         #expect(MediaGridDayHeaderPolicy.presentation(section: 0, in: structure) == nil)
-    }
 
-    // Validates: APP-030
-    @Test func everyOtherSectionDrawsItsDayAndCount() {
         #expect(
             MediaGridDayHeaderPolicy.presentation(section: 1, in: structure)
                 == .map(date: Date(timeIntervalSince1970: 86400), itemCount: 5)
@@ -34,9 +33,7 @@ struct MediaGridDayHeaderPolicyTests {
             MediaGridDayHeaderPolicy.presentation(section: 2, in: structure)
                 == .map(date: nil, itemCount: 1)
         )
-    }
 
-    @Test func anUngroupedSectionDrawsNothing() {
         let ungrouped = MediaGridStructure(orderedIDs: structure.orderedIDs)
         #expect(MediaGridDayHeaderPolicy.presentation(section: 0, in: ungrouped) == nil)
         #expect(MediaGridDayHeaderPolicy.presentation(section: 1, in: ungrouped) == nil)

@@ -14,7 +14,10 @@ import Testing
 @MainActor
 struct CatalogWindowViewModelDetailReadFailureTests {
     // Validates: ARC-059, APP-023
-    @Test func aFailedReadPublishesNoPanePreviewAndTheNextReconcileDoes() async throws {
+    /// A loupe opened while its tile details cannot be read publishes no pane preview, starts
+    /// no download and leaves the focused kind unknown; once the table is back, the next
+    /// reconcile publishes the preview and the next focus reads the kind.
+    @Test func aFailedReadPublishesNoPanePreviewOrKindAndTheNextReadsDo() async throws {
         try await withEditableLibrary(fileCount: 1) { library in
             let id = library.ids[0]
             let model = library.makeEditModel()
@@ -22,12 +25,16 @@ struct CatalogWindowViewModelDetailReadFailureTests {
 
             model.openLoupe(id: id)
             await model.paneRequestTasks[.loupe]?.value
+            await model.focusedKindTask?.value
             #expect(model.panePreviews[.loupe] == nil)
             #expect(!model.downloadingSlots.contains(.loupe))
+            #expect(model.focusedAssetKind == nil)
 
             try await hidden.restore()
             model.refreshPanePreviews()
             try await waitUntil { model.panePreviews[.loupe]?.id == id }
+            model.setFocus(id)
+            try await waitUntil { model.focusedAssetKind == .image }
         }
     }
 
@@ -80,59 +87,31 @@ struct CatalogWindowViewModelDetailReadFailureTests {
         }
     }
 
-    // Validates: ARC-059
-    @Test func aFailedReadLeavesTheFocusedKindUnknownAndTheNextFocusReadsIt() async throws {
-        try await withEditableLibrary(fileCount: 1) { library in
-            let id = library.ids[0]
-            let model = library.makeEditModel()
-            let hidden = try await HiddenCatalogTable("asset_metadata", in: library.databaseURL)
-
-            model.openLoupe(id: id)
-            await model.focusedKindTask?.value
-            #expect(model.focusedAssetKind == nil)
-
-            try await hidden.restore()
-            model.setFocus(id)
-            try await waitUntil { model.focusedAssetKind == .image }
-        }
-    }
-
-    // Validates: ARC-059, APP-046
-    @Test func aFailedReadOpensNoEditTargetAndTheNextRefreshDoes() async throws {
+    // Validates: ARC-059, APP-046, APP-013
+    /// Moving to the next photo while its tile details cannot be read opens no edit target —
+    /// the panel lets go of the photo it showed rather than edit it while the loupe shows the
+    /// next one — and shows no shared choice, so the first photo's choice is not shown as the
+    /// second one's. Once the table is back, the next refresh opens the target and the next
+    /// target change shows the choice.
+    @Test func aFailedReadOpensNoEditTargetOrChoiceAndTheNextReadsDo() async throws {
         try await withEditableLibrary(fileCount: 2) { library in
             let model = library.makeEditModel()
+            _ = try await library.store.setMediaChoices([library.ids[0]: .liked, library.ids[1]: .liked])
             model.toggleInspector(.edit)
             model.openLoupe(id: library.ids[0])
             try await waitUntil { model.editSession.editTarget?.id == library.ids[0] }
+            try await waitUntil { model.currentTargetChoice == .liked }
             let hidden = try await HiddenCatalogTable("asset_metadata", in: library.databaseURL)
 
-            // The panel lets go of the photo it showed rather than edit it while the
-            // loupe shows the next one.
             model.focusNext()
             await model.editSession.editTargetTask?.value
+            await model.currentTargetChoiceTask?.value
             #expect(model.editSession.editTarget == nil)
+            #expect(model.currentTargetChoice == nil)
 
             try await hidden.restore()
             model.editSession.refreshEditTarget()
             try await waitUntil { model.editSession.editTarget?.id == library.ids[1] }
-        }
-    }
-
-    // Validates: ARC-059, APP-013
-    @Test func aFailedReadShowsNoSharedChoiceAndTheNextTargetChangeDoes() async throws {
-        try await withEditableLibrary(fileCount: 2) { library in
-            let model = library.makeEditModel()
-            _ = try await library.store.setMediaChoices([library.ids[0]: .liked, library.ids[1]: .liked])
-            model.openLoupe(id: library.ids[0])
-            try await waitUntil { model.currentTargetChoice == .liked }
-            let hidden = try await HiddenCatalogTable("asset_metadata", in: library.databaseURL)
-
-            // The first photo's choice is not shown as the second one's.
-            model.focusNext()
-            await model.currentTargetChoiceTask?.value
-            #expect(model.currentTargetChoice == nil)
-
-            try await hidden.restore()
             model.focusPrevious()
             try await waitUntil { model.currentTargetChoice == .liked }
         }

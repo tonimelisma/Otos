@@ -255,8 +255,11 @@ struct CatalogStoreFilesystemEventTests {
         try await expectNoRescan(store: store, recorder: recorder, baseline: baseline, handledEvents: handled + 1)
     }
 
-    // Validates: ARC-041
-    @Test func targetedFileEventReconcilesWithoutFullScan() async throws {
+    // Validates: ARC-041, ARC-033
+    /// A targeted file event reconciles its one path without a full scan: a file created is
+    /// cataloged, a file removed is deleted, and a path that is no longer an eligible file
+    /// (a directory now) loses its row.
+    @Test func targetedFileEventsReconcileWithoutFullScan() async throws {
         let temp = try makeTestDirectory()
         let root = temp.appending(path: "Pictures", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -288,12 +291,37 @@ struct CatalogStoreFilesystemEventTests {
                 flags: UInt32(kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemIsFile)
             )
         )
-
         let reconciled = try await waitForCatalogStoreState(store) { snapshot in
             !snapshot.isScanning && snapshot.testAssets.count == 2
         }
         let names = Set(reconciled.testAssets.map(\.relativePath.rawValue))
         #expect(names == ["first.jpg", "second.jpg"])
+        #expect(await recorder.invocations().count == baseline)
+
+        try FileManager.default.removeItem(at: second)
+        emit(
+            FilesystemEvent(
+                path: second.path,
+                flags: UInt32(kFSEventStreamEventFlagItemRemoved | kFSEventStreamEventFlagItemIsFile)
+            )
+        )
+        let removed = try await waitForCatalogStoreState(store) { snapshot in
+            !snapshot.isScanning && snapshot.testAssets.count == 1
+        }
+        #expect(removed.testAssets.map(\.relativePath.rawValue) == ["first.jpg"])
+        #expect(await recorder.invocations().count == baseline)
+
+        try FileManager.default.removeItem(at: first)
+        try FileManager.default.createDirectory(at: first, withIntermediateDirectories: false)
+        emit(
+            FilesystemEvent(
+                path: first.path,
+                flags: UInt32(kFSEventStreamEventFlagItemModified | kFSEventStreamEventFlagItemIsFile)
+            )
+        )
+        _ = try await waitForCatalogStoreState(store) { snapshot in
+            !snapshot.isScanning && snapshot.testAssets.isEmpty
+        }
         #expect(await recorder.invocations().count == baseline)
     }
 
@@ -335,44 +363,6 @@ struct CatalogStoreFilesystemEventTests {
         #expect(moved.testAssets.map(\.mediaChoice) == [.liked])
         #expect(await recorder.invocations().count == baseline)
         await store.shutdown()
-    }
-
-    // Validates: ARC-033
-    @Test func targetedFileRemovalDeletesWithoutFullScan() async throws {
-        let temp = try makeTestDirectory()
-        let root = temp.appending(path: "Pictures", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let file = root.appending(path: "removed.jpg")
-        try writeCatalogStoreFile(file, contents: "jpeg")
-
-        let recorder = FilesystemEventScanInvocationRecorder()
-        let (watcher, emit) = CatalogFilesystemWatcher.testing()
-        let store = makeTestStore(
-            location: .inMemory,
-            scanner: recordingLiveScanner(recorder),
-            filesystemWatcher: watcher,
-            scanCadence: .milliseconds(10)
-        )
-
-        try await store.start(scansSavedLibraries: false)
-        try await store.addLibrary(url: root)
-        _ = try await waitForCatalogStoreState(store) { snapshot in
-            !snapshot.isScanning && snapshot.testAssets.count == 1
-        }
-        let baseline = await recorder.invocations().count
-
-        try FileManager.default.removeItem(at: file)
-        emit(
-            FilesystemEvent(
-                path: file.path,
-                flags: UInt32(kFSEventStreamEventFlagItemRemoved | kFSEventStreamEventFlagItemIsFile)
-            )
-        )
-
-        _ = try await waitForCatalogStoreState(store) { snapshot in
-            !snapshot.isScanning && snapshot.testAssets.isEmpty
-        }
-        #expect(await recorder.invocations().count == baseline)
     }
 
     // Validates: ARC-041

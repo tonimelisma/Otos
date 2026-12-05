@@ -402,11 +402,21 @@ struct PhotoDescriptionTests {
         NSMultipleUnderlyingErrorsKey: [NSError(domain: "ModelManagerServices.ModelManagerError", code: 1001)],
     ])
 
+    /// A request that fails over one still and not over the model: the Neural Engine aborting
+    /// the first request (the model answering the rest), or every answer failing to parse.
+    enum StillFailure: CaseIterable, Sendable {
+        case abortedFirstRequest
+        case unparsableAnswers
+    }
+
     // Validates: APP-096, ENR-032
-    /// ENR-032: one request that failed in the model's service, the model answering the next,
-    /// passes that still over and describes the rest; nothing tells the user Apple
-    /// Intelligence is not responding.
-    @Test func aServiceFailureFollowedByAnAnswerPassesOnlyThatStillOver() async throws {
+    /// ENR-032: a request that failed over its still — one the service aborted, the model
+    /// answering the next, or an answer that cannot be parsed — passes that still over and
+    /// asks the next, so each owed still is asked once. A failed still stays owed and the
+    /// rest are described; an aborted request tells the user nothing about Apple Intelligence
+    /// not responding.
+    @Test(arguments: StillFailure.allCases)
+    func aStillFailurePassesThatStillOverAndAsksTheNext(failure: StillFailure) async throws {
         let (library, directory) = try await Self.owedStills()
         let store = library.store
         let requests = Mutex(0)
@@ -415,38 +425,26 @@ struct PhotoDescriptionTests {
                 count += 1
                 return count
             }
-            if request == 1 {
-                throw Self.abortedRequest
+            switch failure {
+            case .abortedFirstRequest:
+                if request == 1 {
+                    throw Self.abortedRequest
+                }
+                return .written("A photo.")
+            case .unparsableAnswers:
+                throw LanguageModelSession.GenerationError.decodingFailure(.init(debugDescription: "unparsable answer"))
             }
-            return .written("A photo.")
         }
 
         await writer.start()
         _ = try await writer.untilQuiescent()
         #expect(requests.withLock { $0 } == 4)
-        #expect(await writer.troubles() == [OwnerTrouble(.descriptionsFailed, count: 1)])
-        await writer.shutdown()
-        #expect(try await store.backgroundReads.photoDescriptionCandidates(limit: 10).candidates.count == 1)
-        await store.shutdown()
-    }
-
-    // Validates: ENR-032
-    /// ENR-032: a request that failed over its photo passes that still over and asks the next:
-    /// each owed still is asked once, and each stays owed.
-    @Test func aPhotoFailurePassesThatStillOverAndAsksTheNext() async throws {
-        let (library, directory) = try await Self.owedStills()
-        let store = library.store
-        let requests = Mutex(0)
-        let writer = PhotoDescriptionWriter(store: store, thumbnailDirectory: directory) { _, _ in
-            requests.withLock { $0 += 1 }
-            throw LanguageModelSession.GenerationError.decodingFailure(.init(debugDescription: "unparsable answer"))
+        if failure == .abortedFirstRequest {
+            #expect(await writer.troubles() == [OwnerTrouble(.descriptionsFailed, count: 1)])
         }
-
-        await writer.start()
-        _ = try await writer.untilQuiescent()
-        #expect(requests.withLock { $0 } == 4)
         await writer.shutdown()
-        #expect(try await store.backgroundReads.photoDescriptionCandidates(limit: 10).candidates.count == 4)
+        let owed = try await store.backgroundReads.photoDescriptionCandidates(limit: 10).candidates.count
+        #expect(owed == (failure == .abortedFirstRequest ? 1 : 4))
         await store.shutdown()
     }
 

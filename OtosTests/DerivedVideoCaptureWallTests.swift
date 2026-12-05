@@ -14,7 +14,10 @@ struct DerivedVideoCaptureWallTests {
         return gregorian
     }
 
-    @Test func derivesTheInstantRecordingStarted() throws {
+    /// The capture instant is derived as `mtime − duration` only from both facts: a clip that
+    /// stopped at 15:01:52 after 17 seconds started at 15:01:35, at the derived precision; a
+    /// missing mtime or duration, or a zero or infinite duration, derives nothing.
+    @Test func derivesTheInstantRecordingStartedOnlyFromBothFacts() throws {
         // Recording stopped at 2026-04-26 15:01:52 after 17 seconds.
         let stopped = try #require(calendar.date(from: DateComponents(
             year: 2026, month: 4, day: 26, hour: 15, minute: 1, second: 52
@@ -27,9 +30,7 @@ struct DerivedVideoCaptureWallTests {
         ))
         #expect(selection.compact == 20_260_426_150_135)
         #expect(selection.precision == CaptureWallClock.derivedFromDurationPrecision)
-    }
 
-    @Test func refusesToDeriveWithoutBothFacts() {
         let now = Date(timeIntervalSince1970: 1_700_000_000)
         #expect(CaptureWallClock.derivedFromDuration(modifiedAt: nil, durationSeconds: 17) == nil)
         #expect(CaptureWallClock.derivedFromDuration(modifiedAt: now, durationSeconds: nil) == nil)

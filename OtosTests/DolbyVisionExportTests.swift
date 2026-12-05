@@ -24,50 +24,59 @@ struct DolbyVisionExportTests {
         try await expectOriginalPlusDolbyVision(original: original, exported: exported, level: 1)
     }
 
-    // Validates: MED-005
-    /// With the movie box before the media, the box's growth moves every chunk; the
-    /// rewritten offsets still find each sample, in a QuickTime movie as in an MP4. The
-    /// QuickTime sample description ends its children with a zero terminator, and `dvvC`
-    /// goes before it, where AVFoundation reads it.
-    @Test func aMovieWithItsMovieBoxFirstMovesEveryChunk() async throws {
-        var clip = GeneratedVideoClip()
-        clip.fileType = .mov
-        clip.movieBoxFirst = true
-        let (original, exported) = try await export(clip, named: "first.mov")
-        let container = try MovieContainer(contentsOf: original)
-        let movieOffset = try #require(container.topLevel.firstIndex { $0.type == .movie })
-        let dataOffset = try #require(container.topLevel.firstIndex { $0.type == .mediaData })
-        #expect(movieOffset < dataOffset)
-        #expect(exported.pathExtension == "mov")
-        try await expectOriginalPlusDolbyVision(original: original, exported: exported, level: 1)
-    }
+    // Weekly (ADR 0078): pull requests leave it out of the build.
+    #if !OTOS_SKIP_WEEKLY_TESTS
+        // Validates: MED-005
+        /// With the movie box before the media, the box's growth moves every chunk; the
+        /// rewritten offsets still find each sample, in a QuickTime movie as in an MP4. The
+        /// QuickTime sample description ends its children with a zero terminator, and `dvvC`
+        /// goes before it, where AVFoundation reads it.
+        @Test func aMovieWithItsMovieBoxFirstMovesEveryChunk() async throws {
+            var clip = GeneratedVideoClip()
+            clip.fileType = .mov
+            clip.movieBoxFirst = true
+            let (original, exported) = try await export(clip, named: "first.mov")
+            let container = try MovieContainer(contentsOf: original)
+            let movieOffset = try #require(container.topLevel.firstIndex { $0.type == .movie })
+            let dataOffset = try #require(container.topLevel.firstIndex { $0.type == .mediaData })
+            #expect(movieOffset < dataOffset)
+            #expect(exported.pathExtension == "mov")
+            try await expectOriginalPlusDolbyVision(original: original, exported: exported, level: 1)
+        }
+    #endif
 
-    // Validates: MED-005
-    /// A camera's top-level `meta` after the movie box (hdlr, iinf, an `iloc` whose item
-    /// lives in the box's own `idat`, and XML), as a Sony camera writes it, moves with the
-    /// file's growth and is kept byte for byte; the export gains Dolby Vision.
-    @Test func aCamerasMetaWithItemsInItsOwnDataIsKept() async throws {
-        let directory = try makeTestDirectory()
-        let original = directory.appending(path: "camera.mp4")
-        try await GeneratedVideoClip().write(to: original)
-        try CameraBoxes.appendMeta(to: original, constructionMethod: 1)
-        let (_, exported) = try await export(at: original, in: directory)
-        #expect(try MovieContainer(contentsOf: exported).topLevel.last?.type == .meta)
-        try await expectOriginalPlusDolbyVision(original: original, exported: exported, level: 1)
-    }
+    // Weekly (ADR 0078): pull requests leave it out of the build.
+    #if !OTOS_SKIP_WEEKLY_TESTS
+        // Validates: MED-005
+        /// A camera's top-level `meta` after the movie box (hdlr, iinf, an `iloc` whose item
+        /// lives in the box's own `idat`, and XML), as a Sony camera writes it, moves with the
+        /// file's growth and is kept byte for byte; the export gains Dolby Vision.
+        @Test func aCamerasMetaWithItemsInItsOwnDataIsKept() async throws {
+            let directory = try makeTestDirectory()
+            let original = directory.appending(path: "camera.mp4")
+            try await GeneratedVideoClip().write(to: original)
+            try CameraBoxes.appendMeta(to: original, constructionMethod: 1)
+            let (_, exported) = try await export(at: original, in: directory)
+            #expect(try MovieContainer(contentsOf: exported).topLevel.last?.type == .meta)
+            try await expectOriginalPlusDolbyVision(original: original, exported: exported, level: 1)
+        }
+    #endif
 
-    // Validates: MED-005
-    /// An `iloc` that locates its item by file offset would point at moved bytes, so the
-    /// export is the original's.
-    @Test func anItemLocatedByFileOffsetExportsTheOriginal() async throws {
-        let directory = try makeTestDirectory()
-        let original = directory.appending(path: "located.mp4")
-        try await GeneratedVideoClip().write(to: original)
-        try CameraBoxes.appendMeta(to: original, constructionMethod: 0)
-        #expect(throws: MovieContainerRefusal.unrewrittenOffsets("iloc")) { try MovieContainer(contentsOf: original) }
-        let (_, exported) = try await export(at: original, in: directory)
-        #expect(try Data(contentsOf: exported) == Data(contentsOf: original))
-    }
+    // Weekly (ADR 0078): pull requests leave it out of the build.
+    #if !OTOS_SKIP_WEEKLY_TESTS
+        // Validates: MED-005
+        /// An `iloc` that locates its item by file offset would point at moved bytes, so the
+        /// export is the original's.
+        @Test func anItemLocatedByFileOffsetExportsTheOriginal() async throws {
+            let directory = try makeTestDirectory()
+            let original = directory.appending(path: "located.mp4")
+            try await GeneratedVideoClip().write(to: original)
+            try CameraBoxes.appendMeta(to: original, constructionMethod: 0)
+            #expect(throws: MovieContainerRefusal.unrewrittenOffsets("iloc")) { try MovieContainer(contentsOf: original) }
+            let (_, exported) = try await export(at: original, in: directory)
+            #expect(try Data(contentsOf: exported) == Data(contentsOf: original))
+        }
+    #endif
 
     // Validates: MED-005
     /// SDR, a source that already carries Dolby Vision, and an HLG video exported as
@@ -87,24 +96,27 @@ struct DolbyVisionExportTests {
         #expect(try Data(contentsOf: exported) == Data(contentsOf: original))
     }
 
-    // Validates: MED-005
-    /// A container the rewrite would not keep intact is refused, and the original is
-    /// exported as it is: a fragmented movie, and one with two video tracks.
-    @Test func aContainerTheRewriteWouldNotKeepExportsTheOriginal() async throws {
-        var fragmented = GeneratedVideoClip()
-        fragmented.fragmented = true
-        fragmented.withSound = false
-        var twoVideos = GeneratedVideoClip()
-        twoVideos.videoTracks = 2
-        for (clip, refusal) in [(fragmented, MovieContainerRefusal.fragmented), (twoVideos, .multipleVideoTracks)] {
-            let directory = try makeTestDirectory()
-            let original = directory.appending(path: "clip.mp4")
-            try await clip.write(to: original)
-            #expect(throws: refusal) { try MovieContainer(contentsOf: original).videoTrackIndex() }
-            let (_, exported) = try await export(at: original, in: directory)
-            #expect(try Data(contentsOf: exported) == Data(contentsOf: original))
+    // Weekly (ADR 0078): pull requests leave it out of the build.
+    #if !OTOS_SKIP_WEEKLY_TESTS
+        // Validates: MED-005
+        /// A container the rewrite would not keep intact is refused, and the original is
+        /// exported as it is: a fragmented movie, and one with two video tracks.
+        @Test func aContainerTheRewriteWouldNotKeepExportsTheOriginal() async throws {
+            var fragmented = GeneratedVideoClip()
+            fragmented.fragmented = true
+            fragmented.withSound = false
+            var twoVideos = GeneratedVideoClip()
+            twoVideos.videoTracks = 2
+            for (clip, refusal) in [(fragmented, MovieContainerRefusal.fragmented), (twoVideos, .multipleVideoTracks)] {
+                let directory = try makeTestDirectory()
+                let original = directory.appending(path: "clip.mp4")
+                try await clip.write(to: original)
+                #expect(throws: refusal) { try MovieContainer(contentsOf: original).videoTrackIndex() }
+                let (_, exported) = try await export(at: original, in: directory)
+                #expect(try Data(contentsOf: exported) == Data(contentsOf: original))
+            }
         }
-    }
+    #endif
 
     // Validates: MED-005
     /// Cancelled while the metadata is generated, the export stops there and writes

@@ -319,10 +319,11 @@ struct PeopleStateTests {
     }
 
     // Validates: APP-013
-    /// Likeness orders one person's photos; elsewhere, a People filter of one person
-    /// included, the reads use the default order, and the user's choice is kept for the next
-    /// person's photos.
-    @Test func likenessNeedsOnePersonsPhotos() {
+    /// Likeness orders one person's photos; elsewhere, a People filter of one person included, the
+    /// reads use the default order, and the user's choice is kept for the next person's photos. A
+    /// person included in the filter makes it active and filtering people; taking them out again
+    /// leaves it inactive.
+    @Test func likenessNeedsOnePersonsPhotosAndThePeopleFilterIsPartOfTheFilter() {
         var descriptor = CatalogQueryDescriptor(scope: .allMedia, sort: .likenessLeast)
         #expect(descriptor.effectiveSort == .defaultOrder)
         descriptor.filter.people = [Self.sam]
@@ -330,10 +331,7 @@ struct PeopleStateTests {
         descriptor.scope = .person(Self.sam)
         #expect(descriptor.effectiveSort == .likenessLeast)
         #expect(descriptor.sort == .likenessLeast)
-    }
 
-    // Validates: APP-013
-    @Test func thePeopleFilterIsPartOfTheFilter() {
         var filter = MediaFilter.all.settingPerson(Self.sam, included: true)
         #expect(filter.isActive && filter.filtersPeople)
         filter = filter.settingPerson(Self.sam, included: false)
@@ -402,41 +400,41 @@ struct PeopleStateTests {
         #expect(Self.isFace(Self.centerPixel(of: tile.cgImage)))
     }
 
-    // Validates: APP-041
-    /// A face's outline on the edited photo: the box itself without an edit, mapped through
-    /// a quarter turn and a crop, and nothing when the crop leaves it out.
-    @Test func aFacesOutlineFollowsTheEdit() throws {
-        let box = CGRect(x: 0.1, y: 0.2, width: 0.2, height: 0.1)
-        let size = CGSize(width: 400, height: 200)
-        var turned = EditRecipe()
-        turned.quarterTurns = 1
-        let quarter = try #require(EditGeometry(recipe: turned, developedSize: size).editedRect(ofDevelopedFraction: box))
-        // A quarter turn clockwise: the left edge becomes the top.
-        #expect(abs(quarter.minX - 0.7) < 1e-9 && abs(quarter.minY - 0.1) < 1e-9)
-        #expect(abs(quarter.width - 0.1) < 1e-9 && abs(quarter.height - 0.2) < 1e-9)
+    // Validates: APP-041, APP-072
+    /// A face's outline on the edited photo: the box itself without an edit, mapped through a quarter
+    /// turn and a crop, and nothing when the crop leaves it out. `FaceOutline` places a box on the photo
+    /// as shown (as is without an edit, through the edit with the upright size, nowhere with an edit
+    /// and no size) and draws each outline in its frame from the top-left corner.
+    @Test func aFacesOutlineIsPlacedThroughTheEdit() throws {
+        do {
+            let box = CGRect(x: 0.1, y: 0.2, width: 0.2, height: 0.1)
+            let size = CGSize(width: 400, height: 200)
+            var turned = EditRecipe()
+            turned.quarterTurns = 1
+            let quarter = try #require(EditGeometry(recipe: turned, developedSize: size).editedRect(ofDevelopedFraction: box))
+            // A quarter turn clockwise: the left edge becomes the top.
+            #expect(abs(quarter.minX - 0.7) < 1e-9 && abs(quarter.minY - 0.1) < 1e-9)
+            #expect(abs(quarter.width - 0.1) < 1e-9 && abs(quarter.height - 0.2) < 1e-9)
 
-        var cropped = EditRecipe()
-        cropped.crop = EditCrop(left: 0.5, top: 0, width: 0.5, height: 1)
-        #expect(EditGeometry(recipe: cropped, developedSize: size).editedRect(ofDevelopedFraction: box) == nil)
-        cropped.crop = EditCrop(left: 0, top: 0, width: 0.5, height: 1)
-        let half = try #require(EditGeometry(recipe: cropped, developedSize: size).editedRect(ofDevelopedFraction: box))
-        #expect(abs(half.minX - 0.2) < 1e-9 && abs(half.width - 0.4) < 1e-9 && abs(half.minY - 0.2) < 1e-9)
-    }
+            var cropped = EditRecipe()
+            cropped.crop = EditCrop(left: 0.5, top: 0, width: 0.5, height: 1)
+            #expect(EditGeometry(recipe: cropped, developedSize: size).editedRect(ofDevelopedFraction: box) == nil)
+            cropped.crop = EditCrop(left: 0, top: 0, width: 0.5, height: 1)
+            let half = try #require(EditGeometry(recipe: cropped, developedSize: size).editedRect(ofDevelopedFraction: box))
+            #expect(abs(half.minX - 0.2) < 1e-9 && abs(half.width - 0.4) < 1e-9 && abs(half.minY - 0.2) < 1e-9)
+        }
 
-    // Validates: APP-072
-    /// `FaceOutline` places a box on the photo as shown: as is without an edit, through the
-    /// edit with the upright size, nowhere with an edit and no size; and draws each outline
-    /// in its frame from the top-left corner.
-    @Test func anOutlineIsPlacedThroughTheEdit() throws {
-        let box = CGRect(x: 0.1, y: 0.2, width: 0.2, height: 0.1)
-        var cropped = EditRecipe()
-        cropped.crop = EditCrop(left: 0, top: 0, width: 0.5, height: 1)
-        #expect(FaceOutline.onEditedPhoto(box, recipe: nil, upright: nil) == box)
-        #expect(FaceOutline.onEditedPhoto(box, recipe: cropped, upright: nil) == nil)
-        let half = try #require(FaceOutline.onEditedPhoto(box, recipe: cropped, upright: CGSize(width: 400, height: 200)))
-        #expect(abs(half.minX - 0.2) < 1e-9 && abs(half.width - 0.4) < 1e-9)
-        let frame = CGRect(x: 10, y: 20, width: 200, height: 100)
-        #expect(FaceOutline.path([box], in: frame).boundingBox == CGRect(x: 30, y: 40, width: 40, height: 10))
+        do {
+            let box = CGRect(x: 0.1, y: 0.2, width: 0.2, height: 0.1)
+            var cropped = EditRecipe()
+            cropped.crop = EditCrop(left: 0, top: 0, width: 0.5, height: 1)
+            #expect(FaceOutline.onEditedPhoto(box, recipe: nil, upright: nil) == box)
+            #expect(FaceOutline.onEditedPhoto(box, recipe: cropped, upright: nil) == nil)
+            let half = try #require(FaceOutline.onEditedPhoto(box, recipe: cropped, upright: CGSize(width: 400, height: 200)))
+            #expect(abs(half.minX - 0.2) < 1e-9 && abs(half.width - 0.4) < 1e-9)
+            let frame = CGRect(x: 10, y: 20, width: 200, height: 100)
+            #expect(FaceOutline.path([box], in: frame).boundingBox == CGRect(x: 30, y: 40, width: 40, height: 10))
+        }
     }
 
     // Validates: APP-072

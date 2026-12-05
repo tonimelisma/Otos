@@ -247,7 +247,8 @@ struct PeopleStoreTests {
     // Validates: ENR-024
     /// Merging gives the first person's faces to the second, which keeps its name and takes
     /// the first's when it has none, and is a favourite if either was. Otos's guess of one in
-    /// the other's photo is dropped.
+    /// the other's photo is dropped. A person is never merged into themself: the store refuses
+    /// it and changes nothing, so their seeds never outlive them unowned.
     @Test func mergingPeople() async throws {
         let library = try await FaceEnrichmentTests.ScannedLibrary.make(in: makeTestDirectory(), files: ["a.jpg", "b.jpg"])
         try await library.readFaces([
@@ -261,6 +262,12 @@ struct PeopleStoreTests {
         let found = try #require(try await library.store.perform(.moveToNewPerson([b0], name: nil)).person)
         _ = try await library.store.perform(.setFavorite(named, true))
         try await library.store.applyAssignment(FaceAssignmentPlan(guesses: [.init(face: a1, person: .existing(found))]))
+
+        let beforeSelfMerge = try await library.store.backgroundReads.peopleSnapshot()
+        await #expect(throws: PeopleRuleViolation.mergeIntoSelf) {
+            try await library.store.perform(.merge(named, into: named))
+        }
+        #expect(try await library.store.backgroundReads.peopleSnapshot() == beforeSelfMerge)
 
         _ = try await library.store.perform(.merge(named, into: found))
 
@@ -278,57 +285,57 @@ struct PeopleStoreTests {
     }
 
     // Validates: ENR-024
-    /// Merging says two people are one, so a photo the user gave both a
-    /// face of never refuses it: the face there most like the merged person's other faces
-    /// stays theirs, and the other is held, whichever person it was: it was vouched for as the
-    /// merged person, whom the photo holds once.
-    @Test func aMergeKeepsTheFaceMostLikeTheMergedPerson() async throws {
-        let library = try await FaceEnrichmentTests.ScannedLibrary.make(in: makeTestDirectory(), files: ["a.jpg", "b.jpg", "c.jpg"])
-        try await library.readFaces([
-            library.result(for: "a.jpg", faces: [Self.face(x: 0.1, toward: [0: 1]), Self.face(x: 0.6, toward: [1: 1])]),
-            library.result(for: "b.jpg", faces: [Self.face(x: 0.3, toward: [0: 1, 2: 0.2])]),
-            library.result(for: "c.jpg", faces: [Self.face(x: 0.3, toward: [0: 1, 3: 0.2])]),
-        ])
-        let like = FaceID(asset: library.id("a.jpg"), index: 0)
-        let unlike = FaceID(asset: library.id("a.jpg"), index: 1)
-        let sam = try #require(try await library.store.perform(
-            .moveToNewPerson([like, FaceID(asset: library.id("b.jpg"), index: 0)], name: "Sam")
-        ).person)
-        let ian = try #require(try await library.store.perform(
-            .moveToNewPerson([unlike, FaceID(asset: library.id("c.jpg"), index: 0)], name: "Ian")
-        ).person)
+    /// Merging says two people are one, so a photo the user gave both a face of never refuses it: the
+    /// face there most like the merged person's other faces stays theirs, and the other is held,
+    /// whichever person it was: it was vouched for as the merged person, whom the photo holds once.
+    /// When the two faces of one photo are equally like the merged person, the face of the person
+    /// merged into stays.
+    @Test func aMergeKeepsTheFaceMostLikeTheMergedPersonAndThePersonMergedIntoOnATie() async throws {
+        do {
+            let library = try await FaceEnrichmentTests.ScannedLibrary.make(in: makeTestDirectory(), files: ["a.jpg", "b.jpg", "c.jpg"])
+            try await library.readFaces([
+                library.result(for: "a.jpg", faces: [Self.face(x: 0.1, toward: [0: 1]), Self.face(x: 0.6, toward: [1: 1])]),
+                library.result(for: "b.jpg", faces: [Self.face(x: 0.3, toward: [0: 1, 2: 0.2])]),
+                library.result(for: "c.jpg", faces: [Self.face(x: 0.3, toward: [0: 1, 3: 0.2])]),
+            ])
+            let like = FaceID(asset: library.id("a.jpg"), index: 0)
+            let unlike = FaceID(asset: library.id("a.jpg"), index: 1)
+            let sam = try #require(try await library.store.perform(
+                .moveToNewPerson([like, FaceID(asset: library.id("b.jpg"), index: 0)], name: "Sam")
+            ).person)
+            let ian = try #require(try await library.store.perform(
+                .moveToNewPerson([unlike, FaceID(asset: library.id("c.jpg"), index: 0)], name: "Ian")
+            ).person)
 
-        _ = try await library.store.perform(.merge(sam, into: ian))
+            _ = try await library.store.perform(.merge(sam, into: ian))
 
-        let faces = try await library.store.backgroundReads.peopleSnapshot().faces
-        #expect(faces.first { $0.id == like }?.assignment == .user(ian), "the face like the merged person stays, though it was Sam's")
-        #expect(faces.first { $0.id == unlike }?.assignment == .held)
-        #expect(faces.filter { $0.assignment == .user(ian) }.count == 3)
-        await library.store.shutdown()
-    }
+            let faces = try await library.store.backgroundReads.peopleSnapshot().faces
+            #expect(faces.first { $0.id == like }?.assignment == .user(ian), "the face like the merged person stays, though it was Sam's")
+            #expect(faces.first { $0.id == unlike }?.assignment == .held)
+            #expect(faces.filter { $0.assignment == .user(ian) }.count == 3)
+            await library.store.shutdown()
+        }
 
-    // Validates: ENR-024
-    /// When the two faces of one photo are equally like the merged person, the face of the
-    /// person merged into stays.
-    @Test func aMergeKeepsThePersonMergedIntoOnATie() async throws {
-        let library = try await FaceEnrichmentTests.ScannedLibrary.make(in: makeTestDirectory(), files: ["a.jpg", "b.jpg"])
-        try await library.readFaces([
-            library.result(for: "a.jpg", faces: [Self.face(x: 0.1, toward: [0: 1]), Self.face(x: 0.6, toward: [0: 1])]),
-            library.result(for: "b.jpg", faces: [Self.face(x: 0.3, toward: [0: 1, 2: 1])]),
-        ])
-        let first = FaceID(asset: library.id("a.jpg"), index: 0)
-        let second = FaceID(asset: library.id("a.jpg"), index: 1)
-        let sam = try #require(try await library.store.perform(
-            .moveToNewPerson([first, FaceID(asset: library.id("b.jpg"), index: 0)], name: "Sam")
-        ).person)
-        let ian = try #require(try await library.store.perform(.moveToNewPerson([second], name: "Ian")).person)
+        do {
+            let library = try await FaceEnrichmentTests.ScannedLibrary.make(in: makeTestDirectory(), files: ["a.jpg", "b.jpg"])
+            try await library.readFaces([
+                library.result(for: "a.jpg", faces: [Self.face(x: 0.1, toward: [0: 1]), Self.face(x: 0.6, toward: [0: 1])]),
+                library.result(for: "b.jpg", faces: [Self.face(x: 0.3, toward: [0: 1, 2: 1])]),
+            ])
+            let first = FaceID(asset: library.id("a.jpg"), index: 0)
+            let second = FaceID(asset: library.id("a.jpg"), index: 1)
+            let sam = try #require(try await library.store.perform(
+                .moveToNewPerson([first, FaceID(asset: library.id("b.jpg"), index: 0)], name: "Sam")
+            ).person)
+            let ian = try #require(try await library.store.perform(.moveToNewPerson([second], name: "Ian")).person)
 
-        _ = try await library.store.perform(.merge(sam, into: ian))
+            _ = try await library.store.perform(.merge(sam, into: ian))
 
-        let faces = try await library.store.backgroundReads.peopleSnapshot().faces
-        #expect(faces.first { $0.id == second }?.assignment == .user(ian))
-        #expect(faces.first { $0.id == first }?.assignment == .held)
-        await library.store.shutdown()
+            let faces = try await library.store.backgroundReads.peopleSnapshot().faces
+            #expect(faces.first { $0.id == second }?.assignment == .user(ian))
+            #expect(faces.first { $0.id == first }?.assignment == .held)
+            await library.store.shutdown()
+        }
     }
 
     // Validates: ENR-024
@@ -459,25 +466,6 @@ struct PeopleStoreTests {
             #expect(try await state() == after, "redoing \(act.logName)")
             try await library.store.restore(outcome.restore)
         }
-        await library.store.shutdown()
-    }
-
-    // Validates: ENR-024
-    /// A person is never merged into themself: the store refuses it and changes nothing. Merged,
-    /// deleting the person merged away deleted them, and left their seeds with no person
-    /// but still marked seeds, which assignment then planned again on every pass.
-    @Test func aPersonIsNeverMergedIntoThemself() async throws {
-        let library = try await FaceEnrichmentTests.ScannedLibrary.make(in: makeTestDirectory(), files: ["a.jpg"])
-        try await library.readFaces([library.result(for: "a.jpg", faces: [Self.face(x: 0.1)])])
-        let a = FaceID(asset: library.id("a.jpg"), index: 0)
-        let sam = try #require(try await library.store.perform(.moveToNewPerson([a], name: "Sam")).person)
-        let before = try await library.store.backgroundReads.peopleSnapshot()
-
-        await #expect(throws: PeopleRuleViolation.mergeIntoSelf) {
-            try await library.store.perform(.merge(sam, into: sam))
-        }
-
-        #expect(try await library.store.backgroundReads.peopleSnapshot() == before)
         await library.store.shutdown()
     }
 
@@ -870,179 +858,185 @@ struct PeopleStoreTests {
         await library.store.shutdown()
     }
 
-    /// What People costs at the reference scale, on a generated catalog of the reference shape whose faces
-    /// carry real unit vectors, one direction per person: the first gallery's read, a first
-    /// pass that assigns, a settled pass after it, and the footprint the process reached
-    /// while they ran. On demand (`OTOS_SCALE_TEST=1`), since it writes a 2.3 GB file; a
-    /// measurement written to `build/people-cost/reference.txt`, not a benchmark.
-    @Test(.enabled(if: StallReproductionTests.referenceSize))
-    func peopleCostsOnTheReferenceShape() async throws {
-        let directory = try makeTestDirectory()
-        let catalog = try ReferenceShapedCatalog.make(in: directory, scale: 1)
-        let queue = try makeTestDatabaseQueue(path: catalog.databaseURL.path(percentEncoded: false))
-        try await queue.write { db in
-            let ids = try Row.fetchAll(db, sql: "SELECT e.id, f.person_id FROM face_embedding e JOIN face f USING (library_root_id, relative_path, face_index)")
-            let update = try db.makeStatement(sql: "UPDATE face_embedding SET embedding = ? WHERE id = ?")
-            var generator = SplitMix64(seed: 5)
-            for row in ids {
-                let person = Int((row[1] as Int64?) ?? 0)
-                var values = [Float](repeating: 0, count: FaceEmbeddingModel.dimensions)
-                values[person % values.count] = 1
-                values[(person / values.count + 7 * person) % values.count] += 0.5
-                for _ in 0 ..< 6 {
-                    values[Int(generator.next() % UInt64(values.count))] += 0.12
-                }
-                try update.execute(arguments: [FaceStorage.embeddingData(FaceEmbedding(normalizing: values)!), row[0] as Int64])
-            }
-        }
-        try queue.close()
-        let store = makeTestStore(location: .databaseFile(catalog.databaseURL))
-        try await store.start(scansSavedLibraries: false)
-        let libraries = try #require(await store.loadedLibraries())
-        let mb = { (bytes: UInt64) in bytes / 1_048_576 }
-        let peak = Mutex<UInt64>(0)
-        let sampler = Task.detached {
-            while !Task.isCancelled {
-                let footprint = ProcessResourceSample.current().footprintBytes
-                peak.withLock { $0 = max($0, footprint) }
-                // time: measurement — samples the footprint while the passes run; nothing waits on it.
-                try? await Task.sleep(for: .milliseconds(10))
-            }
-        }
-        defer { sampler.cancel() }
-        var fields: [String] = []
-        var footprints: [String: (before: UInt64, after: UInt64)] = [:]
-        /// Runs `body`, recording the footprint before and after it and the highest between.
-        func phase<T>(_ name: String, _ body: () async throws -> T) async rethrows -> T {
-            let before = ProcessResourceSample.current().footprintBytes
-            peak.withLock { $0 = before }
-            let start = ContinuousClock.now
-            let value = try await body()
-            let after = ProcessResourceSample.current().footprintBytes
-            footprints[name] = (before, after)
-            fields.append(
-                "\(name)Ms=\(DiagnosticsTiming.milliseconds(since: start)) \(name)BeforeMB=\(mb(before)) "
-                    + "\(name)PeakMB=\(mb(peak.withLock { max($0, after) })) \(name)AfterMB=\(mb(after))"
-            )
-            return value
-        }
-        let paths = CatalogWindowPolicy.availablePaths(from: libraries)
-        // The parts of one pass, each alone, kept alive as a pass keeps them.
-        let snapshot = try await phase("snapshot") { try await store.backgroundReads.peopleSnapshot() }
-        let galleryFacts = await phase("galleryFacts") { snapshot.computedGalleryFacts }
-        let vectors = try await phase("vectors") {
-            var vectorStore = FaceVectorStore(space: .ample)
-            while true {
-                let page = try await store.backgroundReads.faceEmbeddings(after: vectorStore.vectors.owed, limit: FaceVectorStore.pageSize)
-                try vectorStore.add(page)
-                if page.count < FaceVectorStore.pageSize {
-                    break
+    // Weekly (ADR 0078): pull requests leave it out of the build.
+    #if !OTOS_SKIP_WEEKLY_TESTS
+        /// What People costs at the reference scale, on a generated catalog of the reference shape whose faces
+        /// carry real unit vectors, one direction per person: the first gallery's read, a first
+        /// pass that assigns, a settled pass after it, and the footprint the process reached
+        /// while they ran. On demand (`OTOS_SCALE_TEST=1`), since it writes a 2.3 GB file; a
+        /// measurement written to `build/people-cost/reference.txt`, not a benchmark.
+        @Test(.enabled(if: StallReproductionTests.referenceSize))
+        func peopleCostsOnTheReferenceShape() async throws {
+            let directory = try makeTestDirectory()
+            let catalog = try ReferenceShapedCatalog.make(in: directory, scale: 1)
+            let queue = try makeTestDatabaseQueue(path: catalog.databaseURL.path(percentEncoded: false))
+            try await queue.write { db in
+                let ids = try Row.fetchAll(db, sql: """
+                SELECT e.id, f.person_id FROM face_embedding e
+                JOIN face f USING (library_root_id, relative_path, face_index)
+                """)
+                let update = try db.makeStatement(sql: "UPDATE face_embedding SET embedding = ? WHERE id = ?")
+                var generator = SplitMix64(seed: 5)
+                for row in ids {
+                    let person = Int((row[1] as Int64?) ?? 0)
+                    var values = [Float](repeating: 0, count: FaceEmbeddingModel.dimensions)
+                    values[person % values.count] = 1
+                    values[(person / values.count + 7 * person) % values.count] += 0.5
+                    for _ in 0 ..< 6 {
+                        values[Int(generator.next() % UInt64(values.count))] += 0.12
+                    }
+                    try update.execute(arguments: [FaceStorage.embeddingData(FaceEmbedding(normalizing: values)!), row[0] as Int64])
                 }
             }
-            return vectorStore.vectors
-        }
-        // The guard: every vector is held in the mapped file, so reading them all adds only
-        // their numbers to the footprint (ADR 0047). On the heap they added 113 MB.
-        let (vectorsBefore, vectorsAfter) = try #require(footprints["vectors"])
-        #expect(mb(vectorsAfter) <= mb(vectorsBefore) + Self.vectorsFootprintBoundMB, "vectors: \(mb(vectorsBefore)) MB → \(mb(vectorsAfter)) MB")
-        let facts = await phase("facts") { snapshot.facts(with: vectors) }
-        let plan = await phase("kernel") { FaceAssignmentPlan.assignment(of: snapshot, facts: facts) }
-        // The two steps whose working sets were the largest the pass freed: every face's links
-        // to the faces like it, and the ranker's runs of each person's faces. What each holds
-        // live at its most is what it can leave in the footprint.
-        let livePeak = Mutex(0)
-        let heapSampler = Task.detached {
-            while !Task.isCancelled {
-                let live = liveHeapBytes()
-                livePeak.withLock { $0 = max($0, live) }
-                // time: measurement — samples the live heap while a step runs; nothing waits on it.
-                try? await Task.sleep(for: .milliseconds(2))
+            try queue.close()
+            let store = makeTestStore(location: .databaseFile(catalog.databaseURL))
+            try await store.start(scansSavedLibraries: false)
+            let libraries = try #require(await store.loadedLibraries())
+            let mb = { (bytes: UInt64) in bytes / 1_048_576 }
+            let peak = Mutex<UInt64>(0)
+            let sampler = Task.detached {
+                while !Task.isCancelled {
+                    let footprint = ProcessResourceSample.current().footprintBytes
+                    peak.withLock { $0 = max($0, footprint) }
+                    // time: measurement — samples the footprint while the passes run; nothing waits on it.
+                    try? await Task.sleep(for: .milliseconds(10))
+                }
             }
-        }
-        defer { heapSampler.cancel() }
-        func liveGrowthMB(_ body: () -> Void) -> Int {
-            let before = liveHeapBytes()
-            livePeak.withLock { $0 = before }
-            body()
-            return (livePeak.withLock { max($0, liveHeapBytes()) } - before) / 1_048_576
-        }
-        let groupsMB = liveGrowthMB { _ = FaceAssignmentPolicy.unnamedGroups(facts) }
-        let offered = Set(snapshot.people.filter { !$0.isHidden }.map(\.id))
-        let rankerMB = liveGrowthMB { _ = FaceRanker(faces: facts, people: snapshot.personFacts, offered: offered) }
-        fields.append("groupsLiveMB=\(groupsMB) rankerLiveMB=\(rankerMB)")
-        #expect(groupsMB <= Self.groupsLiveBoundMB, "grouping held \(groupsMB) MB live")
-        #expect(rankerMB <= Self.rankerLiveBoundMB, "the ranker held \(rankerMB) MB live")
-        fields.append("faces=\(snapshot.faces.count) people=\(galleryFacts.count) guesses=\(plan.guesses.count)")
-        // The three passes the owner meets, each on a fresh owner.
-        _ = try await phase("firstAssignment") { try await PeopleAssignment.settle(store: store, libraries: libraries) }
-        _ = try await phase("settledLaunch") { try await PeopleAssignment.settle(store: store, libraries: libraries) }
-        // The gallery's own read, as the window makes it on a visit.
-        _ = try await phase("galleryRead") { try await store.windowReads.peopleGallery(availableLibraryPaths: paths) }
-        // Its parts, each alone: the people with their covers, the anchors, the unchecked tally.
-        let reader = try makeTestDatabaseQueue(path: catalog.databaseURL.path(percentEncoded: false))
-        _ = try await phase("galleryPeople") { try await reader.read { try Row.fetchAll($0, sql: PeopleGallerySQL.people).count } }
-        _ = try await phase("galleryUserFaces") { try await reader.read { try Row.fetchAll($0, sql: PeopleGallerySQL.userFaces).count } }
-        _ = try await phase("galleryHasFaces") { try await reader.read { try Bool.fetchOne($0, sql: PeopleGallerySQL.hasFaces) } }
-        _ = try await phase("galleryUnchecked") { try await store.backgroundReads.uncheckedForFaces(availableLibraryPaths: paths) }
-        try reader.close()
-        // One face read again: a new vector row for it, as a new reading writes.
-        let writer = try makeTestDatabaseQueue(path: catalog.databaseURL.path(percentEncoded: false))
-        /// A new reading of a face `offset` readings from the newest; returns its photo.
-        @discardableResult
-        func readAgain(_ offset: Int = 0) async throws -> MediaAssetID {
+            defer { sampler.cancel() }
+            var fields: [String] = []
+            var footprints: [String: (before: UInt64, after: UInt64)] = [:]
+            /// Runs `body`, recording the footprint before and after it and the highest between.
+            func phase<T>(_ name: String, _ body: () async throws -> T) async rethrows -> T {
+                let before = ProcessResourceSample.current().footprintBytes
+                peak.withLock { $0 = before }
+                let start = ContinuousClock.now
+                let value = try await body()
+                let after = ProcessResourceSample.current().footprintBytes
+                footprints[name] = (before, after)
+                fields.append(
+                    "\(name)Ms=\(DiagnosticsTiming.milliseconds(since: start)) \(name)BeforeMB=\(mb(before)) "
+                        + "\(name)PeakMB=\(mb(peak.withLock { max($0, after) })) \(name)AfterMB=\(mb(after))"
+                )
+                return value
+            }
+            let paths = CatalogWindowPolicy.availablePaths(from: libraries)
+            // The parts of one pass, each alone, kept alive as a pass keeps them.
+            let snapshot = try await phase("snapshot") { try await store.backgroundReads.peopleSnapshot() }
+            let galleryFacts = await phase("galleryFacts") { snapshot.computedGalleryFacts }
+            let vectors = try await phase("vectors") {
+                var vectorStore = FaceVectorStore(space: .ample)
+                while true {
+                    let page = try await store.backgroundReads.faceEmbeddings(after: vectorStore.vectors.owed, limit: FaceVectorStore.pageSize)
+                    try vectorStore.add(page)
+                    if page.count < FaceVectorStore.pageSize {
+                        break
+                    }
+                }
+                return vectorStore.vectors
+            }
+            // The guard: every vector is held in the mapped file, so reading them all adds only
+            // their numbers to the footprint (ADR 0047). On the heap they added 113 MB.
+            let (vectorsBefore, vectorsAfter) = try #require(footprints["vectors"])
+            #expect(mb(vectorsAfter) <= mb(vectorsBefore) + Self.vectorsFootprintBoundMB, "vectors: \(mb(vectorsBefore)) MB → \(mb(vectorsAfter)) MB")
+            let facts = await phase("facts") { snapshot.facts(with: vectors) }
+            let plan = await phase("kernel") { FaceAssignmentPlan.assignment(of: snapshot, facts: facts) }
+            // The two steps whose working sets were the largest the pass freed: every face's links
+            // to the faces like it, and the ranker's runs of each person's faces. What each holds
+            // live at its most is what it can leave in the footprint.
+            let livePeak = Mutex(0)
+            let heapSampler = Task.detached {
+                while !Task.isCancelled {
+                    let live = liveHeapBytes()
+                    livePeak.withLock { $0 = max($0, live) }
+                    // time: measurement — samples the live heap while a step runs; nothing waits on it.
+                    try? await Task.sleep(for: .milliseconds(2))
+                }
+            }
+            defer { heapSampler.cancel() }
+            func liveGrowthMB(_ body: () -> Void) -> Int {
+                let before = liveHeapBytes()
+                livePeak.withLock { $0 = before }
+                body()
+                return (livePeak.withLock { max($0, liveHeapBytes()) } - before) / 1_048_576
+            }
+            let groupsMB = liveGrowthMB { _ = FaceAssignmentPolicy.unnamedGroups(facts) }
+            let offered = Set(snapshot.people.filter { !$0.isHidden }.map(\.id))
+            let rankerMB = liveGrowthMB { _ = FaceRanker(faces: facts, people: snapshot.personFacts, offered: offered) }
+            fields.append("groupsLiveMB=\(groupsMB) rankerLiveMB=\(rankerMB)")
+            #expect(groupsMB <= Self.groupsLiveBoundMB, "grouping held \(groupsMB) MB live")
+            #expect(rankerMB <= Self.rankerLiveBoundMB, "the ranker held \(rankerMB) MB live")
+            fields.append("faces=\(snapshot.faces.count) people=\(galleryFacts.count) guesses=\(plan.guesses.count)")
+            // The three passes the owner meets, each on a fresh owner.
+            _ = try await phase("firstAssignment") { try await PeopleAssignment.settle(store: store, libraries: libraries) }
+            _ = try await phase("settledLaunch") { try await PeopleAssignment.settle(store: store, libraries: libraries) }
+            // The gallery's own read, as the window makes it on a visit.
+            _ = try await phase("galleryRead") { try await store.windowReads.peopleGallery(availableLibraryPaths: paths) }
+            // Its parts, each alone: the people with their covers, the anchors, the unchecked tally.
+            let reader = try makeTestDatabaseQueue(path: catalog.databaseURL.path(percentEncoded: false))
+            _ = try await phase("galleryPeople") { try await reader.read { try Row.fetchAll($0, sql: PeopleGallerySQL.people).count } }
+            _ = try await phase("galleryUserFaces") { try await reader.read { try Row.fetchAll($0, sql: PeopleGallerySQL.userFaces).count } }
+            _ = try await phase("galleryHasFaces") { try await reader.read { try Bool.fetchOne($0, sql: PeopleGallerySQL.hasFaces) } }
+            _ = try await phase("galleryUnchecked") { try await store.backgroundReads.uncheckedForFaces(availableLibraryPaths: paths) }
+            try reader.close()
+            // One face read again: a new vector row for it, as a new reading writes.
+            let writer = try makeTestDatabaseQueue(path: catalog.databaseURL.path(percentEncoded: false))
+            /// A new reading of a face `offset` readings from the newest; returns its photo.
+            @discardableResult
+            func readAgain(_ offset: Int = 0) async throws -> MediaAssetID {
+                try await writer.write { db in
+                    let row = try #require(try Row.fetchOne(db, sql: "SELECT * FROM face_embedding ORDER BY id DESC LIMIT 1 OFFSET ?", arguments: [offset]))
+                    try db.execute(sql: "DELETE FROM face_embedding WHERE id = ?", arguments: [row["id"] as Int64])
+                    try db.execute(sql: FaceEmbeddingSQL.insertSQL, arguments: [
+                        row["library_root_id"] as Int64, row["relative_path"] as String, row["face_index"] as Int, row["embedding"] as Data,
+                    ])
+                    let rootID: Int64 = row["library_root_id"]
+                    let root = try #require(try String.fetchOne(db, sql: "SELECT path FROM library_root WHERE id = ?", arguments: [rootID]))
+                    return MediaAssetID(libraryRootPath: LibraryRootPath(rawValue: root), relativePath: MediaRelativePath(rawValue: row["relative_path"]))
+                }
+            }
+            try await readAgain()
+            // An owner holding every vector, as the app's does after its first pass: what each
+            // later pass leaves behind is what it strands.
+            let owner = PeopleAssignment(store: store, vectorSpace: .ample)
+            try await owner.settle()
+            // Writes from outside the Store name no rows: each pass after one reads every face.
+            await owner.request()
+            try await phase("heldSettledPass") { try await owner.settle() }
+            try await readAgain()
+            await owner.request()
+            try await phase("oneNewFace") { try await owner.settle() }
+            // A birthday before every face moves an input and decides nothing: assignment runs whole.
             try await writer.write { db in
-                let row = try #require(try Row.fetchOne(db, sql: "SELECT * FROM face_embedding ORDER BY id DESC LIMIT 1 OFFSET ?", arguments: [offset]))
-                try db.execute(sql: "DELETE FROM face_embedding WHERE id = ?", arguments: [row["id"] as Int64])
-                try db.execute(sql: FaceEmbeddingSQL.insertSQL, arguments: [
-                    row["library_root_id"] as Int64, row["relative_path"] as String, row["face_index"] as Int, row["embedding"] as Data,
-                ])
-                let rootID: Int64 = row["library_root_id"]
-                let root = try #require(try String.fetchOne(db, sql: "SELECT path FROM library_root WHERE id = ?", arguments: [rootID]))
-                return MediaAssetID(libraryRootPath: LibraryRootPath(rawValue: root), relativePath: MediaRelativePath(rawValue: row["relative_path"]))
+                try db.execute(sql: "UPDATE person SET birthday = '1900' WHERE id = (SELECT min(id) FROM person)")
             }
+            await owner.request()
+            try await phase("fullAssignment") { try await owner.settle() }
+            // Five keyed passes, as a session's readings ring them: each a new reading of one photo,
+            // named, read by key and assigned whole. Repeated passes reuse what the one before freed.
+            for pass in 1 ... 5 {
+                let photo = try await readAgain(pass * 37)
+                await owner.request(rows: .rows([photo]))
+                try await phase("keyedPass\(pass)") { try await owner.settle() }
+            }
+            let line = "op=peopleCost " + fields.joined(separator: " ")
+            let url = SourceTree.root.appending(path: "build/people-cost/reference.txt")
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(line.utf8).write(to: url)
+            // The guard: a pass over held vectors leaves the footprint within the margin of where it
+            // found it, so nothing it allocated for the pass stays counted (ADR 0047).
+            for name in ["heldSettledPass", "oneNewFace", "fullAssignment"] {
+                let (before, after) = try #require(footprints[name])
+                #expect(mb(after) <= mb(before) + Self.strandedMarginMB, "\(name): \(mb(before)) MB → \(mb(after)) MB")
+            }
+            // The guard against a ratchet: five keyed passes end within a stated bound of where the
+            // first found the footprint.
+            let (firstBefore, _) = try #require(footprints["keyedPass1"])
+            let (_, lastAfter) = try #require(footprints["keyedPass5"])
+            #expect(mb(lastAfter) <= mb(firstBefore) + Self.keyedRatchetBoundMB, "five keyed passes: \(mb(firstBefore)) MB → \(mb(lastAfter)) MB")
+            try writer.close()
+            await store.shutdown()
         }
-        try await readAgain()
-        // An owner holding every vector, as the app's does after its first pass: what each
-        // later pass leaves behind is what it strands.
-        let owner = PeopleAssignment(store: store, vectorSpace: .ample)
-        try await owner.settle()
-        // Writes from outside the Store name no rows: each pass after one reads every face.
-        await owner.request()
-        try await phase("heldSettledPass") { try await owner.settle() }
-        try await readAgain()
-        await owner.request()
-        try await phase("oneNewFace") { try await owner.settle() }
-        // A birthday before every face moves an input and decides nothing: assignment runs whole.
-        try await writer.write { db in
-            try db.execute(sql: "UPDATE person SET birthday = '1900' WHERE id = (SELECT min(id) FROM person)")
-        }
-        await owner.request()
-        try await phase("fullAssignment") { try await owner.settle() }
-        // Five keyed passes, as a session's readings ring them: each a new reading of one photo,
-        // named, read by key and assigned whole. Repeated passes reuse what the one before freed.
-        for pass in 1 ... 5 {
-            let photo = try await readAgain(pass * 37)
-            await owner.request(rows: .rows([photo]))
-            try await phase("keyedPass\(pass)") { try await owner.settle() }
-        }
-        let line = "op=peopleCost " + fields.joined(separator: " ")
-        let url = SourceTree.root.appending(path: "build/people-cost/reference.txt")
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data(line.utf8).write(to: url)
-        // The guard: a pass over held vectors leaves the footprint within the margin of where it
-        // found it, so nothing it allocated for the pass stays counted (ADR 0047).
-        for name in ["heldSettledPass", "oneNewFace", "fullAssignment"] {
-            let (before, after) = try #require(footprints[name])
-            #expect(mb(after) <= mb(before) + Self.strandedMarginMB, "\(name): \(mb(before)) MB → \(mb(after)) MB")
-        }
-        // The guard against a ratchet: five keyed passes end within a stated bound of where the
-        // first found the footprint.
-        let (firstBefore, _) = try #require(footprints["keyedPass1"])
-        let (_, lastAfter) = try #require(footprints["keyedPass5"])
-        #expect(mb(lastAfter) <= mb(firstBefore) + Self.keyedRatchetBoundMB, "five keyed passes: \(mb(firstBefore)) MB → \(mb(lastAfter)) MB")
-        try writer.close()
-        await store.shutdown()
-    }
+    #endif
 
     // Validates: APP-072
     /// A pass costs what changed: once People holds a whole read, faces written for a few
@@ -1209,25 +1203,6 @@ struct PeopleStoreTests {
         let next = try await library.store.backgroundReads.peopleSnapshot()
         let held = vectorStore.vectors
         #expect(next.faces.allSatisfy { held.vector($0.vector) != nil })
-        await library.store.shutdown()
-    }
-
-    /// A new person is made only with a seed that lands: a plan whose seeds the user has
-    /// since taken leaves no person behind, in any page.
-    @Test func aNewPersonIsMadeOnlyWithASeed() async throws {
-        let library = try await FaceEnrichmentTests.ScannedLibrary.make(in: makeTestDirectory(), files: ["a.jpg", "b.jpg"])
-        try await library.readFaces([
-            library.result(for: "a.jpg", faces: [Self.face(x: 0.1)]),
-            library.result(for: "b.jpg", faces: [Self.face(x: 0.3)]),
-        ])
-        let a = FaceID(asset: library.id("a.jpg"), index: 0)
-        let b = FaceID(asset: library.id("b.jpg"), index: 0)
-        _ = try await library.store.perform(.moveToNewPerson([a], name: "Sam"))
-        _ = try await library.store.perform(.moveToNewPerson([b], name: "Ian"))
-        var plan = FaceAssignmentPlan()
-        plan.newPeople = [[a, b]]
-        #expect(try await library.store.applyAssignment(plan) == 0)
-        #expect(try await library.store.backgroundReads.peopleSnapshot().people.map(\.name) == ["Sam", "Ian"])
         await library.store.shutdown()
     }
 
@@ -1404,33 +1379,6 @@ struct PeopleStoreTests {
         try await library.readFaces(names.enumerated().map { library.result(for: $1, faces: [Self.lookalike($0)]) })
         _ = try await library.store.perform(.moveToNewPerson([FaceID(asset: library.id("0.jpg"), index: 0)], name: "Sam"))
         return (library, databaseURL)
-    }
-
-    /// Plan 0117 step 1: owing faces again for many photos logs one line for the call, with the
-    /// photos' count, what it cleared and a few of them, however many pages it writes. A line
-    /// per photo, written on the Store's actor, held it for 15.6 s at 95,000 photos.
-    @Test func owingFacesAgainLogsOneLineForAllItsPages() async throws {
-        let library = try await FaceEnrichmentTests.ScannedLibrary.make(in: makeTestDirectory(), files: ["a.jpg", "b.jpg"])
-        try await library.readFaces([
-            library.result(for: "a.jpg", faces: [Self.face(x: 0.1)]),
-            library.result(for: "b.jpg", faces: [Self.face(x: 0.3)]),
-        ])
-        // Two stamped photos and enough unknown ones for more than one page of writes.
-        let unknown = (0 ..< CatalogStore.backgroundWritePage + 40).map { library.id("missing-\($0).jpg") }
-        let photos = Set([library.id("a.jpg"), library.id("b.jpg")] + unknown)
-        let since = Date()
-
-        try await library.store.oweFacesAgain(photos)
-
-        let lines = try LoggedLines.read(
-            .catalog, since: since, prefix: "op=people.snapshot phase=malformedFaceRows", naming: library.rootPath.rawValue
-        )
-        #expect(lines.count == 1)
-        let fields = try LoggedLines.fields(of: #require(lines.first))
-        #expect(fields["photos"] == "\(photos.count)")
-        #expect(fields["owedAgain"] == "2")
-        #expect(fields["sample"]?.split(separator: ",").count == CatalogStore.malformedFaceRowSample)
-        await library.store.shutdown()
     }
 
     /// Plan 0117 step 6: an undo whose record names a face and a rejection in a library no

@@ -11,16 +11,15 @@ struct PathFingerprintTests {
         "写真/海.png", "🙂/a.jpg", "a\u{0}b",
     ]
 
-    @Test func aStringHashesAsItsBytes() {
+    /// A path hashes as its UTF-8 bytes whichever way it is read, and an asset's fingerprint is
+    /// its two paths' fingerprints mixed, so making an ID reads neither path again and swapping
+    /// the root and the relative path makes another.
+    @Test func aPathAndAnAssetHashFromTheirBytes() {
         for text in Self.texts {
             #expect(PathFingerprint.fnv1a64(PathFingerprint.offsetBasis, text) == PathFingerprint.fnv1a64(Array(text.utf8)))
             #expect(LibraryRootPath(rawValue: text).fingerprint == PathFingerprint.fnv1a64(Array(text.utf8)))
         }
-    }
 
-    /// An asset's fingerprint is its two paths' fingerprints mixed, so making an ID reads
-    /// neither path again; swapping the root and the relative path makes another.
-    @Test func anAssetHashesFromItsPathsFingerprints() {
         var seen = Set<UInt64>()
         for root in Self.texts {
             for relative in Self.texts {

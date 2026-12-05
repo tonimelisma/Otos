@@ -356,37 +356,33 @@ struct EnrichmentScheduleTests {
     }
 
     // Validates: ENR-011
-    /// ENR-011 (B2): a readiness deferral set when a row reads `.unknown` is spent when
-    /// the row is probed again. One a pass never reached is dropped when the pass ends —
-    /// left behind, it would be a deadline in the past and the wake delay zero forever.
-    @Test func aPassDropsReadinessDeferralsItDidNotReach() {
-        var schedule = EnrichmentSchedule(retrySchedule: .production)
-        let row = id("stale.arw")
-        schedule.deferReadinessProbe(row, now: start)
-        #expect(schedule.nextWake(after: start) == start.advanced(by: .seconds(1)))
-
-        let passStart = start.advanced(by: .seconds(30))
-        schedule.endPass(at: passStart)
-
-        #expect(schedule.readinessRechecks.isEmpty)
-        #expect(schedule.nextWake(after: passStart) == nil)
-    }
-
-    /// The prune removes only what is behind the pass: a deferral that has not come due
-    /// is live, and it is what the next wake is for.
-    @Test func aPassKeepsReadinessDeferralsThatHaveNotComeDue() {
-        var schedule = EnrichmentSchedule(retrySchedule: .production)
-        let row = id("parked.arw")
-        schedule.deferReadinessProbe(row, now: start)
-        let early = schedule.readinessProbeIsDue(row, now: start.advanced(by: .milliseconds(999)))
+    /// A readiness deferral set when a row reads `.unknown` is spent when the row is probed
+    /// again. A pass's end drops only the deferrals behind it: one that has not come due is
+    /// live and is what the next wake is for, and one the pass never reached is dropped, since
+    /// left behind it would be a deadline in the past and the wake delay zero forever.
+    @Test func aPassEndDropsOnlyTheReadinessDeferralsBehindIt() {
+        var parked = EnrichmentSchedule(retrySchedule: .production)
+        let parkedRow = id("parked.arw")
+        parked.deferReadinessProbe(parkedRow, now: start)
+        let early = parked.readinessProbeIsDue(parkedRow, now: start.advanced(by: .milliseconds(999)))
         #expect(!early)
 
-        schedule.endPass(at: start.advanced(by: .milliseconds(500)))
+        parked.endPass(at: start.advanced(by: .milliseconds(500)))
 
-        #expect(schedule.nextWake(after: start.advanced(by: .milliseconds(500))) == start.advanced(by: .seconds(1)))
-        let due = schedule.readinessProbeIsDue(row, now: start.advanced(by: .seconds(1)))
+        #expect(parked.nextWake(after: start.advanced(by: .milliseconds(500))) == start.advanced(by: .seconds(1)))
+        let due = parked.readinessProbeIsDue(parkedRow, now: start.advanced(by: .seconds(1)))
         #expect(due)
-        #expect(schedule.readinessRechecks.isEmpty)
+        #expect(parked.readinessRechecks.isEmpty)
+
+        var stale = EnrichmentSchedule(retrySchedule: .production)
+        stale.deferReadinessProbe(id("stale.arw"), now: start)
+        #expect(stale.nextWake(after: start) == start.advanced(by: .seconds(1)))
+
+        let passStart = start.advanced(by: .seconds(30))
+        stale.endPass(at: passStart)
+
+        #expect(stale.readinessRechecks.isEmpty)
+        #expect(stale.nextWake(after: passStart) == nil)
     }
 
     // Validates: ENR-011

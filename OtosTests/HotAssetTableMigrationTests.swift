@@ -322,7 +322,16 @@ struct CatalogCompactionTests {
     }
 
     // Validates: APP-090
-    @Test func aCatalogWithFreePagesIsRewrittenOnceAndKeepsItsRows() throws {
+    /// A rewrite is owed when a tenth of the pages and 256 MB are free: a reference catalog with
+    /// 162,334 of 687,016 pages free (23.6 %, 634 MB of 2.8 GB) is owed one, a smaller share or
+    /// fewer bytes are not. A catalog owed one is rewritten once, tells its observer once, keeps
+    /// its rows and passes the integrity check, and the next open finds nothing owed.
+    @Test func aCatalogOwedARewriteIsRewrittenOnceAndKeepsItsRows() throws {
+        let minimum = CatalogStore.compactionMinimumFreeBytes
+        #expect(CatalogStore.compactionOwed(pages: 687_016, freePages: 162_334, pageSize: 4096, minimumFreeBytes: minimum))
+        #expect(!CatalogStore.compactionOwed(pages: 687_016, freePages: 68000, pageSize: 4096, minimumFreeBytes: minimum))
+        #expect(!CatalogStore.compactionOwed(pages: 200_000, freePages: 60000, pageSize: 4096, minimumFreeBytes: minimum))
+
         let (pool, url) = try Self.catalogWithFreePages()
         var told = 0
         let outcome = try CatalogStore.compactIfOwed(pool, fileURL: url, minimumFreeBytes: 0) { told += 1 }
@@ -346,17 +355,6 @@ struct CatalogCompactionTests {
             return
         }
         #expect(told == 1)
-    }
-
-    // Validates: APP-090
-    /// The reference catalog after v71: 162,334 of 687,016 pages free (23.6 %, 634 MB of 2.8 GB),
-    /// which a quarter's rule left in place. A tenth and 256 MB owe it; a smaller share, or
-    /// fewer bytes, do not.
-    @Test func theReferenceFileAfterV71IsOwedItsCompaction() {
-        let minimum = CatalogStore.compactionMinimumFreeBytes
-        #expect(CatalogStore.compactionOwed(pages: 687_016, freePages: 162_334, pageSize: 4096, minimumFreeBytes: minimum))
-        #expect(!CatalogStore.compactionOwed(pages: 687_016, freePages: 68000, pageSize: 4096, minimumFreeBytes: minimum))
-        #expect(!CatalogStore.compactionOwed(pages: 200_000, freePages: 60000, pageSize: 4096, minimumFreeBytes: minimum))
     }
 
     // Validates: APP-090

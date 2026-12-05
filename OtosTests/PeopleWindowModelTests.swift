@@ -239,8 +239,15 @@ struct PeopleWindowModelTests {
         return Model.Walk(performed: performed, mostPeople: mostPeople, failures: failures)
     }
 
+    // The walks' seeds: one in a pull request, four in the weekly run (ADR 0078).
+    #if OTOS_SKIP_WEEKLY_TESTS
+        nonisolated static let walkSeeds: [UInt64] = [11]
+    #else
+        nonisolated static let walkSeeds: [UInt64] = [11, 12, 13, 14]
+    #endif
+
     // Validates: APP-072
-    @Test(arguments: [11, 12, 13, 14] as [UInt64])
+    @Test(arguments: walkSeeds)
     func theWindowsActsFollowTheModel(seed: UInt64) async throws {
         let walk = try await walk(seed: seed, steps: 50)
         // The walk compared the window's acts on people, not an empty catalog.

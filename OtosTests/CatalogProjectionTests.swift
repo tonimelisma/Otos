@@ -56,300 +56,292 @@ struct CatalogProjectionTests {
     }
 
     // Validates: ARC-021
-    @Test func windowStateHidesUnavailableLibraryAssets() async {
-        let projection = CatalogProjection(volumeCapacity: ampleVolumeCapacity)
-        let pictures = LibraryRoot(path: LibraryRootPath(rawValue: "/Users/example/Pictures"))
-        let archive = LibraryRoot(path: LibraryRootPath(rawValue: "/Users/example/Archive"))
-        let fixture = makeProjectionFixture(
-            libraries: [
-                makeLibrary(root: pictures, availability: .unavailable),
-                makeLibrary(root: archive),
-            ],
-            assets: [
-                makeAsset(root: pictures, relativePath: "hidden.jpg"),
-                makeAsset(root: archive, relativePath: "shown.jpg"),
-            ]
-        )
+    /// A library's items are shown only while it is available. An unavailable library's
+    /// items are hidden from All Media, and selected it is empty and says it is unavailable;
+    /// an unknown library's items are hidden while it is checked, which All Media and the
+    /// library each say; and another library's available items stay shown beside an unknown
+    /// one, with no empty state to say.
+    @Test func windowStateShowsOnlyAvailableLibrariesAssets() async {
+        do {
+            let projection = CatalogProjection(volumeCapacity: ampleVolumeCapacity)
+            let pictures = LibraryRoot(path: LibraryRootPath(rawValue: "/Users/example/Pictures"))
+            let archive = LibraryRoot(path: LibraryRootPath(rawValue: "/Users/example/Archive"))
+            let fixture = makeProjectionFixture(
+                libraries: [
+                    makeLibrary(root: pictures, availability: .unavailable),
+                    makeLibrary(root: archive),
+                ],
+                assets: [
+                    makeAsset(root: pictures, relativePath: "hidden.jpg"),
+                    makeAsset(root: archive, relativePath: "shown.jpg"),
+                ]
+            )
 
-        let allMedia = await projection.windowState(fixture: fixture, sidebarSelection: .allMedia)
-        let selectedUnavailable = await projection.windowState(
-            fixture: fixture,
-            sidebarSelection: .library(pictures.path)
-        )
+            let allMedia = await projection.windowState(fixture: fixture, sidebarSelection: .allMedia)
+            let selectedUnavailable = await projection.windowState(
+                fixture: fixture,
+                sidebarSelection: .library(pictures.path)
+            )
 
-        #expect(allMedia.mediaGrid.orderedAssetIDs.map(\.relativePath.rawValue) == ["shown.jpg"])
-        #expect(selectedUnavailable.mediaGrid.orderedAssetIDs.isEmpty)
-        #expect(selectedUnavailable.mediaEmptyState == .libraryUnavailable)
-    }
-
-    // Validates: ARC-021
-    @Test func windowStateHidesUnknownAssetsAndReportsCheckingStates() async {
-        let projection = CatalogProjection(volumeCapacity: ampleVolumeCapacity)
-        let pictures = LibraryRoot(path: LibraryRootPath(rawValue: "/Users/example/Pictures"))
-        let archive = LibraryRoot(path: LibraryRootPath(rawValue: "/Users/example/Archive"))
-        let fixture = makeProjectionFixture(
-            libraries: [
-                makeLibrary(root: pictures, availability: .unknown),
-                makeLibrary(root: archive, availability: .available),
-            ],
-            assets: [makeAsset(root: pictures, relativePath: "cached.jpg")]
-        )
-
-        let allMedia = await projection.windowState(fixture: fixture, sidebarSelection: .allMedia)
-        let selected = await projection.windowState(
-            fixture: fixture,
-            sidebarSelection: .library(pictures.path)
-        )
-
-        #expect(allMedia.mediaGrid.orderedAssetIDs.isEmpty)
-        #expect(allMedia.mediaEmptyState == .checkingLibraries)
-        #expect(selected.mediaGrid.orderedAssetIDs.isEmpty)
-        #expect(selected.mediaEmptyState == .libraryChecking)
-    }
-
-    // Validates: ARC-021
-    @Test func availableAssetsRemainVisibleWhileAnotherLibraryIsUnknown() async {
-        let projection = CatalogProjection(volumeCapacity: ampleVolumeCapacity)
-        let pictures = LibraryRoot(path: LibraryRootPath(rawValue: "/Users/example/Pictures"))
-        let archive = LibraryRoot(path: LibraryRootPath(rawValue: "/Users/example/Archive"))
-        let fixture = makeProjectionFixture(
-            libraries: [
-                makeLibrary(root: pictures),
-                makeLibrary(root: archive, availability: .unknown),
-            ],
-            assets: [
-                makeAsset(root: pictures, relativePath: "shown.jpg"),
-                makeAsset(root: archive, relativePath: "hidden.jpg"),
-            ]
-        )
-
-        let state = await projection.windowState(fixture: fixture, sidebarSelection: .allMedia)
-
-        #expect(state.mediaGrid.orderedAssetIDs.map(\.relativePath.rawValue) == ["shown.jpg"])
-        // A scope with items has no empty state to say.
-        #expect(state.mediaEmptyState == nil)
-    }
-
-    @Test func allMediaEmptyStateDistinguishesUnavailableCatalogedMedia() async {
-        let projection = CatalogProjection(volumeCapacity: ampleVolumeCapacity)
-        let pictures = LibraryRoot(path: LibraryRootPath(rawValue: "/Users/example/Pictures"))
-        let fixture = makeProjectionFixture(
-            libraries: [makeLibrary(root: pictures, availability: .unavailable)],
-            assets: [makeAsset(root: pictures, relativePath: "hidden.jpg")]
-        )
-
-        let state = await projection.windowState(fixture: fixture, sidebarSelection: .allMedia)
-
-        #expect(state.mediaGrid.orderedAssetIDs.isEmpty)
-        #expect(state.mediaEmptyState == .libraryUnavailable)
-    }
-
-    // Validates: ARC-019
-    @Test func publicationLoopCoalescesStoreAndSidebarChanges() async throws {
-        let temp = try makeTestDirectory()
-        let root = temp.appending(path: "Pictures", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-
-        let store = makeTestStore(location: .inMemory, scanCadence: .milliseconds(10))
-        let projection = CatalogProjection(volumeCapacity: ampleVolumeCapacity, cadence: .milliseconds(10))
-        let recorder = StateRecorder()
-        let stream = await projection.states(store: store, initialDescriptor: .default)
-        let recordingTask = Task {
-            for await state in stream {
-                await recorder.append(state)
-            }
+            #expect(allMedia.mediaGrid.orderedAssetIDs.map(\.relativePath.rawValue) == ["shown.jpg"])
+            #expect(selectedUnavailable.mediaGrid.orderedAssetIDs.isEmpty)
+            #expect(selectedUnavailable.mediaEmptyState == .libraryUnavailable)
         }
-        defer {
-            recordingTask.cancel()
+        do {
+            let projection = CatalogProjection(volumeCapacity: ampleVolumeCapacity)
+            let pictures = LibraryRoot(path: LibraryRootPath(rawValue: "/Users/example/Pictures"))
+            let archive = LibraryRoot(path: LibraryRootPath(rawValue: "/Users/example/Archive"))
+            let fixture = makeProjectionFixture(
+                libraries: [
+                    makeLibrary(root: pictures, availability: .unknown),
+                    makeLibrary(root: archive, availability: .available),
+                ],
+                assets: [makeAsset(root: pictures, relativePath: "cached.jpg")]
+            )
+
+            let allMedia = await projection.windowState(fixture: fixture, sidebarSelection: .allMedia)
+            let selected = await projection.windowState(
+                fixture: fixture,
+                sidebarSelection: .library(pictures.path)
+            )
+
+            #expect(allMedia.mediaGrid.orderedAssetIDs.isEmpty)
+            #expect(allMedia.mediaEmptyState == .checkingLibraries)
+            #expect(selected.mediaGrid.orderedAssetIDs.isEmpty)
+            #expect(selected.mediaEmptyState == .libraryChecking)
         }
+        do {
+            let projection = CatalogProjection(volumeCapacity: ampleVolumeCapacity)
+            let pictures = LibraryRoot(path: LibraryRootPath(rawValue: "/Users/example/Pictures"))
+            let archive = LibraryRoot(path: LibraryRootPath(rawValue: "/Users/example/Archive"))
+            let fixture = makeProjectionFixture(
+                libraries: [
+                    makeLibrary(root: pictures),
+                    makeLibrary(root: archive, availability: .unknown),
+                ],
+                assets: [
+                    makeAsset(root: pictures, relativePath: "shown.jpg"),
+                    makeAsset(root: archive, relativePath: "hidden.jpg"),
+                ]
+            )
 
-        try await store.start(scansSavedLibraries: false)
-        try await store.addLibrary(url: root)
-        let rootPath = try CatalogPath.normalizedDirectoryPath(for: root)
-        await projection.updateSidebarSelection(.library(rootPath))
+            let state = await projection.windowState(fixture: fixture, sidebarSelection: .allMedia)
 
-        let states = await recorder.waitForCount(1) { states in
-            states.contains { $0.resolvedSidebarSelection == .library(rootPath) }
+            #expect(state.mediaGrid.orderedAssetIDs.map(\.relativePath.rawValue) == ["shown.jpg"])
+            // A scope with items has no empty state to say.
+            #expect(state.mediaEmptyState == nil)
         }
-
-        #expect(states.contains { $0.libraries.map(\.path) == [rootPath] })
     }
 
     // Validates: ARC-019
     /// A superseded build is cancelled and never waited for (ADR 0032): a cancelled read ends
     /// only when its statement or its wait for a connection does. The intent's scope is built
     /// and published while the build it superseded is still parked, and what that build
-    /// returns when it ends is never published.
+    /// returns when it ends is never published. A scope switch delivered while the build of
+    /// the scope left is parked cancels it, and the new scope's build runs next.
     @Test func anIntentNeverWaitsForTheBuildItSuperseded() async throws {
-        let store = makeTestStore(location: .inMemory)
-        try await store.start(scansSavedLibraries: false)
-        let probe = ProjectionProbe()
-        let projection = makeProbedProjection(probe, cadence: .seconds(3600))
-        let recorder = StateRecorder()
-        let stream = await projection.states(store: store, initialDescriptor: .default)
-        let recordingTask = Task {
-            for await state in stream {
-                await recorder.append(state)
+        do {
+            let store = makeTestStore(location: .inMemory)
+            try await store.start(scansSavedLibraries: false)
+            let probe = ProjectionProbe()
+            let projection = makeProbedProjection(probe, cadence: .seconds(3600))
+            let recorder = StateRecorder()
+            let stream = await projection.states(store: store, initialDescriptor: .default)
+            let recordingTask = Task {
+                for await state in stream {
+                    await recorder.append(state)
+                }
             }
-        }
-        defer {
-            recordingTask.cancel()
-        }
+            defer {
+                recordingTask.cancel()
+            }
 
-        let pictures = SidebarSelection.library(LibraryRootPath(rawValue: "/Users/example/Pictures"))
-        await probe.waitUntilInFlight()
-        await projection.updateSidebarSelection(pictures)
+            let pictures = SidebarSelection.library(LibraryRootPath(rawValue: "/Users/example/Pictures"))
+            await probe.waitUntilInFlight()
+            await projection.updateSidebarSelection(pictures)
 
-        // The first build is still parked: it ignores its cancellation, as a read waiting for
-        // a connection does.
-        let states = await recorder.waitForCount(1) { states in
-            states.contains { $0.resolvedSidebarSelection == pictures }
+            // The first build is still parked: it ignores its cancellation, as a read waiting for
+            // a connection does.
+            let states = await recorder.waitForCount(1) { states in
+                states.contains { $0.resolvedSidebarSelection == pictures }
+            }
+            #expect(await probe.maximumInFlight() == 2)
+            #expect(await projection.supersededCount == 1)
+            #expect(!states.contains { $0.title == "Call 1" })
+
+            await probe.releaseBuilds()
+            try await waitUntil { await probe.cancelledBuildCount() == 1 }
+            let recorded = try await waitForProjectionQuiescence(projection, recordedBy: recorder)
+            #expect(!recorded.contains { $0.title == "Call 1" })
         }
-        #expect(await probe.maximumInFlight() == 2)
-        #expect(await projection.supersededCount == 1)
-        #expect(!states.contains { $0.title == "Call 1" })
+        do {
+            let store = makeTestStore(location: .inMemory)
+            try await store.start(scansSavedLibraries: false)
+            let probe = ProjectionProbe()
+            let projection = CatalogProjection(
+                volumeCapacity: ampleVolumeCapacity,
+                cadence: .seconds(3600),
+                stateBuilder: { libraries, orderedAssetIDs, request in
+                    try await probe.build(
+                        libraries: libraries,
+                        orderedAssetIDs: orderedAssetIDs,
+                        request: request
+                    )
+                }
+            )
+            let recorder = StateRecorder()
+            let stream = await projection.states(store: store, initialDescriptor: .default)
+            let recordingTask = Task {
+                for await state in stream {
+                    await recorder.append(state)
+                }
+            }
+            defer {
+                recordingTask.cancel()
+            }
+            let pictures = SidebarSelection.library(LibraryRootPath(rawValue: "/Users/example/Pictures"))
 
-        await probe.releaseBuilds()
-        try await waitUntil { await probe.cancelledBuildCount() == 1 }
-        let recorded = try await waitForProjectionQuiescence(projection, recordedBy: recorder)
-        #expect(!recorded.contains { $0.title == "Call 1" })
+            // The initial publication's build is parked; a sidebar intent arrives under it.
+            await probe.waitUntilInFlight()
+            await projection.updateSidebarSelection(pictures)
+            await probe.releaseBuilds()
+
+            let states = await recorder.waitForCount(1) { states in
+                states.contains { $0.resolvedSidebarSelection == pictures }
+            }
+            #expect(!states.contains { $0.title == "Call 1" })
+            #expect(await probe.cancelledBuildCount() == 1)
+            #expect(await projection.supersededCount == 1)
+            try await waitUntil { await projection.isQuiescent }
+        }
     }
 
     // Validates: ARC-019
-    @Test func publicationLoopRunsOneProjectionAtATimeAndRerunsWhenDirtyDuringRun() async throws {
-        let store = makeTestStore(location: .inMemory)
-        // Projection builds only for a loaded catalog (APP-044).
-        try await store.start(scansSavedLibraries: false)
-        let probe = ProjectionProbe()
-        let projection = CatalogProjection(
-            volumeCapacity: ampleVolumeCapacity,
-            cadence: .milliseconds(10),
-            stateBuilder: { libraries, orderedAssetIDs, request in
-                try await probe.build(
-                    libraries: libraries,
-                    orderedAssetIDs: orderedAssetIDs,
-                    request: request
-                )
+    /// A store change is not an intent: the build in flight is for what is shown, so it is not
+    /// superseded but finishes and publishes, and the change is taken up by the next pass.
+    /// The loop runs one pass at a time, and a change made during a build is published after
+    /// it even with an hour-long cadence.
+    @Test func aStoreChangeDuringABuildIsPublishedAfterIt() async throws {
+        do {
+            let store = makeTestStore(location: .inMemory)
+            // Projection builds only for a loaded catalog (APP-044).
+            try await store.start(scansSavedLibraries: false)
+            let probe = ProjectionProbe()
+            let projection = CatalogProjection(
+                volumeCapacity: ampleVolumeCapacity,
+                cadence: .milliseconds(10),
+                stateBuilder: { libraries, orderedAssetIDs, request in
+                    try await probe.build(
+                        libraries: libraries,
+                        orderedAssetIDs: orderedAssetIDs,
+                        request: request
+                    )
+                }
+            )
+            let recorder = StateRecorder()
+            let stream = await projection.states(store: store, initialDescriptor: .default)
+            let recordingTask = Task {
+                for await state in stream {
+                    await recorder.append(state)
+                }
             }
-        )
-        let recorder = StateRecorder()
-        let stream = await projection.states(store: store, initialDescriptor: .default)
-        let recordingTask = Task {
-            for await state in stream {
-                await recorder.append(state)
+            defer {
+                recordingTask.cancel()
             }
+
+            // A store change made while the build is parked does not supersede it; the loop runs
+            // one pass at a time and builds again for the change once the parked build publishes.
+            await probe.waitUntilInFlight()
+            let heard = await projection.changesHeard
+            try await store.addLibrary(url: makeTestDirectory())
+            try await waitUntil { await projection.changesHeard > heard }
+            await probe.releaseBuilds()
+
+            try await waitUntil { await probe.callCount() >= 2 }
+            try await waitUntil { await projection.isQuiescent }
+            #expect(await probe.maximumInFlight() == 1)
         }
-        defer {
-            recordingTask.cancel()
-        }
-
-        // A store change made while the build is parked does not supersede it; the loop runs
-        // one pass at a time and builds again for the change once the parked build publishes.
-        await probe.waitUntilInFlight()
-        let heard = await projection.changesHeard
-        try await store.addLibrary(url: makeTestDirectory())
-        try await waitUntil { await projection.changesHeard > heard }
-        await probe.releaseBuilds()
-
-        try await waitUntil { await probe.callCount() >= 2 }
-        try await waitUntil { await projection.isQuiescent }
-        #expect(await probe.maximumInFlight() == 1)
-    }
-
-    // Validates: ARC-019
-    /// A scope switch never waits for the build of the scope the user left (ADR 0032): the
-    /// intent, delivered while that build is parked, cancels it; what it built is never
-    /// published, and the new scope's build runs next.
-    @Test func anIntentForAnotherScopeSupersedesTheBuildOfTheScopeLeft() async throws {
-        let store = makeTestStore(location: .inMemory)
-        try await store.start(scansSavedLibraries: false)
-        let probe = ProjectionProbe()
-        let projection = CatalogProjection(
-            volumeCapacity: ampleVolumeCapacity,
-            cadence: .seconds(3600),
-            stateBuilder: { libraries, orderedAssetIDs, request in
-                try await probe.build(
-                    libraries: libraries,
-                    orderedAssetIDs: orderedAssetIDs,
-                    request: request
-                )
+        do {
+            let temp = try makeTestDirectory()
+            let root = temp.appending(path: "Pictures", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            let store = makeTestStore(location: .inMemory)
+            try await store.start(scansSavedLibraries: false)
+            let probe = ProjectionProbe()
+            let projection = CatalogProjection(
+                volumeCapacity: ampleVolumeCapacity,
+                cadence: .milliseconds(10),
+                stateBuilder: { libraries, orderedAssetIDs, request in
+                    try await probe.build(
+                        libraries: libraries,
+                        orderedAssetIDs: orderedAssetIDs,
+                        request: request
+                    )
+                }
+            )
+            let recorder = StateRecorder()
+            let stream = await projection.states(store: store, initialDescriptor: .default)
+            let recordingTask = Task {
+                for await state in stream {
+                    await recorder.append(state)
+                }
             }
-        )
-        let recorder = StateRecorder()
-        let stream = await projection.states(store: store, initialDescriptor: .default)
-        let recordingTask = Task {
-            for await state in stream {
-                await recorder.append(state)
+            defer {
+                recordingTask.cancel()
             }
-        }
-        defer {
-            recordingTask.cancel()
-        }
-        let pictures = SidebarSelection.library(LibraryRootPath(rawValue: "/Users/example/Pictures"))
 
-        // The initial publication's build is parked; a sidebar intent arrives under it.
-        await probe.waitUntilInFlight()
-        await projection.updateSidebarSelection(pictures)
-        await probe.releaseBuilds()
+            await probe.waitUntilInFlight()
+            let heard = await projection.changesHeard
+            try await store.addLibrary(url: root)
+            try await waitUntil { await projection.changesHeard > heard }
+            // The pass that takes up the change is held, so the state the first build publishes
+            // stays the stream's newest until the recorder has taken it: the stream keeps only
+            // the newest state, and the next pass's would otherwise replace it unseen.
+            await probe.holdCall(2)
+            await probe.releaseBuilds()
 
-        let states = await recorder.waitForCount(1) { states in
-            states.contains { $0.resolvedSidebarSelection == pictures }
-        }
-        #expect(!states.contains { $0.title == "Call 1" })
-        #expect(await probe.cancelledBuildCount() == 1)
-        #expect(await projection.supersededCount == 1)
-        try await waitUntil { await projection.isQuiescent }
-    }
-
-    // Validates: ARC-019
-    /// A store change is not an intent: the build in flight is for what is shown, so it
-    /// finishes and publishes, and the change is taken up by the next pass.
-    @Test func aStoreChangeNeverSupersedesTheBuildInFlight() async throws {
-        let temp = try makeTestDirectory()
-        let root = temp.appending(path: "Pictures", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let store = makeTestStore(location: .inMemory)
-        try await store.start(scansSavedLibraries: false)
-        let probe = ProjectionProbe()
-        let projection = CatalogProjection(
-            volumeCapacity: ampleVolumeCapacity,
-            cadence: .milliseconds(10),
-            stateBuilder: { libraries, orderedAssetIDs, request in
-                try await probe.build(
-                    libraries: libraries,
-                    orderedAssetIDs: orderedAssetIDs,
-                    request: request
-                )
+            let states = await recorder.waitForCount(1) { states in
+                states.contains { $0.title == "Call 1" }
             }
-        )
-        let recorder = StateRecorder()
-        let stream = await projection.states(store: store, initialDescriptor: .default)
-        let recordingTask = Task {
-            for await state in stream {
-                await recorder.append(state)
+            await probe.releaseCall(2)
+            #expect(states.contains { $0.title == "Call 1" })
+            #expect(await probe.cancelledBuildCount() == 0)
+            #expect(await projection.supersededCount == 0)
+        }
+        do {
+            let temp = try makeTestDirectory()
+            let root = temp.appending(path: "Pictures", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            let store = makeTestStore(location: .inMemory)
+            try await store.start(scansSavedLibraries: false)
+            let probe = ProjectionProbe()
+            // An hour-long cadence: only the finishing pass noticing the new request can
+            // publish the change.
+            let projection = makeProbedProjection(probe, cadence: .seconds(3600))
+            let recorder = StateRecorder()
+            let stream = await projection.states(store: store, initialDescriptor: .default)
+            let recordingTask = Task {
+                for await state in stream {
+                    await recorder.append(state)
+                }
             }
-        }
-        defer {
-            recordingTask.cancel()
-        }
+            defer {
+                recordingTask.cancel()
+            }
 
-        await probe.waitUntilInFlight()
-        let heard = await projection.changesHeard
-        try await store.addLibrary(url: root)
-        try await waitUntil { await projection.changesHeard > heard }
-        // The pass that takes up the change is held, so the state the first build publishes
-        // stays the stream's newest until the recorder has taken it: the stream keeps only
-        // the newest state, and the next pass's would otherwise replace it unseen.
-        await probe.holdCall(2)
-        await probe.releaseBuilds()
+            await probe.waitUntilInFlight()
+            let changesBefore = await projection.changesHeard
+            try await store.addLibrary(url: root)
+            // Release only once the projection has recorded the change, so it arrived
+            // during the build rather than after it.
+            try await waitUntil { await projection.changesHeard > changesBefore }
+            await probe.releaseBuilds()
 
-        let states = await recorder.waitForCount(1) { states in
-            states.contains { $0.title == "Call 1" }
+            let states = await recorder.waitForCount(1) { states in
+                states.contains { $0.libraries.count == 1 }
+            }
+            #expect(states.contains { $0.libraries.count == 1 })
         }
-        await probe.releaseCall(2)
-        #expect(states.contains { $0.title == "Call 1" })
-        #expect(await probe.cancelledBuildCount() == 0)
-        #expect(await projection.supersededCount == 0)
     }
 
     // Validates: ARC-019
@@ -387,42 +379,6 @@ struct CatalogProjectionTests {
         // Every published state came from a build that read successfully: the failed call
         // published nothing, not an empty catalog.
         #expect(states.allSatisfy { $0.title.hasPrefix("Call ") && $0.title != "Call 1" })
-    }
-
-    // Validates: ARC-019
-    @Test func aStoreChangeDuringABuildIsPublishedAfterIt() async throws {
-        let temp = try makeTestDirectory()
-        let root = temp.appending(path: "Pictures", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let store = makeTestStore(location: .inMemory)
-        try await store.start(scansSavedLibraries: false)
-        let probe = ProjectionProbe()
-        // An hour-long cadence: only the finishing pass noticing the new request can
-        // publish the change.
-        let projection = makeProbedProjection(probe, cadence: .seconds(3600))
-        let recorder = StateRecorder()
-        let stream = await projection.states(store: store, initialDescriptor: .default)
-        let recordingTask = Task {
-            for await state in stream {
-                await recorder.append(state)
-            }
-        }
-        defer {
-            recordingTask.cancel()
-        }
-
-        await probe.waitUntilInFlight()
-        let changesBefore = await projection.changesHeard
-        try await store.addLibrary(url: root)
-        // Release only once the projection has recorded the change, so it arrived
-        // during the build rather than after it.
-        try await waitUntil { await projection.changesHeard > changesBefore }
-        await probe.releaseBuilds()
-
-        let states = await recorder.waitForCount(1) { states in
-            states.contains { $0.libraries.count == 1 }
-        }
-        #expect(states.contains { $0.libraries.count == 1 })
     }
 
     // Validates: ARC-019

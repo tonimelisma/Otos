@@ -141,6 +141,13 @@ struct VideoEditCompositionTests {
         ("half turn", CGAffineTransform(a: -1, b: 0, c: 0, d: -1, tx: 160, ty: 96)),
     ]
 
+    // The turns a run checks: one in a pull request, every one in the weekly run (ADR 0078).
+    #if OTOS_SKIP_WEEKLY_TESTS
+        nonisolated static let testedTurns = [recordedTurns[0].name]
+    #else
+        nonisolated static let testedTurns = recordedTurns.map(\.name)
+    #endif
+
     /// A 160×96 SDR clip whose track carries `transform`. Its picture is a diagonal ramp,
     /// which every turn or flip but the right one changes.
     private static func turnedClip(_ transform: CGAffineTransform) async throws -> URL {
@@ -187,31 +194,24 @@ struct VideoEditCompositionTests {
     private static let neutralDifference = 0.02
 
     // Validates: APP-099
+    /// A turned recording's edit is upright everywhere it is drawn: the composed frame, the
+    /// poster and the export each match the frame AVFoundation displays.
     @Test(
-        "A video recorded on its side is drawn upright through its edit, as AVFoundation displays it",
-        arguments: recordedTurns.map(\.name)
+        "A video recorded on its side is drawn, postered and exported upright through its edit",
+        arguments: testedTurns
     )
-    func turnedRecordingIsComposedUpright(turn: String) async throws {
+    func turnedRecordingIsComposedPosteredAndExportedUpright(turn: String) async throws {
         let transform = try #require(Self.recordedTurns.first { $0.name == turn }?.transform)
         let url = try await Self.turnedClip(transform)
+        let recipe = EditRecipe(exposure: 0.01)
         let upright = try await Self.uprightFrame(url, at: 0.5)
-        let composed = try await Self.frame(url, recipe: EditRecipe(exposure: 0.01))
+        let composed = try await Self.frame(url, recipe: recipe)
         let difference = try #require(
             try Self.difference(upright, composed),
             "composed \(composed.width)×\(composed.height), upright \(upright.width)×\(upright.height)"
         )
         #expect(difference < Self.neutralDifference, "\(turn): differs from the upright frame by \(difference)")
-    }
 
-    // Validates: APP-099
-    @Test(
-        "An edited video recorded on its side has an upright poster and exports upright",
-        arguments: recordedTurns.map(\.name)
-    )
-    func turnedRecordingPostersAndExportsUpright(turn: String) async throws {
-        let transform = try #require(Self.recordedTurns.first { $0.name == turn }?.transform)
-        let url = try await Self.turnedClip(transform)
-        let recipe = EditRecipe(exposure: 0.01)
         let first = try await Self.uprightFrame(url, at: 0)
         let poster = try #require(try await VideoEditComposition.poster(of: url, recipe: recipe, longEdge: 256))
         let posterDifference = try #require(try Self.difference(first, poster))
@@ -220,8 +220,7 @@ struct VideoEditCompositionTests {
         let output = try makeTestDirectory().appending(path: "turned-edited.mov")
         try await MediaFileWriter.writeVideo(url, recipe: recipe, removingLocation: false, to: output)
         let exported = try await Self.uprightFrame(output, at: 0.5)
-        let middle = try await Self.uprightFrame(url, at: 0.5)
-        let exportDifference = try #require(try Self.difference(middle, exported))
+        let exportDifference = try #require(try Self.difference(upright, exported))
         #expect(exportDifference < Self.neutralDifference, "\(turn): the export differs by \(exportDifference)")
     }
 

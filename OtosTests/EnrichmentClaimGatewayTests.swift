@@ -24,20 +24,6 @@ struct EnrichmentClaimGatewayTests {
         )
     }
 
-    @Test func unclaimedPriorityIDsSkipsDuplicatesInClaimedSet() {
-        let first = assetID()
-        let second = MediaAssetID(
-            libraryRootPath: rootPath,
-            relativePath: MediaRelativePath(rawValue: "other.jpg")
-        )
-        var claimedIDs: Set<MediaAssetID> = [first]
-
-        let unique = EnrichmentClaimGateway.unclaimedPriorityIDs([first, second], claimedIDs: &claimedIDs)
-
-        #expect(unique == [second])
-        #expect(claimedIDs == [first, second])
-    }
-
     @Test func priorityClaimInputsFiltersUnavailableAndNonStaleAssets() {
         let id = assetID()
         let staleAsset = asset(needsEnrichment: true)

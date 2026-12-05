@@ -9,9 +9,15 @@ import Testing
 /// current and the original is the file it was rendered from.
 @Suite(.testScope)
 struct CatalogStoreEditRecipeTests {
+    /// Saving neutral on an unedited photo changes nothing; each saved recipe increments its
+    /// revision and reports the one it replaced; saving the same recipe again saves nothing.
     @Test func savingARecipeIncrementsItsRevisionAndReportsTheOneItReplaced() async throws {
         try await withEditableLibrary(fileCount: 1) { library in
             let id = library.ids[0]
+            #expect(try await library.store.windowReads.editRecipe(for: id) == nil)
+            let neutral = try await library.store.setEditRecipe(.neutral, for: id)
+            #expect(neutral.exists)
+            #expect(neutral.saved == nil)
             #expect(try await library.store.windowReads.editRecipe(for: id) == nil)
 
             let first = try await library.store.setEditRecipe(EditRecipe(exposure: 1), for: id)
@@ -63,15 +69,6 @@ struct CatalogStoreEditRecipeTests {
         await store.shutdown()
     }
 
-    @Test func savingNeutralOnAnUneditedPhotoChangesNothing() async throws {
-        try await withEditableLibrary(fileCount: 1) { library in
-            let result = try await library.store.setEditRecipe(.neutral, for: library.ids[0])
-            #expect(result.exists)
-            #expect(result.saved == nil)
-            #expect(try await library.store.windowReads.editRecipe(for: library.ids[0]) == nil)
-        }
-    }
-
     @Test func productsOfTheCurrentRevisionArePromotedAndShownByTheTile() async throws {
         try await withEditableLibrary(fileCount: 1) { library in
             let id = library.ids[0]
@@ -94,10 +91,21 @@ struct CatalogStoreEditRecipeTests {
     }
 
     // Validates: APP-046
-    @Test func productsOfASupersededRevisionAreRefusedAndDiscarded() async throws {
+    /// Products rendered from a file that has since changed are refused; products of a
+    /// superseded revision are refused and their staged files discarded, and nothing is
+    /// recorded as rendered.
+    @Test func staleProductsAreRefusedAndDiscarded() async throws {
         try await withEditableLibrary(fileCount: 1) { library in
             let id = library.ids[0]
             let first = try await library.store.setEditRecipe(EditRecipe(exposure: 1), for: id)
+            let saved = try #require(first.saved)
+            var changedFile = first
+            changedFile.sourceSize = (changedFile.sourceSize ?? 0) + 1
+            let appliedFromChangedFile = try await library.store.applyRenderedEditProducts(
+                stagedProducts(for: id, revision: saved.revision, result: changedFile, in: library.thumbnailDirectory)
+            )
+            #expect(!appliedFromChangedFile)
+
             _ = try await library.store.setEditRecipe(EditRecipe(exposure: 2), for: id)
             let stale = try await stagedProducts(for: id, revision: 1, result: first, in: library.thumbnailDirectory)
 
@@ -111,22 +119,6 @@ struct CatalogStoreEditRecipeTests {
             }
             let detail = try #require(try await library.store.windowReads.mediaTileDetails(for: [id])[id])
             #expect(detail.renderedRevision == 0)
-        }
-    }
-
-    // Validates: APP-046
-    @Test func productsRenderedFromAFileThatHasSinceChangedAreRefused() async throws {
-        try await withEditableLibrary(fileCount: 1) { library in
-            let id = library.ids[0]
-            var result = try await library.store.setEditRecipe(EditRecipe(exposure: 1), for: id)
-            let saved = try #require(result.saved)
-            result.sourceSize = (result.sourceSize ?? 0) + 1
-
-            let applied = try await library.store.applyRenderedEditProducts(
-                stagedProducts(for: id, revision: saved.revision, result: result, in: library.thumbnailDirectory)
-            )
-
-            #expect(!applied)
         }
     }
 

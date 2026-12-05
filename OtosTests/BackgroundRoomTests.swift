@@ -88,16 +88,6 @@ struct BackgroundRoomTests {
     }
 
     // Validates: ENR-033
-    /// A kind the conditions do not hold starts at once, beside a held one: at warning a
-    /// description starts while text reading waits.
-    @Test func anOpenKindDoesNotWaitBesideAHeldOne() async throws {
-        let room = BackgroundRoom(conditions: Self.warning)
-        try await room.untilOpen(for: .description)
-        #expect(room.counts.admitted[.description] == 1)
-        #expect(room.hold(for: .textReading) == .memoryWarning)
-    }
-
-    // Validates: ENR-033
     /// A held room grants only the load the view needs; the others start, each once, in
     /// their order, in the step that opens it (ADR 0055, ADR 0057).
     @Test func aHeldRoomGrantsOnlyTheWantedHeavyLoad() async throws {
@@ -418,8 +408,12 @@ struct BackgroundRoomTests {
     }
 
     // Validates: ENR-033
-    /// The source and the kernel disagree: the kernel's current level wins, either way.
-    @Test func theKernelsLevelWinsOverTheSourcesReport() {
+    /// A source report is read against the kernel. When they disagree, the kernel's current
+    /// level wins, either way. A report is a doorbell: a held waiter starts in the report's
+    /// step when the kernel's level it reads is normal, with no look on time. A kernel that
+    /// cannot be read changes nothing: the level held stays, and the source's report is the
+    /// level then.
+    @Test func aSourceReportIsReadAgainstTheKernel() async throws {
         let kernel = ScriptedKernel(.normal)
         let room = BackgroundRoom(memory: kernel.reader)
         room.sourceReported(.warning)
@@ -430,14 +424,7 @@ struct BackgroundRoomTests {
         room.sourceReported(.normal)
         #expect(room.conditions.memory == .warning)
         #expect(room.hold(for: .download) == .memoryWarning)
-    }
 
-    // Validates: ENR-033
-    /// A source report is a doorbell: a held waiter starts in the report's step when the
-    /// kernel's level it reads is normal, with no look on time.
-    @Test func aSourceReportReadsTheKernelAndOpensTheRoomInItsStep() async throws {
-        let kernel = ScriptedKernel(.warning)
-        let room = BackgroundRoom(memory: kernel.reader)
         let waiter = Task { try await room.untilOpen(for: .heavyLoad) }
         try await waitUntil { room.counts.waiting[.heavyLoad] == 1 }
         let reads = room.kernelReads
@@ -446,17 +433,12 @@ struct BackgroundRoomTests {
         #expect(room.kernelReads == reads + 1)
         try await waiter.value
         #expect(room.counts.admitted[.heavyLoad] == 1)
-    }
 
-    // Validates: ENR-033
-    /// A kernel that cannot be read changes nothing: the level held stays, and the source's
-    /// report is the level then.
-    @Test func anUnreadKernelLeavesTheLevelToTheSource() {
-        let kernel = ScriptedKernel(nil)
-        let room = BackgroundRoom(conditions: Self.warning, memory: kernel.reader)
-        #expect(room.hold(for: .download) == .memoryWarning)
-        room.sourceReported(.normal)
-        #expect(room.hold(for: .download) == nil)
+        let unread = ScriptedKernel(nil)
+        let heldRoom = BackgroundRoom(conditions: Self.warning, memory: unread.reader)
+        #expect(heldRoom.hold(for: .download) == .memoryWarning)
+        heldRoom.sourceReported(.normal)
+        #expect(heldRoom.hold(for: .download) == nil)
     }
 
     // Validates: ENR-033

@@ -14,54 +14,58 @@ import Testing
 @Suite(.testScope)
 @MainActor
 struct EditOpenFailureTests {
+    /// What opens a photo again once its failed open is watched.
+    enum Reopening: CaseIterable, Sendable {
+        /// A file event for the photo, which reaches the window as a publication whose rows
+        /// changed (`detailRefreshGeneration`).
+        case fileEvent
+        /// A change at the original's path with no catalog change, as when a volume is
+        /// mounted again.
+        case changeAtThePath
+        /// One of the photo's target writers, here opening it in the loupe.
+        case targetRefresh
+    }
+
     // Validates: APP-046, APP-055
-    @Test func aFailedOpenSaysTheOriginalIsUnreadableAndTheNextFileEventOpensIt() async throws {
+    /// A failed open says the original is unreadable and offers nothing to edit; the next
+    /// file event, a change at the original's path (which publishes no catalog change) or a
+    /// target refresh opens it, since the refresh holds only for a target that is open or
+    /// opening.
+    @Test(arguments: Reopening.allCases)
+    func aFailedOpenSaysTheOriginalIsUnreadableAndTheNextSignalOpensIt(_ reopening: Reopening) async throws {
         try await withEditableLibrary(fileCount: 1) { library in
-            let status = OriginalStatusStub(path: library.ids[0].fileURL)
+            let id = library.ids[0]
+            let status = OriginalStatusStub(path: id.fileURL)
             let changes = OriginalChangesStub()
             let model = library.makeEditModel(originalStatus: status.read, originalChanges: changes.stream)
             model.toggleInspector(.edit)
             model.selectAll()
             try await waitUntilFailedAndWatched(model, status: status, changes: changes)
-
             #expect(model.editSession.isOriginalUnreadable)
             #expect(!model.editSession.canEdit)
             #expect(model.editSession.editPhotoFacts == nil)
             #expect(model.editSession.editHistogram == nil)
-
+            let published = model.appliedStateCount
             status.release()
-            // What a file event for the photo reaches the window as: a publication whose
-            // rows changed (`detailRefreshGeneration`).
-            var next = model.state
-            next.mediaGrid.detailRefreshGeneration &+= 1
-            model.applyState(next)
 
-            try await waitUntil { model.editSession.editHistogram != nil }
+            switch reopening {
+            case .fileEvent:
+                var next = model.state
+                next.mediaGrid.detailRefreshGeneration &+= 1
+                model.applyState(next)
+                try await waitUntil { model.editSession.editHistogram != nil }
+                #expect(model.editSession.canEdit)
+            case .changeAtThePath:
+                changes.yield()
+                try await waitUntil { model.editSession.editHistogram != nil }
+                #expect(model.appliedStateCount == published)
+            case .targetRefresh:
+                model.setViewMode(.loupe)
+                try await waitUntil { model.editSession.canEdit && model.editSession.editHistogram != nil }
+                #expect(model.editSession.editTarget?.id == id)
+            }
             #expect(model.editSession.editTarget?.open == .opened)
             #expect(!model.editSession.isOriginalUnreadable)
-            #expect(model.editSession.canEdit)
-        }
-    }
-
-    // Validates: APP-046
-    /// The original comes back exactly as it was — a volume mounted again — so no catalog row
-    /// changes; the change at its path opens it.
-    @Test func aChangeAtTheOriginalsPathOpensItWithNoCatalogChange() async throws {
-        try await withEditableLibrary(fileCount: 1) { library in
-            let status = OriginalStatusStub(path: library.ids[0].fileURL)
-            let changes = OriginalChangesStub()
-            let model = library.makeEditModel(originalStatus: status.read, originalChanges: changes.stream)
-            model.toggleInspector(.edit)
-            model.selectAll()
-            try await waitUntilFailedAndWatched(model, status: status, changes: changes)
-            let published = model.appliedStateCount
-
-            status.release()
-            changes.yield()
-
-            try await waitUntil { model.editSession.editHistogram != nil }
-            #expect(model.editSession.editTarget?.open == .opened)
-            #expect(model.appliedStateCount == published)
         }
     }
 
@@ -80,28 +84,6 @@ struct EditOpenFailureTests {
             #expect(model.editSession.editTarget?.open == .opened)
             #expect(status.failed == 1)
             #expect(changes.yields == 0)
-        }
-    }
-
-    // Validates: APP-046
-    /// The same photo's target writers (here, opening it in the loupe) open it again too: the
-    /// refresh holds only for a target that is open or opening.
-    @Test func aTargetRefreshOpensAPhotoWhoseOpenFailed() async throws {
-        try await withEditableLibrary(fileCount: 1) { library in
-            let id = library.ids[0]
-            let status = OriginalStatusStub(path: id.fileURL)
-            let changes = OriginalChangesStub()
-            let model = library.makeEditModel(originalStatus: status.read, originalChanges: changes.stream)
-            model.toggleInspector(.edit)
-            model.selectAll()
-            try await waitUntilFailedAndWatched(model, status: status, changes: changes)
-
-            status.release()
-            model.setViewMode(.loupe)
-
-            try await waitUntil { model.editSession.canEdit && model.editSession.editHistogram != nil }
-            #expect(model.editSession.editTarget?.id == id)
-            #expect(!model.editSession.isOriginalUnreadable)
         }
     }
 

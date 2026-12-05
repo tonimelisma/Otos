@@ -24,7 +24,10 @@ struct SearchQueryFactsTests {
     }
 
     // Validates: APP-074
-    @Test func aMonthNarrowsToItsMostRecentOccurrence() {
+    /// A typed month narrows to its most recent occurrence, a year to that year, and a
+    /// relative span to its dates, each taken out of the picture's text; "May" is a word as
+    /// well as a month, so it is the month only beside "in", "of" or a year.
+    @Test func aMonthNarrowsToItsMostRecentOccurrenceAndYearsAndSpansToTheirs() throws {
         let september = parse("beach in September")
         #expect(september.pictureText == "beach")
         #expect(month(september.date) == DateComponents(year: 2026, month: 9))
@@ -34,10 +37,7 @@ struct SearchQueryFactsTests {
         let possessive = parse("October's swing")
         #expect(month(possessive.date) == DateComponents(year: 2026, month: 10))
         #expect(possessive.pictureText == "swing")
-    }
 
-    // Validates: APP-074
-    @Test func yearsAndRelativeSpans() throws {
         let year = parse("pool 2025")
         #expect(year.pictureText == "pool")
         let span = try #require(year.date?.span(at: Self.now, in: Self.calendar))
@@ -47,6 +47,9 @@ struct SearchQueryFactsTests {
         #expect(month(lastMonth.date) == DateComponents(year: 2026, month: 10))
         #expect(lastMonth.pictureText == "pumpkins")
         #expect(parse("September").pictureText.isEmpty)
+
+        #expect(parse("kids who may play").date == nil)
+        #expect(month(parse("beach in May").date) == DateComponents(year: 2026, month: 5))
     }
 
     // Validates: APP-074
@@ -83,13 +86,6 @@ struct SearchQueryFactsTests {
     }
 
     // Validates: APP-074
-    /// "May" is a word as well as a month: it is the month only beside "in", "of" or a year.
-    @Test func mayIsAMonthOnlyWhenItReadsAsOne() {
-        #expect(parse("kids who may play").date == nil)
-        #expect(month(parse("beach in May").date) == DateComponents(year: 2026, month: 5))
-    }
-
-    // Validates: APP-074
     /// A month Translation wrote is a month only when the text it translated names that month
     /// in its language. Translation capitalises a caption's first word, so case says nothing:
     /// Swedish "tåg" (train) can come back "March".
@@ -117,6 +113,9 @@ struct SearchQueryFactsTests {
     }
 
     // Validates: APP-074
+    /// A tagged name is taken as a candidate place, out of the picture's text, unless places
+    /// are not read; a compound like "Ferris wheel" is none. In a language the tagger does not
+    /// know, the name is the query's capitalised run.
     @Test func aNameIsTakenAsACandidatePlace() {
         let dog = parse("Dog in San Francisco")
         #expect(dog.placeName == "San Francisco")
@@ -132,13 +131,11 @@ struct SearchQueryFactsTests {
         let skyline = parse("San Francisco skyline")
         #expect(skyline.placeName == "San Francisco")
         #expect(skyline.pictureText == "skyline")
-    }
 
-    // Validates: APP-074
-    @Test func aNameInALanguageTheTaggerDoesNotKnowIsItsCapitalisedRun() {
-        let dog = SearchQueryParser.parse("koer San Franciscos", places: .capitalised)
-        #expect(dog.placeName == "San Franciscos")
-        #expect(dog.pictureText == "koer")
+        // In a language the tagger does not know, a name is its capitalised run.
+        let koer = SearchQueryParser.parse("koer San Franciscos", places: .capitalised)
+        #expect(koer.placeName == "San Franciscos")
+        #expect(koer.pictureText == "koer")
         let trampoline = SearchQueryParser.parse("batuut Walnut Creekis", places: .capitalised)
         #expect(trampoline.placeName == "Walnut Creekis")
         #expect(trampoline.pictureText == "batuut")

@@ -5,10 +5,12 @@ import Testing
 
 @Suite(.testScope)
 struct MaterializationCoordinatorTests {
-    // Validates: APP-023
-    /// ADR 0046 §4: an in-place original's locality is its `SF_DATALESS` status; a staged
-    /// root's file absent from its staging folder is one its source has yet to send.
-    @Test func localityReadsAStagedRootsAbsentFileAsFetchable() {
+    // Validates: APP-023, APP-067
+    /// ADR 0046 §4: an in-place original's locality is its `SF_DATALESS` status, and a staged
+    /// root's file absent from its staging folder is one its source has yet to send. An Immich
+    /// account sends an original only for the user's work, so its locality says so and only user
+    /// work may fetch it: background and device work never ask its source.
+    @Test func localityIsWhatTheOriginalsSourceCanSend() {
         #expect(OriginalLocality.of(kind: .library, status: .materialized) == .local)
         #expect(OriginalLocality.of(kind: .library, status: .dataless) == .fetchable)
         #expect(OriginalLocality.of(kind: .library, status: .unknown) == .unreachable)
@@ -16,13 +18,7 @@ struct MaterializationCoordinatorTests {
         #expect(OriginalLocality.of(kind: .deviceMTP, status: .materialized) == .local)
         #expect(OriginalLocality.of(kind: .deviceMTP, status: .unknown) == .fetchable)
         #expect(OriginalLocality.of(kind: .deviceMTP, status: .dataless) == .fetchable)
-    }
 
-    // Validates: APP-067
-    /// An Immich account sends an original only for the user's work (ADR 0046 §4), so its
-    /// locality says so, and only user work may fetch it: background and device work never
-    /// ask its source, so it never refuses them.
-    @Test func anAccountsUnstagedOriginalIsFetchableOnlyForUserWork() {
         let locality = OriginalLocality.of(kind: .immichAccount, status: .unknown)
         #expect(locality == .fetchableForUserWork)
         #expect(OriginalLocality.of(kind: .immichAccount, status: .materialized) == .local)
@@ -406,40 +402,11 @@ struct MaterializationCoordinatorTests {
     }
 
     // Validates: ENR-008
-    @Test func backgroundIsLimitedToTheRootCap() async throws {
-        let cap = MaterializationAdmissionPolicy.production.backgroundPerRootCap
-        let executor = ControlledMaterializationExecutor()
-        let coordinator = MaterializationCoordinator(
-            store: makeTestStore(location: .inMemory),
-            executor: { request, _ in await executor.run(request.id.fileURL) },
-            volumeCapacity: ampleVolumeCapacity
-        )
-        let admitted = (0 ..< cap).map { "admitted-\($0).jpg" }
-        var tasks: [Task<MaterializationResult, Never>] = []
-        for name in admitted {
-            tasks.append(Task { await coordinator.materialize(request(name, priority: .background)) })
-        }
-        try await executor.waitForStarts(cap)
-        tasks.append(Task { await coordinator.materialize(request("over-cap.jpg", priority: .background)) })
-        try await waitForAdmission(coordinator) { await coordinator.queuedRequestCount() == 1 }
-        #expect(await executor.startedNames().sorted() == admitted.sorted())
-        try await executor.releaseNext()
-        try await executor.waitForStarts(cap + 1)
-        #expect(await executor.startedNames().contains("over-cap.jpg"))
-        for _ in 0 ..< cap {
-            try await executor.releaseNext()
-        }
-        for task in tasks {
-            _ = await task.value
-        }
-        await coordinator.shutdown()
-    }
-
-    // Validates: ENR-008
-    /// A Move to Trash download must not queue behind the library's enrichment backlog:
-    /// `command` is exempt from the background per-root cap that a background transfer
-    /// already holds, and is selected ahead of queued background work.
-    @Test func commandIsAdmittedPastTheBackgroundRootCap() async throws {
+    /// Background downloads are limited to the root's cap: one past it waits until a slot
+    /// frees. A Move to Trash download must not queue behind the library's enrichment
+    /// backlog: `command` is exempt from the background per-root cap that background
+    /// transfers already hold, and is selected ahead of queued background work.
+    @Test func backgroundIsLimitedToTheRootCapAndACommandIsAdmittedPastIt() async throws {
         let cap = MaterializationAdmissionPolicy.production.backgroundPerRootCap
         let executor = ControlledMaterializationExecutor()
         let coordinator = MaterializationCoordinator(
@@ -454,6 +421,7 @@ struct MaterializationCoordinatorTests {
         try await executor.waitForStarts(cap)
         tasks.append(Task { await coordinator.materialize(request("queued.jpg", priority: .background)) })
         try await waitForAdmission(coordinator) { await coordinator.queuedRequestCount() == 1 }
+        #expect(await executor.startedNames().sorted() == (0 ..< cap).map { "admitted-\($0).jpg" }.sorted())
         tasks.append(Task { await coordinator.materialize(request("trash.jpg", priority: .command)) })
         try await executor.waitForStarts(cap + 1)
         #expect(await executor.startedNames().contains("trash.jpg"))
@@ -610,10 +578,11 @@ struct MaterializationCoordinatorTests {
     }
 
     // Validates: ENR-033
-    /// ADR 0057: while the background room holds downloads, a background download waits,
-    /// the owner's status names the hold, and the photo on screen does not wait; the waiting
-    /// download starts once, in the step that opens the room.
-    @Test func aBackgroundDownloadWaitsForTheRoomAndTheOnScreenOneDoesNot() async throws {
+    /// ADR 0057: while the background room holds downloads, a background download waits and
+    /// the owner's status names the hold, while a download a person waits on does not wait:
+    /// neither an interactive one nor the download of a row on screen. The waiting download
+    /// starts once, in the step that opens the room.
+    @Test func aBackgroundDownloadWaitsForTheRoomAndOneAPersonWaitsOnDoesNot() async throws {
         let room = BackgroundRoom(conditions: MachineConditions(memory: .warning, thermal: .nominal, lowPower: false))
         let started = Mutex<[String]>([])
         let coordinator = MaterializationCoordinator(
@@ -629,10 +598,13 @@ struct MaterializationCoordinatorTests {
         try await waitUntil { await coordinator.status.heldBy == .memoryWarning }
         #expect(await coordinator.materialize(request("on-screen.jpg", priority: .interactive)).isMaterialized)
         #expect(started.withLock { $0 } == ["on-screen.jpg"])
+        await coordinator.showOnScreen([id("tile.heic")])
+        #expect(await coordinator.materialize(request("tile.heic", priority: .background)).isMaterialized)
+        #expect(started.withLock { $0 } == ["on-screen.jpg", "tile.heic"])
 
         room.deliver(.roomy)
         #expect(await background.value.isMaterialized)
-        #expect(started.withLock { $0 } == ["on-screen.jpg", "backlog.jpg"])
+        #expect(started.withLock { $0 } == ["on-screen.jpg", "tile.heic", "backlog.jpg"])
         #expect(await coordinator.status.heldBy == nil)
         await coordinator.shutdown()
     }
@@ -790,32 +762,6 @@ struct MaterializationCoordinatorTests {
         for task in tasks {
             _ = await task.value
         }
-        await coordinator.shutdown()
-    }
-
-    // Validates: ENR-033
-    /// ADR 0057: the download of a row on screen is one a person waits on, so the
-    /// background room never holds it, while the backlog's waits.
-    @Test func theRoomHoldsTheBacklogButNotTheScreen() async throws {
-        let room = BackgroundRoom(conditions: MachineConditions(memory: .warning, thermal: .nominal, lowPower: false))
-        let started = Mutex<[String]>([])
-        let coordinator = MaterializationCoordinator(
-            store: makeTestStore(location: .inMemory),
-            executor: { request, _ in
-                started.withLock { $0.append(request.id.relativePath.rawValue) }
-                return MaterializationResult(outcome: .materialized, rerequestCount: 0, elapsedMs: 0)
-            },
-            volumeCapacity: { _ in nil },
-            room: room
-        )
-        let backlog = Task { await coordinator.materialize(request("backlog.jpg", priority: .background)) }
-        try await waitUntil { await coordinator.status.heldBy == .memoryWarning }
-        await coordinator.showOnScreen([id("tile.heic")])
-        #expect(await coordinator.materialize(request("tile.heic", priority: .background)).isMaterialized)
-        #expect(started.withLock { $0 } == ["tile.heic"])
-
-        room.deliver(.roomy)
-        #expect(await backlog.value.isMaterialized)
         await coordinator.shutdown()
     }
 

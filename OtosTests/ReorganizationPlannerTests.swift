@@ -4,43 +4,25 @@ import Testing
 
 struct FilesystemNameKeyTests {
     // Validates: ARC-050, ARC-056
-    @Test func caseInsensitiveCollapsesSpelling() {
-        let caps = VolumeNamespaceCapabilities.caseInsensitive
-        let upper = FilesystemNamespaceSemantics.nameKey(
-            relativePath: MediaRelativePath(rawValue: "IMG_1.JPG"),
-            capabilities: caps
+    /// A name key follows the volume: a case-insensitive volume collapses spelling, a
+    /// case-sensitive one keeps it, and composed and decomposed Unicode are one name.
+    @Test func aNameKeyFollowsTheVolumesCaseAndNormalization() {
+        let upper = MediaRelativePath(rawValue: "IMG_1.JPG")
+        let lower = MediaRelativePath(rawValue: "img_1.jpg")
+        #expect(
+            FilesystemNamespaceSemantics.nameKey(relativePath: upper, capabilities: .caseInsensitive)
+                == FilesystemNamespaceSemantics.nameKey(relativePath: lower, capabilities: .caseInsensitive)
         )
-        let lower = FilesystemNamespaceSemantics.nameKey(
-            relativePath: MediaRelativePath(rawValue: "img_1.jpg"),
-            capabilities: caps
+        #expect(
+            FilesystemNamespaceSemantics.nameKey(relativePath: upper, capabilities: .caseSensitive)
+                != FilesystemNamespaceSemantics.nameKey(relativePath: lower, capabilities: .caseSensitive)
         )
-        #expect(upper == lower)
-    }
 
-    @Test func caseSensitivePreservesSpelling() {
-        let caps = VolumeNamespaceCapabilities.caseSensitive
-        let upper = FilesystemNamespaceSemantics.nameKey(
-            relativePath: MediaRelativePath(rawValue: "IMG_1.JPG"),
-            capabilities: caps
-        )
-        let lower = FilesystemNamespaceSemantics.nameKey(
-            relativePath: MediaRelativePath(rawValue: "img_1.jpg"),
-            capabilities: caps
-        )
-        #expect(upper != lower)
-    }
-
-    @Test func unicodeNormalizationFollowsVolumePreference() {
         let composed = MediaRelativePath(rawValue: "café.jpg")
         let decomposed = MediaRelativePath(rawValue: "cafe\u{301}.jpg")
         #expect(
-            FilesystemNamespaceSemantics.nameKey(
-                relativePath: composed,
-                capabilities: .caseInsensitive
-            ) == FilesystemNamespaceSemantics.nameKey(
-                relativePath: decomposed,
-                capabilities: .caseInsensitive
-            )
+            FilesystemNamespaceSemantics.nameKey(relativePath: composed, capabilities: .caseInsensitive)
+                == FilesystemNamespaceSemantics.nameKey(relativePath: decomposed, capabilities: .caseInsensitive)
         )
     }
 }

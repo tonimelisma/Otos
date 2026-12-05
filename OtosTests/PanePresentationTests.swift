@@ -5,18 +5,14 @@ import Synchronization
 import Testing
 
 struct PanePresentationTests {
-    @Test func matchingPreviewIDYieldsFull() {
-        let id = makePaneID("a.jpg")
-        let image = makePaneImage()
-        let preview = PanePreview(id: id, image: image)
-        #expect(PanePresentation.display(paneID: id, preview: preview) == .full(image))
-    }
-
-    @Test func mismatchedPreviewFallsBackToThumbnail() {
+    /// A preview of the pane's own asset is shown full; a preview of another asset falls
+    /// back to the pane's thumbnail.
+    @Test func aPreviewIsShownOnlyForThePanesOwnAsset() {
         let pane = makePaneID("pane.jpg")
-        let other = makePaneID("other.jpg")
-        let preview = PanePreview(id: other, image: makePaneImage())
-        #expect(PanePresentation.display(paneID: pane, preview: preview) == .thumbnail(pane))
+        let image = makePaneImage()
+        #expect(PanePresentation.display(paneID: pane, preview: PanePreview(id: pane, image: image)) == .full(image))
+        let other = PanePreview(id: makePaneID("other.jpg"), image: makePaneImage())
+        #expect(PanePresentation.display(paneID: pane, preview: other) == .thumbnail(pane))
     }
 
     /// DES-066: the group rides the pane's *image*, not the pane. A pane wider

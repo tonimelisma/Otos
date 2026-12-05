@@ -7,22 +7,13 @@ import Testing
 /// mouse-down decides between selecting now and waiting for a possible drag.
 struct MediaGridDragTests {
     // Validates: APP-038
-    @Test func dragFromSelectedTileCarriesWholeSelectionInDisplayOrder() {
+    /// A drag from a selected tile carries the whole selection in display order; one from an
+    /// unselected tile carries only that tile.
+    @Test func aDragCarriesTheSelectionFromASelectedTileElseOnlyItsTile() {
         let ids = makeIDs(count: 5)
         let selection: Set<MediaAssetID> = [ids[4], ids[1], ids[2]]
-
-        let dragged = MediaGridDragPolicy.draggedIDs(hit: ids[2], selection: selection, orderedIDs: ids)
-
-        #expect(dragged == [ids[1], ids[2], ids[4]])
-    }
-
-    // Validates: APP-038
-    @Test func dragFromUnselectedTileCarriesOnlyThatTile() {
-        let ids = makeIDs(count: 3)
-
-        let dragged = MediaGridDragPolicy.draggedIDs(hit: ids[0], selection: [ids[2]], orderedIDs: ids)
-
-        #expect(dragged == [ids[0]])
+        #expect(MediaGridDragPolicy.draggedIDs(hit: ids[2], selection: selection, orderedIDs: ids) == [ids[1], ids[2], ids[4]])
+        #expect(MediaGridDragPolicy.draggedIDs(hit: ids[0], selection: [ids[2]], orderedIDs: ids) == [ids[0]])
     }
 
     // Validates: APP-038

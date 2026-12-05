@@ -49,28 +49,50 @@ struct HighlightsAndShadowsTests {
         return meanDeltaE(colors[0], colors[1])
     }
 
-    // Validates: APP-107
+    // Validates: APP-107, APP-046
+    /// Every step of Shadows and Highlights changes the picture, more with each step, through
+    /// the recipe chain; and on a rendered still, Highlights down darkens the bright end and up
+    /// lifts it, while neither moves the dark end much.
     @Test("Every step of Shadows and Highlights changes the picture, more with each step (#16)")
-    func everyStepChangesThePicture() {
-        let scene = AutoAdjustmentFixtures.scene(stops: AutoAdjustmentFixtures.underexposedStops, width: 192, height: 128)
-        let bright = AutoAdjustmentFixtures.scene(stops: AutoAdjustmentFixtures.underexposedStops.map { $0 + 1.2 }, width: 192, height: 128)
-        let cases: [(name: String, picture: CIImage, recipe: (Double) -> EditRecipe)] = [
-            ("Shadows up", scene, { EditRecipe(shadows: $0) }),
-            ("Shadows down", scene, { EditRecipe(shadows: -$0) }),
-            ("Highlights down", bright, { EditRecipe(highlights: -$0) }),
-            ("Highlights up", bright, { EditRecipe(highlights: $0) }),
-        ]
-        for (name, picture, recipe) in cases {
-            let neutral = Self.rendered(.neutral, picture)
-            var previous = 0.0
-            for step in 1 ... 10 {
-                let change = Self.change(neutral, Self.rendered(recipe(Double(step)), picture))
-                #expect(change > previous, "\(name) \(step): ΔE \(change) after \(previous)")
-                if step == 1 {
-                    #expect(change > 0.01, "\(name) 1 changes nothing visible: ΔE \(change)")
+    func everyStepChangesThePicture() async throws {
+        do {
+            let scene = AutoAdjustmentFixtures.scene(stops: AutoAdjustmentFixtures.underexposedStops, width: 192, height: 128)
+            let bright = AutoAdjustmentFixtures.scene(stops: AutoAdjustmentFixtures.underexposedStops.map { $0 + 1.2 }, width: 192, height: 128)
+            let cases: [(name: String, picture: CIImage, recipe: (Double) -> EditRecipe)] = [
+                ("Shadows up", scene, { EditRecipe(shadows: $0) }),
+                ("Shadows down", scene, { EditRecipe(shadows: -$0) }),
+                ("Highlights down", bright, { EditRecipe(highlights: -$0) }),
+                ("Highlights up", bright, { EditRecipe(highlights: $0) }),
+            ]
+            for (name, picture, recipe) in cases {
+                let neutral = Self.rendered(.neutral, picture)
+                var previous = 0.0
+                for step in 1 ... 10 {
+                    let change = Self.change(neutral, Self.rendered(recipe(Double(step)), picture))
+                    #expect(change > previous, "\(name) \(step): ΔE \(change) after \(previous)")
+                    if step == 1 {
+                        #expect(change > 0.01, "\(name) 1 changes nothing visible: ΔE \(change)")
+                    }
+                    previous = change
                 }
-                previous = change
             }
+        }
+
+        do {
+            let url = try makeTestDirectory().appending(path: "gradient.jpg")
+            try writeGradientJPEG(to: url)
+
+            let neutral = try await ImageRenderer.interactive.render(url, longEdge: nil).image
+            let lifted = try await ImageRenderer.interactive.render(url, longEdge: nil, recipe: EditRecipe(highlights: 100)).image
+            let lowered = try await ImageRenderer.interactive.render(url, longEdge: nil, recipe: EditRecipe(highlights: -100)).image
+
+            let bright = CGRect(x: 66, y: 0, width: 14, height: 64)
+            let dark = CGRect(x: 0, y: 0, width: 14, height: 64)
+            let base = try meanColor(neutral, in: bright).green
+            #expect(try meanColor(lifted, in: bright).green > base + 0.03)
+            #expect(try meanColor(lowered, in: bright).green < base - 0.03)
+            let darkBase = try meanColor(neutral, in: dark).green
+            #expect(try abs(meanColor(lifted, in: dark).green - darkBase) < 0.02)
         }
     }
 

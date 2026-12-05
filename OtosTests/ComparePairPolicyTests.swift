@@ -4,7 +4,9 @@ import Testing
 
 struct ComparePairPolicyTests {
     // Validates: APP-021
-    @Test func entryUsesFirstTwoSelectedAsLeftRight() {
+    /// Entering Compare takes the first two selected items as left and right; one selected item
+    /// is paired with its next neighbour; with nothing selected the first two items are compared.
+    @Test func entryPairsTheSelectionOrFillsItFromTheOrder() {
         let ids = makeIDs(5)
         var selection = GridSelection.empty.plainClick(ids[1])
         selection = selection.commandClick(ids[3])
@@ -12,21 +14,14 @@ struct ComparePairPolicyTests {
         #expect(pair.left == ids[1])
         #expect(pair.right == ids[3])
         #expect(pair.members == [ids[1], ids[3]])
-    }
 
-    @Test func entryWithOneSelectedAddsNextNeighborAsRight() {
-        let ids = makeIDs(4)
-        let selection = GridSelection.empty.plainClick(ids[1])
-        let pair = ComparePairPolicy.entry(selection: selection, orderedIDs: ids)
-        #expect(pair.left == ids[1])
-        #expect(pair.right == ids[2])
-    }
+        let one = ComparePairPolicy.entry(selection: GridSelection.empty.plainClick(ids[1]), orderedIDs: ids)
+        #expect(one.left == ids[1])
+        #expect(one.right == ids[2])
 
-    @Test func entryWithEmptySelectionTakesFirstTwo() {
-        let ids = makeIDs(3)
-        let pair = ComparePairPolicy.entry(selection: .empty, orderedIDs: ids)
-        #expect(pair.left == ids[0])
-        #expect(pair.right == ids[1])
+        let none = ComparePairPolicy.entry(selection: .empty, orderedIDs: ids)
+        #expect(none.left == ids[0])
+        #expect(none.right == ids[1])
     }
 
     // Validates: APP-021
@@ -66,19 +61,16 @@ struct ComparePairPolicyTests {
     }
 
     // Validates: APP-021
-    @Test func slideRightAdvancesWindow() {
+    /// Sliding moves the pair's window one item along the order, and does nothing at either end.
+    @Test func slideMovesTheWindowAndStopsAtTheEnds() {
         let ids = makeIDs(5)
         let pair = ComparePair(left: ids[0], right: ids[1])
         let next = ComparePairPolicy.slide(1, pair: pair, orderedIDs: ids)
         #expect(next.left == ids[1])
         #expect(next.right == ids[2])
-    }
 
-    @Test func slideAtEndsIsNoOp() {
-        let ids = makeIDs(3)
-        let atStart = ComparePair(left: ids[0], right: ids[1])
-        #expect(ComparePairPolicy.slide(-1, pair: atStart, orderedIDs: ids) == atStart)
-        let atEnd = ComparePair(left: ids[1], right: ids[2])
+        #expect(ComparePairPolicy.slide(-1, pair: pair, orderedIDs: ids) == pair)
+        let atEnd = ComparePair(left: ids[3], right: ids[4])
         #expect(ComparePairPolicy.slide(1, pair: atEnd, orderedIDs: ids) == atEnd)
     }
 

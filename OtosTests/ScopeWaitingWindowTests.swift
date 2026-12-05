@@ -55,64 +55,64 @@ extension AppKitWindowTests {
             }
         }
 
-        // Validates: APP-090
-        /// DES-121 in a real window: while the catalog opens past the first frame, the
-        /// sidebar's fixed rows and the open's status under the one indicator, drawn in light
-        /// and dark into `build/DesignEvidence/catalog-opening/`, with the window's Tab stops.
-        @Test func theWindowWhileTheCatalogOpens() async throws {
-            let directory = SourceTree.root.appending(path: "build/DesignEvidence/catalog-opening", directoryHint: .isDirectory)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            for appearance in [NSAppearance.Name.aqua, .darkAqua] {
-                let model = CatalogWindowViewModel(
-                    catalogStore: makeTestStore(location: .inMemory),
-                    enrichmentCoordinator: nil,
-                    startsStallMonitor: false,
-                    startsEnrichment: false,
-                    startsSourceMonitoring: false,
-                    preferencesDomain: .suite(UUID().uuidString),
-                    volumeCapacity: ampleVolumeCapacity,
-                    trashFiles: .refusing
-                )
-                let window = Self.window(showing: model, appearance: appearance)
-                defer { window.close() }
-                let suffix = appearance == .darkAqua ? "dark" : "light"
+        // Weekly (ADR 0078): pull requests leave it out of the build.
+        #if !OTOS_SKIP_WEEKLY_TESTS
+            // Validates: APP-090
+            /// DES-121 in a real window: while the catalog opens past the first frame, the
+            /// sidebar's fixed rows and the open's status under the one indicator, drawn in light
+            /// and dark into `build/DesignEvidence/catalog-opening/`, with the window's Tab stops.
+            @Test func theWindowWhileTheCatalogOpens() async throws {
+                let directory = SourceTree.root.appending(path: "build/DesignEvidence/catalog-opening", directoryHint: .isDirectory)
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+                    let model = CatalogWindowViewModel(
+                        catalogStore: makeTestStore(location: .inMemory),
+                        enrichmentCoordinator: nil,
+                        startsStallMonitor: false,
+                        startsEnrichment: false,
+                        startsSourceMonitoring: false,
+                        preferencesDomain: .suite(UUID().uuidString),
+                        volumeCapacity: ampleVolumeCapacity,
+                        trashFiles: .refusing
+                    )
+                    let window = Self.window(showing: model, appearance: appearance)
+                    defer { window.close() }
+                    let suffix = appearance == .darkAqua ? "dark" : "light"
 
-                model.applyCatalogOpening(CatalogOpening(phase: .updating(step: 1, of: 2), memberRootCount: 2))
-                window.contentView?.layoutSubtreeIfNeeded()
-                #expect(Self.indicators(in: window).isEmpty, "nothing before a frame without the catalog")
-                try Self.draw(window, to: directory.appending(path: "before-frame-\(suffix).png"))
-
-                model.waitingFramePresented()
-                let indicators = try await waitForValue {
+                    model.applyCatalogOpening(CatalogOpening(phase: .updating(step: 1, of: 2), memberRootCount: 2))
                     window.contentView?.layoutSubtreeIfNeeded()
-                    let found = Self.indicators(in: window)
-                    return found.isEmpty ? nil : found
-                }
-                #expect(indicators.count == 1)
-                #expect(indicators.allSatisfy { $0.style == .spinning && $0.isIndeterminate })
-                try Self.draw(window, to: directory.appending(path: "updating-\(suffix).png"))
-                try Self.tabStops(in: window).joined(separator: "\n").write(
-                    to: directory.appending(path: "tab-\(suffix).txt"), atomically: true, encoding: .utf8
-                )
+                    #expect(Self.indicators(in: window).isEmpty, "nothing before a frame without the catalog")
+                    try Self.draw(window, to: directory.appending(path: "before-frame-\(suffix).png"))
 
-                model.applyCatalogOpening(CatalogOpening(phase: .opening, memberRootCount: 2))
-                window.contentView?.layoutSubtreeIfNeeded()
-                try Self.draw(window, to: directory.appending(path: "opening-\(suffix).png"))
+                    model.waitingFramePresented()
+                    let indicators = try await waitForValue {
+                        window.contentView?.layoutSubtreeIfNeeded()
+                        let found = Self.indicators(in: window)
+                        return found.isEmpty ? nil : found
+                    }
+                    #expect(indicators.count == 1)
+                    #expect(indicators.allSatisfy { $0.style == .spinning && $0.isIndeterminate })
+                    try Self.draw(window, to: directory.appending(path: "updating-\(suffix).png"))
+                    try Self.tabStops(in: window).joined(separator: "\n").write(
+                        to: directory.appending(path: "tab-\(suffix).txt"), atomically: true, encoding: .utf8
+                    )
+
+                    model.applyCatalogOpening(CatalogOpening(phase: .opening, memberRootCount: 2))
+                    window.contentView?.layoutSubtreeIfNeeded()
+                    try Self.draw(window, to: directory.appending(path: "opening-\(suffix).png"))
+                }
             }
-        }
+        #endif
 
         // Validates: APP-090
         /// DES-053 for the open's status: one height whether it is opening, updating with a
-        /// step, optimizing, or failed.
-        /// The open's compaction is its own act, named as Lightroom names it, with no step.
-        @Test func theOpenSaysWhenItOptimizesTheCatalog() {
-            let presentation = CatalogOpeningPresentation(opening: CatalogOpening(phase: .compacting), failed: false)
-            #expect(presentation.title == "Optimizing catalog\u{2026}")
-            #expect(presentation.detail.isEmpty)
-        }
+        /// step, optimizing, or failed. The open's compaction is its own act, named as
+        /// Lightroom names it, with no step.
+        @Test func theOpeningStatusHoldsOneHeightAndNamesTheOptimizing() {
+            let optimizing = CatalogOpeningPresentation(opening: CatalogOpening(phase: .compacting), failed: false)
+            #expect(optimizing.title == "Optimizing catalog\u{2026}")
+            #expect(optimizing.detail.isEmpty)
 
-        // Validates: APP-090
-        @Test func theOpeningStatusHoldsOneHeight() {
             func height(_ presentation: CatalogOpeningPresentation) -> CGFloat {
                 let host = NSHostingView(rootView: CatalogOpeningStatusView(opening: presentation).frame(width: 400))
                 host.frame = NSRect(origin: .zero, size: host.fittingSize)
@@ -123,7 +123,7 @@ extension AppKitWindowTests {
                 CatalogOpeningPresentation(opening: CatalogOpening(), failed: false),
                 CatalogOpeningPresentation(opening: CatalogOpening(phase: .updating(step: 2, of: 3)), failed: false),
                 CatalogOpeningPresentation(opening: CatalogOpening(phase: .updating(step: 1, of: 1)), failed: false),
-                CatalogOpeningPresentation(opening: CatalogOpening(phase: .compacting), failed: false),
+                optimizing,
                 CatalogOpeningPresentation(opening: CatalogOpening(), failed: true),
             ].map(height)
             #expect(Set(heights).count == 1, "heights \(heights)")

@@ -131,51 +131,47 @@ struct MapClusterPolicyTests {
     }
 
     // Validates: APP-057
-    /// The reference library (2026-11-12): nearly everything in California, a few in Sydney
-    /// and Helsinki. The box around the extent was centered on Africa, which MapKit
-    /// clamped to a view holding none of the 13,913 items. The camera centers on the
-    /// average location, so the clamp keeps California in view.
-    @Test func theCameraCentersOnTheAverageLocation() throws {
-        let california = (0 ..< 98).map { _ in PlaceCoordinate(latitude: 37.77, longitude: -122.42) }
-        let sydney = PlaceCoordinate(latitude: -33.87, longitude: 151.21)
-        let helsinkiPoint = PlaceCoordinate(latitude: 60.17, longitude: 24.94)
-        let bounds = try #require(MapClusterPolicy.centeredBounds(california + [sydney, helsinkiPoint]))
-        let region = MapClusterPolicy.region(of: bounds)
-
-        #expect(abs(region.centerLongitude - -122.42) < 5)
-        #expect(abs(region.centerLatitude - 37.0) < 2)
-        #expect(MapClusterPolicy.contains(sydney, in: bounds))
-        #expect(MapClusterPolicy.contains(helsinkiPoint, in: bounds))
-        #expect(MapClusterPolicy.contains(california[0], in: bounds))
-    }
-
-    // Validates: APP-057
-    /// Items either side of the antimeridian average to it, not to the far side of the
-    /// earth, and the camera is the small box across it.
-    @Test func itemsEitherSideOfTheAntimeridianCenterOnIt() throws {
-        let east = PlaceCoordinate(latitude: -17.7, longitude: 179.0)
-        let west = PlaceCoordinate(latitude: -17.7, longitude: -179.0)
-        let bounds = try #require(MapClusterPolicy.centeredBounds([east, west]))
-        let region = MapClusterPolicy.region(of: bounds)
-
-        #expect(abs(abs(region.centerLongitude) - 180) < 0.01)
-        #expect(region.longitudeDelta < 5)
-        #expect(bounds.originX >= 0 && bounds.originX < MapClusterPolicy.worldMapPoints)
-        #expect(MapClusterPolicy.contains(east, in: bounds))
-        #expect(MapClusterPolicy.contains(west, in: bounds))
-    }
-
-    // Validates: APP-057
-    /// A library shot on two continents spans more than 180° of longitude. A camera in
-    /// degrees wrapped that and left a stack past the edge (2026-10-31); map-point
+    /// The camera centers on the average location, so a library mostly in one place with a few far
+    /// items keeps the many in view while the bounds still hold the few; items either side of the
+    /// antimeridian average to it, not to the far side of the earth, and the camera is the small box
+    /// across it; and a fit spanning more than 180° of longitude holds both ends, since map-point
     /// bounds cannot wrap.
-    @Test func aFitAcrossMoreThanHalfTheWorldStillHoldsBothEnds() throws {
-        let tokyo = PlaceCoordinate(latitude: 35.68, longitude: 139.69)
-        let lima = PlaceCoordinate(latitude: -12.05, longitude: -77.04)
-        let bounds = try #require(MapClusterPolicy.centeredBounds([tokyo, lima]))
-        #expect(MapClusterPolicy.contains(tokyo, in: bounds))
-        #expect(MapClusterPolicy.contains(lima, in: bounds))
-        #expect(bounds.width <= MapClusterPolicy.worldMapPoints)
+    @Test func theCameraCentersOnTheAverageLocationAndHoldsEveryItem() throws {
+        do {
+            let california = (0 ..< 98).map { _ in PlaceCoordinate(latitude: 37.77, longitude: -122.42) }
+            let sydney = PlaceCoordinate(latitude: -33.87, longitude: 151.21)
+            let helsinkiPoint = PlaceCoordinate(latitude: 60.17, longitude: 24.94)
+            let bounds = try #require(MapClusterPolicy.centeredBounds(california + [sydney, helsinkiPoint]))
+            let region = MapClusterPolicy.region(of: bounds)
+
+            #expect(abs(region.centerLongitude - -122.42) < 5)
+            #expect(abs(region.centerLatitude - 37.0) < 2)
+            #expect(MapClusterPolicy.contains(sydney, in: bounds))
+            #expect(MapClusterPolicy.contains(helsinkiPoint, in: bounds))
+            #expect(MapClusterPolicy.contains(california[0], in: bounds))
+        }
+
+        do {
+            let east = PlaceCoordinate(latitude: -17.7, longitude: 179.0)
+            let west = PlaceCoordinate(latitude: -17.7, longitude: -179.0)
+            let bounds = try #require(MapClusterPolicy.centeredBounds([east, west]))
+            let region = MapClusterPolicy.region(of: bounds)
+
+            #expect(abs(abs(region.centerLongitude) - 180) < 0.01)
+            #expect(region.longitudeDelta < 5)
+            #expect(bounds.originX >= 0 && bounds.originX < MapClusterPolicy.worldMapPoints)
+            #expect(MapClusterPolicy.contains(east, in: bounds))
+            #expect(MapClusterPolicy.contains(west, in: bounds))
+        }
+
+        do {
+            let tokyo = PlaceCoordinate(latitude: 35.68, longitude: 139.69)
+            let lima = PlaceCoordinate(latitude: -12.05, longitude: -77.04)
+            let bounds = try #require(MapClusterPolicy.centeredBounds([tokyo, lima]))
+            #expect(MapClusterPolicy.contains(tokyo, in: bounds))
+            #expect(MapClusterPolicy.contains(lima, in: bounds))
+            #expect(bounds.width <= MapClusterPolicy.worldMapPoints)
+        }
     }
 
     // Validates: APP-057
@@ -344,59 +340,58 @@ struct MapClusterPolicyTests {
     // MARK: - The area a viewport shows
 
     // Validates: APP-058
-    /// Web Mercator keeps longitude in x and latitude in y, so the box is the viewport's
-    /// own edges: the city in it, the next city out.
-    @Test func aViewportsAreaIsTheBoxItShows() {
-        let helsinki = PlaceCoordinate(latitude: 60.17, longitude: 24.94)
-        let region = MKCoordinateRegion(
-            center: CLLocationCoordinate2D(latitude: helsinki.latitude, longitude: helsinki.longitude),
-            latitudinalMeters: 20000,
-            longitudinalMeters: 20000
-        )
-        let area = MapClusterPolicy.area(of: viewport(region))
+    /// Web Mercator keeps longitude in x and latitude in y, so a viewport's area is its own edges: the
+    /// city in it, not the next city out. A view of the Pacific, which MapKit reports with x past one
+    /// world width, crosses the antimeridian and holds both sides of it; a viewport a world wide or
+    /// wider holds every longitude.
+    @Test func aViewportsAreaIsTheBoxItShowsAcrossTheAntimeridianAndAroundTheWorld() {
+        do {
+            let helsinki = PlaceCoordinate(latitude: 60.17, longitude: 24.94)
+            let region = MKCoordinateRegion(
+                center: CLLocationCoordinate2D(latitude: helsinki.latitude, longitude: helsinki.longitude),
+                latitudinalMeters: 20000,
+                longitudinalMeters: 20000
+            )
+            let area = MapClusterPolicy.area(of: viewport(region))
 
-        #expect(area.contains(helsinki))
-        #expect(!area.contains(PlaceCoordinate(latitude: 59.44, longitude: 24.75)))
-        #expect(abs(area.north - (helsinki.latitude + region.span.latitudeDelta / 2)) < 0.001)
-        #expect(abs(area.west - (helsinki.longitude - region.span.longitudeDelta / 2)) < 0.001)
-        #expect(!area.crossesAntimeridian)
-    }
+            #expect(area.contains(helsinki))
+            #expect(!area.contains(PlaceCoordinate(latitude: 59.44, longitude: 24.75)))
+            #expect(abs(area.north - (helsinki.latitude + region.span.latitudeDelta / 2)) < 0.001)
+            #expect(abs(area.west - (helsinki.longitude - region.span.longitudeDelta / 2)) < 0.001)
+            #expect(!area.crossesAntimeridian)
+        }
 
-    // Validates: APP-058
-    /// MapKit reports a view of the Pacific with x past one world width: the box crosses
-    /// the antimeridian and holds both sides of it.
-    @Test func aViewportAcrossTheAntimeridianHoldsBothSides() {
-        let world = MapClusterPolicy.worldMapPoints
-        let fiji = MKMapPoint(CLLocationCoordinate2D(latitude: -17.7, longitude: 178.0))
-        let viewport = MapViewport(
-            originX: fiji.x,
-            originY: fiji.y - world / 64,
-            width: world / 32,
-            height: world / 32,
-            viewWidth: 800,
-            viewHeight: 800
-        )
-        let area = MapClusterPolicy.area(of: viewport)
+        do {
+            let world = MapClusterPolicy.worldMapPoints
+            let fiji = MKMapPoint(CLLocationCoordinate2D(latitude: -17.7, longitude: 178.0))
+            let viewport = MapViewport(
+                originX: fiji.x,
+                originY: fiji.y - world / 64,
+                width: world / 32,
+                height: world / 32,
+                viewWidth: 800,
+                viewHeight: 800
+            )
+            let area = MapClusterPolicy.area(of: viewport)
 
-        #expect(area.crossesAntimeridian)
-        #expect(area.contains(PlaceCoordinate(latitude: -17.7, longitude: 179.9)))
-        #expect(area.contains(PlaceCoordinate(latitude: -17.7, longitude: -179.9)))
-        #expect(!area.contains(PlaceCoordinate(latitude: -17.7, longitude: 170)))
-    }
+            #expect(area.crossesAntimeridian)
+            #expect(area.contains(PlaceCoordinate(latitude: -17.7, longitude: 179.9)))
+            #expect(area.contains(PlaceCoordinate(latitude: -17.7, longitude: -179.9)))
+            #expect(!area.contains(PlaceCoordinate(latitude: -17.7, longitude: 170)))
+        }
 
-    // Validates: APP-058
-    /// A viewport a world wide or wider shows every longitude.
-    @Test func aWorldWideViewportHoldsEveryLongitude() {
-        let world = MapClusterPolicy.worldMapPoints
-        let viewport = MapViewport(
-            originX: -world / 4, originY: 0, width: world * 1.5, height: world,
-            viewWidth: 1200, viewHeight: 800
-        )
-        let area = MapClusterPolicy.area(of: viewport)
+        do {
+            let world = MapClusterPolicy.worldMapPoints
+            let viewport = MapViewport(
+                originX: -world / 4, originY: 0, width: world * 1.5, height: world,
+                viewWidth: 1200, viewHeight: 800
+            )
+            let area = MapClusterPolicy.area(of: viewport)
 
-        #expect(area.west == -180)
-        #expect(area.east == 180)
-        #expect(area.contains(PlaceCoordinate(latitude: 0, longitude: 179.9)))
-        #expect(area.contains(PlaceCoordinate(latitude: 60, longitude: -120)))
+            #expect(area.west == -180)
+            #expect(area.east == 180)
+            #expect(area.contains(PlaceCoordinate(latitude: 0, longitude: 179.9)))
+            #expect(area.contains(PlaceCoordinate(latitude: 60, longitude: -120)))
+        }
     }
 }

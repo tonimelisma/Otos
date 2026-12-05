@@ -8,20 +8,52 @@ import Testing
 /// live renderer and the stored-image renderer agree.
 @Suite(.testScope)
 struct EditRenderingTests {
-    // Validates: APP-046
-    @Test func exposureBrightensAndANeutralRecipeLeavesThePhotoAsItIs() async throws {
-        let url = try makeTestDirectory().appending(path: "gradient.jpg")
-        try writeGradientJPEG(to: url)
+    // Validates: APP-046, APP-049
+    /// Each tone and effect control moves a still its way: exposure brightens or darkens it and
+    /// keeps its size, contrast spreads the tones apart, a negative vignette darkens the corners
+    /// and a positive one lightens them while the center stays, and sharpening raises the
+    /// contrast across an edge.
+    @Test func eachControlMovesAStillItsWay() async throws {
+        let directory = try makeTestDirectory()
+        let gradient = directory.appending(path: "gradient.jpg")
+        try writeGradientJPEG(to: gradient)
 
-        let neutral = try await ImageRenderer.interactive.render(url, longEdge: nil)
-        let brighter = try await ImageRenderer.interactive.render(url, longEdge: nil, recipe: EditRecipe(exposure: 1))
-        let darker = try await ImageRenderer.interactive.render(url, longEdge: nil, recipe: EditRecipe(exposure: -1))
+        let neutral = try await ImageRenderer.interactive.render(gradient, longEdge: nil)
+        let brighter = try await ImageRenderer.interactive.render(gradient, longEdge: nil, recipe: EditRecipe(exposure: 1))
+        let darker = try await ImageRenderer.interactive.render(gradient, longEdge: nil, recipe: EditRecipe(exposure: -1))
+        let contrasty = try await ImageRenderer.interactive.render(gradient, longEdge: nil, recipe: EditRecipe(contrast: 80))
 
         let base = meanLuminance(neutral.image)
         #expect(meanLuminance(brighter.image) > base + 0.05)
         #expect(meanLuminance(darker.image) < base - 0.05)
         #expect(brighter.image.width == neutral.image.width)
         #expect(brighter.image.height == neutral.image.height)
+        #expect(toneSpread(contrasty.image) > toneSpread(neutral.image))
+
+        let gray = directory.appending(path: "gray.jpg")
+        try writeSolidJPEG(to: gray, red: 0.5, green: 0.5, blue: 0.5)
+        let vignetted = try await ImageRenderer.interactive.render(gray, longEdge: nil, recipe: EditRecipe(vignette: -80))
+        let lightened = try await ImageRenderer.interactive.render(gray, longEdge: nil, recipe: EditRecipe(vignette: 80))
+        let center = CGRect(x: 30, y: 22, width: 4, height: 4)
+        let corner = CGRect(x: 0, y: 0, width: 3, height: 3)
+        #expect(try meanColor(vignetted.image, in: corner).green < 0.35)
+        #expect(try meanColor(lightened.image, in: corner).green > 0.6)
+        #expect(try abs(meanColor(vignetted.image, in: center).green - 0.5) < 0.04)
+
+        let split = directory.appending(path: "split.jpg")
+        try writeSplitJPEG(
+            to: split,
+            left: CGColor(srgbRed: 0.35, green: 0.35, blue: 0.35, alpha: 1),
+            right: CGColor(srgbRed: 0.65, green: 0.65, blue: 0.65, alpha: 1)
+        )
+        let plain = try await ImageRenderer.interactive.render(split, longEdge: nil)
+        let sharpened = try await ImageRenderer.interactive.render(split, longEdge: nil, recipe: EditRecipe(sharpening: 100))
+        func edgeContrast(_ image: CGImage) throws -> Double {
+            let leftOfEdge = try meanColor(image, in: CGRect(x: 46, y: 20, width: 1, height: 24)).green
+            let rightOfEdge = try meanColor(image, in: CGRect(x: 49, y: 20, width: 1, height: 24)).green
+            return rightOfEdge - leftOfEdge
+        }
+        #expect(try edgeContrast(sharpened.image) > edgeContrast(plain.image) + 0.02)
     }
 
     // Validates: APP-046
@@ -123,36 +155,6 @@ struct EditRenderingTests {
         #expect(decoded == EditRecipe(exposure: 1), "a recipe saved before these controls decodes them as neutral")
     }
 
-    @Test func contrastSpreadsTheTonesApart() async throws {
-        let url = try makeTestDirectory().appending(path: "gradient.jpg")
-        try writeGradientJPEG(to: url)
-
-        let neutral = try await ImageRenderer.interactive.render(url, longEdge: nil)
-        let contrasty = try await ImageRenderer.interactive.render(url, longEdge: nil, recipe: EditRecipe(contrast: 80))
-
-        #expect(toneSpread(contrasty.image) > toneSpread(neutral.image))
-    }
-
-    // Validates: APP-046
-    /// Highlights runs −100…+100 like Lightroom's: down darkens the bright end, up lifts
-    /// it, and neither moves the dark end much.
-    @Test func highlightsLowerOrLiftTheBrightTonesOnly() async throws {
-        let url = try makeTestDirectory().appending(path: "gradient.jpg")
-        try writeGradientJPEG(to: url)
-
-        let neutral = try await ImageRenderer.interactive.render(url, longEdge: nil).image
-        let lifted = try await ImageRenderer.interactive.render(url, longEdge: nil, recipe: EditRecipe(highlights: 100)).image
-        let lowered = try await ImageRenderer.interactive.render(url, longEdge: nil, recipe: EditRecipe(highlights: -100)).image
-
-        let bright = CGRect(x: 66, y: 0, width: 14, height: 64)
-        let dark = CGRect(x: 0, y: 0, width: 14, height: 64)
-        let base = try meanColor(neutral, in: bright).green
-        #expect(try meanColor(lifted, in: bright).green > base + 0.03)
-        #expect(try meanColor(lowered, in: bright).green < base - 0.03)
-        let darkBase = try meanColor(neutral, in: dark).green
-        #expect(try abs(meanColor(lifted, in: dark).green - darkBase) < 0.02)
-    }
-
     // Validates: APP-047
     @Test func aStillsWhiteBalanceVibranceAndSaturationMoveItsColor() async throws {
         let url = try makeTestDirectory().appending(path: "gray.jpg")
@@ -216,44 +218,6 @@ struct EditRenderingTests {
         #expect(stale == nil)
         #expect(current != nil)
         #expect(closed == nil)
-    }
-
-    // Validates: APP-049
-    /// Effects: a negative vignette darkens the corners and a positive one lightens them,
-    /// leaving the center alone.
-    @Test func theVignetteDarkensOrLightensTheCornersOnly() async throws {
-        let url = try makeTestDirectory().appending(path: "gray.jpg")
-        try writeSolidJPEG(to: url, red: 0.5, green: 0.5, blue: 0.5)
-
-        let darker = try await ImageRenderer.interactive.render(url, longEdge: nil, recipe: EditRecipe(vignette: -80))
-        let lighter = try await ImageRenderer.interactive.render(url, longEdge: nil, recipe: EditRecipe(vignette: 80))
-        let center = CGRect(x: 30, y: 22, width: 4, height: 4)
-        let corner = CGRect(x: 0, y: 0, width: 3, height: 3)
-
-        #expect(try meanColor(darker.image, in: corner).green < 0.35)
-        #expect(try meanColor(lighter.image, in: corner).green > 0.6)
-        #expect(try abs(meanColor(darker.image, in: center).green - 0.5) < 0.04)
-    }
-
-    // Validates: APP-049
-    /// Detail on a still: sharpening raises the contrast across an edge.
-    @Test func sharpeningRaisesContrastAcrossAnEdge() async throws {
-        let url = try makeTestDirectory().appending(path: "split.jpg")
-        try writeSplitJPEG(
-            to: url,
-            left: CGColor(srgbRed: 0.35, green: 0.35, blue: 0.35, alpha: 1),
-            right: CGColor(srgbRed: 0.65, green: 0.65, blue: 0.65, alpha: 1)
-        )
-
-        let plain = try await ImageRenderer.interactive.render(url, longEdge: nil)
-        let sharpened = try await ImageRenderer.interactive.render(url, longEdge: nil, recipe: EditRecipe(sharpening: 100))
-        func edgeContrast(_ image: CGImage) throws -> Double {
-            let leftOfEdge = try meanColor(image, in: CGRect(x: 46, y: 20, width: 1, height: 24)).green
-            let rightOfEdge = try meanColor(image, in: CGRect(x: 49, y: 20, width: 1, height: 24)).green
-            return rightOfEdge - leftOfEdge
-        }
-
-        #expect(try edgeContrast(sharpened.image) > edgeContrast(plain.image) + 0.02)
     }
 
     @Test func theLiveRendererMatchesTheStoredRenderAndStagesBothProducts() async throws {

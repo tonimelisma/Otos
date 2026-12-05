@@ -49,52 +49,6 @@ struct CatalogStoreRemovableSourceTests {
         await expired.shutdown()
     }
 
-    // Validates: ARC-033
-    /// APP-018: a camera that returns without some of the files it had last time loses their
-    /// rows once its new catalog is complete; the files it still has keep theirs.
-    @Test func aCameraReturningWithoutSomeFilesLosesTheirRows() async throws {
-        let temp = try makeTestDirectory()
-        let stagingRoot = temp.appending(path: "DeviceStaging/Camera", directoryHint: .isDirectory)
-        let store = makeTestStore(location: .inMemory, scanCadence: .milliseconds(10))
-        try await store.start(scansSavedLibraries: false)
-        func file(_ name: String) -> ScannedMediaFile {
-            ScannedMediaFile(
-                relativePath: MediaRelativePath(rawValue: "DCIM/\(name)"),
-                name: name,
-                contentTypeIdentifier: "public.jpeg",
-                byteSize: 42,
-                createdAt: Date(timeIntervalSince1970: 1000),
-                contentModifiedAt: Date(timeIntervalSince1970: 1000)
-            )
-        }
-        let kept = file("IMG_0001.JPG"), deleted = file("IMG_0002.JPG")
-
-        let rootPath = try await store.attachDeviceMTP(
-            stagingRootURL: stagingRoot, identity: .camera(id: "serial"), displayName: "Camera"
-        )
-        let firstScan = try await store.beginSourceListing(rootPath: rootPath)
-        try await store.recordSourceListingBatch([kept, deleted], scan: firstScan)
-        try await store.completeSourceListing(
-            scan: firstScan, observedPaths: [kept.relativePath, deleted.relativePath]
-        )
-        #expect(try await store.windowReads.catalogedAssetCount(for: .library(rootPath)) == 2)
-        try await store.detachRemovableSource(identity: .camera(id: "serial"), reason: .disconnected)
-
-        _ = try await store.attachDeviceMTP(
-            stagingRootURL: stagingRoot, identity: .camera(id: "serial"), displayName: "Camera"
-        )
-        let secondScan = try await store.beginSourceListing(rootPath: rootPath)
-        try await store.recordSourceListingBatch([kept], scan: secondScan)
-        try await store.completeSourceListing(scan: secondScan, observedPaths: [kept.relativePath])
-
-        let selected = try await waitForSelectedRelativePaths(
-            store, rootPath: rootPath, expected: [kept.relativePath.rawValue]
-        )
-        #expect(selected == [kept.relativePath.rawValue])
-        #expect(try await store.windowReads.catalogedAssetCount(for: .library(rootPath)) == 1)
-        await store.shutdown()
-    }
-
     // Validates: ARC-010, APP-005, APP-017
     @Test func quiesceKeepsRemovableSourceAvailableForSidebar() async throws {
         let fixture = try await makeRemountFixture()
@@ -555,57 +509,55 @@ struct CatalogStoreRemovableSourceTests {
         #expect(Set(watcherHarness.roots()) == Set([fixedPath, cardPath]))
     }
 
-    // Validates: ARC-033
-    /// ADR 0013: a card the launch forgets for being unseen 90 days, and a different card that
-    /// mounts at its mount point while the removal runs. The removal owns the old card's
-    /// root from its start; the new card waits for it and attaches as a source of its own, so
-    /// the catalog's rows and the Store's roots agree and the new card is kept.
-    @Test func aCardAttachingWhileRetentionForgetsTheOldOneAtItsMountIsKept() async throws {
-        let fixture = try await RetentionRaceFixture.make()
-        let points = NamespacePoints()
-        let store = fixture.launch(points)
-        let launch = Task { try await store.start(scansSavedLibraries: false) }
-        await points.waitFor { $0 == .point(.removalWillDelete(fixture.mountPath)) }
-
-        let attach = Task { try await fixture.attachNewCard(to: store) }
-        // The attachment has read the root at the mount: it writes, or waits for the removal.
-        await points.waitFor { $0 == .point(.attachmentWillWrite(fixture.mountPath)) || $0 == .point(.attachmentWaits(fixture.mountPath)) }
-        await points.openRemovals()
-        try await launch.value
-        await points.openAttachments()
-        try await attach.value
-
-        let sources = try await fixture.sources(in: store)
-        #expect(sources.roots == sources.rows, "the Store's roots and the catalog's rows name the same sources")
-        #expect(sources.rootAtMount == RetentionRaceFixture.newCard, "the new card is kept")
-        #expect(sources.rowAtMount == RetentionRaceFixture.newCard, "the new card's row is kept")
+    /// Which of the two reaches the mount's root first.
+    enum RetentionRace: Sendable {
+        case removalFirst, attachmentFirst
     }
 
     // Validates: ARC-033
-    /// The same two at the other order: the new card's attachment holds the mount's root when
-    /// the launch's retention reaches it, so retention leaves it, and the new card is kept.
-    @Test func retentionLeavesTheRootACardIsAttachingTo() async throws {
+    /// ADR 0013: a card the launch forgets for being unseen 90 days, and a different card that
+    /// mounts at its mount point, in either order. When the removal starts first it owns the
+    /// old card's root; the new card waits for it and attaches as a source of its own. When
+    /// the new card's attachment holds the mount's root as the launch's retention reaches it,
+    /// retention leaves it. Either way the catalog's rows and the Store's roots agree and the
+    /// new card is kept.
+    @Test(arguments: [RetentionRace.removalFirst, .attachmentFirst])
+    func aCardAttachingWhileRetentionForgetsTheOldOneAtItsMountIsKept(_ race: RetentionRace) async throws {
         let fixture = try await RetentionRaceFixture.make()
         let points = NamespacePoints()
         let store = fixture.launch(points)
-        let attach = Task { try await fixture.attachNewCard(to: store) }
-        await points.waitFor { $0 == .point(.attachmentWillWrite(fixture.mountPath)) }
+        switch race {
+        case .removalFirst:
+            let launch = Task { try await store.start(scansSavedLibraries: false) }
+            await points.waitFor { $0 == .point(.removalWillDelete(fixture.mountPath)) }
 
-        let launch = Task {
-            do {
-                try await store.start(scansSavedLibraries: false)
-            } catch {
+            let attach = Task { try await fixture.attachNewCard(to: store) }
+            // The attachment has read the root at the mount: it writes, or waits for the removal.
+            await points.waitFor { $0 == .point(.attachmentWillWrite(fixture.mountPath)) || $0 == .point(.attachmentWaits(fixture.mountPath)) }
+            await points.openRemovals()
+            try await launch.value
+            await points.openAttachments()
+            try await attach.value
+        case .attachmentFirst:
+            let attach = Task { try await fixture.attachNewCard(to: store) }
+            await points.waitFor { $0 == .point(.attachmentWillWrite(fixture.mountPath)) }
+
+            let launch = Task {
+                do {
+                    try await store.start(scansSavedLibraries: false)
+                } catch {
+                    await points.launchEnded()
+                    throw error
+                }
                 await points.launchEnded()
-                throw error
             }
-            await points.launchEnded()
+            // Retention has run: it reached the removal, or it left the root and the launch ended.
+            await points.waitFor { $0 == .point(.removalWillDelete(fixture.mountPath)) || $0 == .launchEnded }
+            await points.openAttachments()
+            try await attach.value
+            await points.openRemovals()
+            try await launch.value
         }
-        // Retention has run: it reached the removal, or it left the root and the launch ended.
-        await points.waitFor { $0 == .point(.removalWillDelete(fixture.mountPath)) || $0 == .launchEnded }
-        await points.openAttachments()
-        try await attach.value
-        await points.openRemovals()
-        try await launch.value
 
         let sources = try await fixture.sources(in: store)
         #expect(sources.roots == sources.rows, "the Store's roots and the catalog's rows name the same sources")

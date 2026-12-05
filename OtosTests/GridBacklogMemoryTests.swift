@@ -184,14 +184,17 @@ struct GridBacklogMemoryTests {
     /// window it settled to.
     static let footprintGrowthLimit: UInt64 = 150 * 1_048_576
 
-    @Test(.enabled(if: StallReproductionTests.referenceSize))
-    func aBacklogAtTheReferenceSizeStaysWithinItsFootprint() throws {
-        let census = Self.run(photos: 160_000, publications: 1500, visible: 90, scrollEvery: 15)
-        let url = SourceTree.root.appending(path: "build/grid-backlog-memory/run.txt")
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data((census.description + "\n").utf8).write(to: url)
-        #expect(census.contentsAlive <= 3, "\(census)")
-        #expect(census.tiles <= census.visible + census.offscreenLimit * 5 / 4, "\(census)")
-        #expect(census.footprint <= census.settledFootprint + Self.footprintGrowthLimit, "\(census)")
-    }
+    // Weekly (ADR 0078): pull requests leave it out of the build.
+    #if !OTOS_SKIP_WEEKLY_TESTS
+        @Test(.enabled(if: StallReproductionTests.referenceSize))
+        func aBacklogAtTheReferenceSizeStaysWithinItsFootprint() throws {
+            let census = Self.run(photos: 160_000, publications: 1500, visible: 90, scrollEvery: 15)
+            let url = SourceTree.root.appending(path: "build/grid-backlog-memory/run.txt")
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data((census.description + "\n").utf8).write(to: url)
+            #expect(census.contentsAlive <= 3, "\(census)")
+            #expect(census.tiles <= census.visible + census.offscreenLimit * 5 / 4, "\(census)")
+            #expect(census.footprint <= census.settledFootprint + Self.footprintGrowthLimit, "\(census)")
+        }
+    #endif
 }

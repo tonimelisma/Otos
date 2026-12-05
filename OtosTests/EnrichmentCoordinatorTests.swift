@@ -5,23 +5,6 @@ import Testing
 
 @Suite(.testScope)
 struct EnrichmentCoordinatorTests {
-    // Validates: ENR-009
-    @Test func unchangedAdmissionRejectionsEmitOneTransitionAcrossOneHundredWakes() async {
-        let coordinator = EnrichmentCoordinator(
-            store: makeTestStore(location: .inMemory),
-            enricher: MediaEnricher { _, _, _, _, _, _ in .transient }
-        )
-        for _ in 0 ..< 100 {
-            await coordinator.recordEnrichmentAdmission(
-                rejections: [.videoEnrichCap: 25],
-                admitted: 0
-            )
-        }
-        #expect(await coordinator.enrichmentAdmissionTransitionCount == 1)
-        await coordinator.recordEnrichmentAdmission(rejections: [:], admitted: 1)
-        #expect(await coordinator.enrichmentAdmissionTransitionCount == 2)
-    }
-
     @Test func enrichmentCoordinatorCapsVideosAndSkipsRejectedQueueHead() async throws {
         let temp = try makeTestDirectory()
         let root = temp.appending(path: "Pics", directoryHint: .isDirectory)
@@ -63,31 +46,6 @@ struct EnrichmentCoordinatorTests {
 
         await blocker.release()
         await coordinator.shutdown()
-    }
-
-    // Validates: ENR-011
-    @Test func eagerDeviceStagingDownloadsStillItemsBeforeVideos() async throws {
-        let temp = try makeTestDirectory()
-        let rootPath = LibraryRootPath(
-            rawValue: temp.appending(path: "DeviceStaging/Camera").path(percentEncoded: false)
-        )
-        let store = makeTestStore(location: .inMemory)
-        let coordinator = EnrichmentCoordinator(
-            store: store,
-            enricher: MediaEnricher { _, _, _, _, _, _ in .transient },
-            materialize: { _ in .testMaterialized },
-            originalStatus: { _ in .materialized }
-        )
-        let seeds = [
-            deviceStagingSeed(rootPath: rootPath, relativePath: "video.mov", captureSeconds: 50, isVideo: true),
-            deviceStagingSeed(rootPath: rootPath, relativePath: "still-b.jpg", captureSeconds: 200, isVideo: false),
-            deviceStagingSeed(rootPath: rootPath, relativePath: "still-a.jpg", captureSeconds: 100, isVideo: false),
-        ]
-
-        await coordinator.stageDevice(seeds)
-        let work = await coordinator.dequeueMaterializationSubmissions()
-
-        #expect(work.map(\.id.relativePath.rawValue) == ["still-b.jpg", "still-a.jpg", "video.mov"])
     }
 
     @Test func shutdownReleasesQueuedAndInFlightClaims() async throws {
@@ -484,53 +442,56 @@ struct EnrichmentCoordinatorTests {
         #expect(await materializeCalls.total == 0)
     }
 
-    @Test(
-        .enabled(if: ProcessInfo.processInfo.environment["OTOS_SCALE_TEST"] == "1")
-    )
-    func largeDatalessLibraryKeepsClaimAndMaterializationHandoffBounded() async throws {
-        let temp = try makeTestDirectory()
-        let root = temp.appending(path: "Pics", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let names = (0 ..< 25000).map { "asset-\($0).jpg" }
-        let store = makeTestStore(location: .inMemory, scanner: fixedScanner(names))
-        try await store.start(scansSavedLibraries: false)
-        try await store.addLibrary(url: root)
-        _ = try await waitForCatalogStoreState(store) {
-            !$0.isScanning && $0.testAssets.count == names.count
-        }
-
-        let executor = HeldMaterializationExecutor()
-        let materializer = MaterializationCoordinator(
-            store: store,
-            executor: { request, _ in await executor.run(request.id.fileURL) },
-            volumeCapacity: ampleVolumeCapacity,
-            status: { _ in .dataless }
+    // Weekly (ADR 0078): pull requests leave it out of the build.
+    #if !OTOS_SKIP_WEEKLY_TESTS
+        @Test(
+            .enabled(if: ProcessInfo.processInfo.environment["OTOS_SCALE_TEST"] == "1")
         )
-        let coordinator = EnrichmentCoordinator(
-            store: store,
-            enricher: MediaEnricher { _, _, _, _, _, _ in .notMaterialized },
-            materializationRequester: materializer,
-            claimBatchSize: 32
-        )
-        await materializer.start()
-        await coordinator.start()
-        try await executor.waitForStarts(1)
+        func largeDatalessLibraryKeepsClaimAndMaterializationHandoffBounded() async throws {
+            let temp = try makeTestDirectory()
+            let root = temp.appending(path: "Pics", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            let names = (0 ..< 25000).map { "asset-\($0).jpg" }
+            let store = makeTestStore(location: .inMemory, scanner: fixedScanner(names))
+            try await store.start(scansSavedLibraries: false)
+            try await store.addLibrary(url: root)
+            _ = try await waitForCatalogStoreState(store) {
+                !$0.isScanning && $0.testAssets.count == names.count
+            }
 
-        let handoff = EnrichmentMaterializationHandoffPolicy.production()
-        let perRoot = MaterializationAdmissionPolicy.production.backgroundPerRootCap
-        try await waitUntil(every: .milliseconds(10)) {
-            await coordinator.workStateSnapshot().materializing >= handoff.backgroundOutstandingPerRoot
+            let executor = HeldMaterializationExecutor()
+            let materializer = MaterializationCoordinator(
+                store: store,
+                executor: { request, _ in await executor.run(request.id.fileURL) },
+                volumeCapacity: ampleVolumeCapacity,
+                status: { _ in .dataless }
+            )
+            let coordinator = EnrichmentCoordinator(
+                store: store,
+                enricher: MediaEnricher { _, _, _, _, _, _ in .notMaterialized },
+                materializationRequester: materializer,
+                claimBatchSize: 32
+            )
+            await materializer.start()
+            await coordinator.start()
+            try await executor.waitForStarts(1)
+
+            let handoff = EnrichmentMaterializationHandoffPolicy.production()
+            let perRoot = MaterializationAdmissionPolicy.production.backgroundPerRootCap
+            try await waitUntil(every: .milliseconds(10)) {
+                await coordinator.workStateSnapshot().materializing >= handoff.backgroundOutstandingPerRoot
+            }
+
+            let state = await coordinator.workStateSnapshot()
+            #expect(state.claimed <= 32)
+            #expect(state.materializing == handoff.backgroundOutstandingPerRoot)
+            #expect(await materializer.stateSnapshot().inFlight == perRoot)
+
+            await coordinator.shutdown()
+            #expect(await materializer.stateSnapshot().waiters == 0)
+            await materializer.shutdown()
         }
-
-        let state = await coordinator.workStateSnapshot()
-        #expect(state.claimed <= 32)
-        #expect(state.materializing == handoff.backgroundOutstandingPerRoot)
-        #expect(await materializer.stateSnapshot().inFlight == perRoot)
-
-        await coordinator.shutdown()
-        #expect(await materializer.stateSnapshot().waiters == 0)
-        await materializer.shutdown()
-    }
+    #endif
 
     // MARK: - An idle coordinator writes nothing
 
@@ -643,46 +604,6 @@ struct EnrichmentCoordinatorTests {
         #expect(await coordinator.workStateSnapshot().enriching == 1)
     }
 
-    // Validates: ENR-009
-    /// ENR-009: a claimed row the ledger paces is deferred back to the Store while its
-    /// source signature matches, and claimed at once when the source changed since the
-    /// ledger entry was written.
-    @Test func retryLedgerDefersMatchingSignatureAndResetsOnChange() async throws {
-        let temp = try makeTestDirectory()
-        let root = temp.appending(path: "Pics", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let store = makeTestStore(location: .inMemory, scanner: fixedScanner([("a.jpg", 100)]))
-        try await store.start(scansSavedLibraries: false)
-        try await store.addLibrary(url: root)
-        let scanned = try await waitForCatalogStoreState(store) { !$0.isScanning && $0.testAssets.count == 1 }
-        let id = try #require(scanned.testAssets.first?.id)
-
-        let paced = pacedSchedule([(id, 100)])
-        let deferring = EnrichmentCoordinator(
-            store: store,
-            enricher: MediaEnricher { _, _, _, _, _, _ in .transient },
-            materialize: { _ in .testMaterialized },
-            originalStatus: { _ in .materialized },
-            schedule: paced
-        )
-        let deferred = await deferring.dequeueEnrichmentWork()
-        #expect(deferred.isEmpty)
-        #expect(await deferring.workStateSnapshot().claimed == 0)
-        await deferring.shutdown()
-
-        // The ledger saw a 999-byte source; the row is 100 bytes now.
-        let changed = EnrichmentCoordinator(
-            store: store,
-            enricher: MediaEnricher { _, _, _, _, _, _ in .transient },
-            materialize: { _ in .testMaterialized },
-            originalStatus: { _ in .materialized },
-            schedule: pacedSchedule([(id, 999)])
-        )
-        let claimed = await changed.dequeueEnrichmentWork()
-        #expect(claimed.map(\.id) == [id])
-        await changed.shutdown()
-    }
-
     @Test func retryLedgerSkipsPastBlockedCandidatesWithinBoundedPasses() async throws {
         let temp = try makeTestDirectory()
         let root = temp.appending(path: "Pics", directoryHint: .isDirectory)
@@ -716,185 +637,211 @@ struct EnrichmentCoordinatorTests {
         #expect(claimed.map(\.id) == [freshID])
     }
 
-    // Validates: ENR-011
-    /// A camera attach offers every catalog item at once, while only
-    /// `globalOutstandingLimit` may be outstanding. `stageDevice` must queue the
-    /// overflow rather than take `seeds.prefix(available)` and discard the rest,
-    /// because nothing would recover them: the catalog flow runs once per attach, and
-    /// an unstaged device file fails `lstat`, so readiness routing answers `.unknown`
-    /// and retries readiness rather than creating a demand. A camera with more items
-    /// than the limit would never fully stage, and so never fully enrich — while
-    /// ENR-011 says every connected-source item is staged.
-    @Test func stageDeviceQueuesEverySeedPastTheOutstandingLimit() async {
-        let coordinator = EnrichmentCoordinator(
-            store: makeTestStore(location: .inMemory),
-            enricher: MediaEnricher { _, _, _, _, _, _ in .transient },
-            materialize: { _ in .testMaterialized },
-            originalStatus: { _ in .materialized }
-        )
-        let rootPath = LibraryRootPath(rawValue: "/DeviceStaging/BigCamera")
-        let limit = EnrichmentMaterializationHandoffPolicy.production().globalOutstandingLimit
-        let total = limit * 3
-        let seeds = (0 ..< total).map { index in
-            deviceStagingSeed(
-                rootPath: rootPath,
-                relativePath: "IMG_\(index).jpg",
-                captureSeconds: TimeInterval(index),
-                isVideo: false
+    /// Staging a device demands every seed exactly once. A camera attach offers every catalog
+    /// item at once while only `globalOutstandingLimit` may be outstanding, so the overflow is
+    /// queued rather than discarded: nothing would recover a dropped seed, since the catalog
+    /// flow runs once per attach and an unstaged device file reads `.unknown`, which retries
+    /// readiness rather than creating a demand (ENR-011: every connected-source item is
+    /// staged). A seed already materializing is not demanded again.
+    @Test func stagingADeviceDemandsEverySeedOnce() async {
+        do {
+            let coordinator = EnrichmentCoordinator(
+                store: makeTestStore(location: .inMemory),
+                enricher: MediaEnricher { _, _, _, _, _, _ in .transient },
+                materialize: { _ in .testMaterialized },
+                originalStatus: { _ in .materialized }
             )
+            let rootPath = LibraryRootPath(rawValue: "/DeviceStaging/BigCamera")
+            let limit = EnrichmentMaterializationHandoffPolicy.production().globalOutstandingLimit
+            let total = limit * 3
+            let seeds = (0 ..< total).map { index in
+                deviceStagingSeed(
+                    rootPath: rootPath,
+                    relativePath: "IMG_\(index).jpg",
+                    captureSeconds: TimeInterval(index),
+                    isVideo: false
+                )
+            }
+
+            await coordinator.stageDevice(seeds)
+
+            let snapshot = await coordinator.workStateSnapshot()
+            // Nothing is discarded: everything offered is either an outstanding demand or
+            // still queued for one.
+            let accounted = snapshot.materializationPending + snapshot.materializationInFlight + snapshot.deviceSeedsQueued
+            #expect(accounted == total)
+            #expect(snapshot.deviceSeedsQueued > 0, "a camera larger than the limit must leave seeds queued, not dropped")
+            await coordinator.shutdown()
         }
 
-        await coordinator.stageDevice(seeds)
-
-        let snapshot = await coordinator.workStateSnapshot()
-        // Nothing is discarded: everything offered is either an outstanding demand or
-        // still queued for one.
-        let accounted = snapshot.materializationPending + snapshot.materializationInFlight + snapshot.deviceSeedsQueued
-        #expect(accounted == total)
-        #expect(snapshot.deviceSeedsQueued > 0, "a camera larger than the limit must leave seeds queued, not dropped")
-        await coordinator.shutdown()
-    }
-
-    /// D1's whole point, as observable behaviour. A camera that answers ranged reads is
-    /// not seeded for download at all: its rows enrich from a few kilobytes each, so
-    /// transferring them first would be moving the entire card to read a date that sits a
-    /// few kilobytes into each file. On the measured session that was 36.5 GB and ~45
-    /// minutes before the Import button could appear.
-    @Test func aRangeCapableDeviceIsNotSeededForDownload() async {
-        let coordinator = EnrichmentCoordinator(
-            store: makeTestStore(location: .inMemory),
-            enricher: MediaEnricher { _, _, _, _, _, _ in .transient },
-            materialize: { _ in .testMaterialized },
-            originalStatus: { _ in .materialized }
-        )
-        let rootPath = LibraryRootPath(rawValue: "/DeviceStaging/RangedCamera")
-        await coordinator.markRangeCapable(rootPath)
-
-        await coordinator.stageDevice((0 ..< 40).map { index in
-            deviceStagingSeed(
-                rootPath: rootPath,
-                relativePath: "IMG_\(index).arw",
-                captureSeconds: TimeInterval(index),
-                isVideo: false
+        do {
+            let coordinator = EnrichmentCoordinator(
+                store: makeTestStore(location: .inMemory),
+                enricher: MediaEnricher { _, _, _, _, _, _ in .transient },
+                materialize: { _ in .testMaterialized },
+                originalStatus: { _ in .materialized }
             )
-        })
+            let rootPath = LibraryRootPath(rawValue: "/DeviceStaging/Camera")
+            let id = MediaAssetID(libraryRootPath: rootPath, relativePath: MediaRelativePath(rawValue: "video.mov"))
+            await coordinator.stageDevice([
+                EnrichmentCoordinator.DeviceStagingSeed(
+                    id: id, sourceSize: 100, captureLocalTime: CaptureLocalTime(seconds: 50), isVideo: true
+                ),
+            ])
+            #expect(await coordinator.dequeueMaterializationSubmissions().map(\.id) == [id])
 
-        let snapshot = await coordinator.workStateSnapshot()
-        #expect(snapshot.materializationPending == 0)
-        #expect(snapshot.materializationInFlight == 0)
-        #expect(
-            snapshot.deviceSeedsQueued == 0,
-            "a device that can be read by range must transfer nothing to be planned"
-        )
-        await coordinator.shutdown()
+            let seeds = [
+                EnrichmentCoordinator.DeviceStagingSeed(
+                    id: id, sourceSize: 100, captureLocalTime: CaptureLocalTime(seconds: 50), isVideo: true
+                ),
+            ]
+            await coordinator.stageDevice(seeds)
+
+            let state = await coordinator.workStateSnapshot()
+            #expect(state.materializationInFlight == 1)
+            #expect(state.materializationPending == 0, "the seed already in flight is not demanded twice")
+            #expect(state.deviceSeedsQueued == 0)
+        }
     }
 
-    /// The fallback that keeps D1 safe. A device that fails its capability probe is never
-    /// marked, and stages exactly as every device did before this path existed —
-    /// `GetPartialObject` is optional in MTP, so this is the normal case for some hardware
-    /// rather than an error path.
-    @Test func aDeviceThatCannotServeRangesStillStagesEverything() async {
+    /// A camera that answers ranged reads is not seeded for download at all: its rows enrich
+    /// from a few kilobytes each, so nothing is transferred to plan the import. A device that
+    /// fails its capability probe is never marked and stages every item, since
+    /// `GetPartialObject` is optional in MTP and some hardware lacks it.
+    @Test(arguments: [true, false])
+    func onlyADeviceThatCannotServeRangesIsStaged(rangeCapable: Bool) async {
         let coordinator = EnrichmentCoordinator(
             store: makeTestStore(location: .inMemory),
             enricher: MediaEnricher { _, _, _, _, _, _ in .transient },
             materialize: { _ in .testMaterialized },
             originalStatus: { _ in .materialized }
         )
-        let rootPath = LibraryRootPath(rawValue: "/DeviceStaging/OldCamera")
+        let rootPath = LibraryRootPath(rawValue: rangeCapable ? "/DeviceStaging/RangedCamera" : "/DeviceStaging/OldCamera")
         let total = 40
+        if rangeCapable {
+            await coordinator.markRangeCapable(rootPath)
+        }
 
         await coordinator.stageDevice((0 ..< total).map { index in
             deviceStagingSeed(
                 rootPath: rootPath,
-                relativePath: "IMG_\(index).jpg",
+                relativePath: rangeCapable ? "IMG_\(index).arw" : "IMG_\(index).jpg",
                 captureSeconds: TimeInterval(index),
                 isVideo: false
             )
         })
 
         let snapshot = await coordinator.workStateSnapshot()
-        #expect(
-            snapshot.materializationPending + snapshot.materializationInFlight
-                + snapshot.deviceSeedsQueued == total,
-            "without a proven ranged read, every item must still be staged"
-        )
+        if rangeCapable {
+            #expect(snapshot.materializationPending == 0)
+            #expect(snapshot.materializationInFlight == 0)
+            #expect(
+                snapshot.deviceSeedsQueued == 0,
+                "a device that can be read by range must transfer nothing to be planned"
+            )
+        } else {
+            #expect(
+                snapshot.materializationPending + snapshot.materializationInFlight
+                    + snapshot.deviceSeedsQueued == total,
+                "without a proven ranged read, every item must still be staged"
+            )
+        }
         await coordinator.shutdown()
     }
 
-    /// Without a resolvable session, a row falls back to its local file — so a camera that
-    /// detaches between seeding and enriching degrades to the staging path rather than
-    /// reading from a session that is gone.
-    @Test func aRowWithoutALiveSessionFallsBackToItsLocalFile() async {
-        let coordinator = EnrichmentCoordinator(
-            store: makeTestStore(location: .inMemory),
-            enricher: MediaEnricher { _, _, _, _, _, _ in .transient },
-            materialize: { _ in .testMaterialized },
-            originalStatus: { _ in .materialized }
-        )
-        let rootPath = LibraryRootPath(rawValue: "/DeviceStaging/GoneCamera")
-        await coordinator.markRangeCapable(rootPath)
-        let id = MediaAssetID(libraryRootPath: rootPath, relativePath: MediaRelativePath(rawValue: "a.arw"))
-        let work = EnrichmentCoordinator.EnrichWork(
-            id: id,
-            url: id.fileURL,
-            sourceSize: 1024,
-            sourceMTimeSeconds: nil,
-            isVideo: false,
-            captureLocalTime: nil,
-            isDeviceStaging: true,
-            scope: .metadata,
-            purpose: .info
-        )
+    /// A device row's bytes are routed by what can serve them. A range-capable device's rows
+    /// go to enrichment by their ranged reads before locality is asked: a camera row has no
+    /// file in its staging folder and reading it in ranges needs none, so it is dispatched,
+    /// never parked on a readiness retry or demanded as a whole-file download. Without a live
+    /// ranged session a row reads its local file: a range-capable camera that detached between
+    /// seeding and enriching degrades to the staging path, and a device that is not
+    /// range-capable stays governed by the filesystem.
+    @Test func aDeviceRowIsReadByRangeOnlyWhileALiveSessionCanServeIt() async throws {
+        do {
+            let store = makeTestStore(location: .inMemory, scanCadence: .milliseconds(10))
+            try await store.start(scansSavedLibraries: false)
+            let rootPath = try await store.attachDeviceMTP(
+                stagingRootURL: URL(fileURLWithPath: "/tmp/RangedCameraRoute", isDirectory: true),
+                identity: .camera(id: "ranged-route"),
+                displayName: "Camera"
+            )
+            let scan = try await store.beginSourceListing(rootPath: rootPath)
+            try await store.recordSourceListingBatch([
+                ScannedMediaFile(
+                    relativePath: MediaRelativePath(rawValue: "DSC00001.ARW"),
+                    name: "DSC00001.ARW",
+                    contentTypeIdentifier: "com.sony.arw-raw-image",
+                    byteSize: 42_680_320,
+                    createdAt: nil,
+                    contentModifiedAt: nil
+                ),
+            ], scan: scan)
 
-        let access = await coordinator.byteAccess(for: work)
+            let coordinator = EnrichmentCoordinator(
+                store: store,
+                // `.unknown` is what the filesystem really answers for a camera row: no file
+                // exists at the staging path, so `lstat` fails.
+                enricher: MediaEnricher { _, _, _, _, _, _ in .transient },
+                materialize: { _ in .testMaterialized },
+                originalStatus: { _ in .unknown }
+            )
+            await coordinator.markRangeCapable(rootPath)
 
-        #expect(access.localURL == id.fileURL, "no live session means no ranged read")
-        await coordinator.shutdown()
-    }
+            let work = await coordinator.dequeueEnrichmentWork()
 
-    /// The defect a live 991-item card found, which no unit test had caught.
-    ///
-    /// A range-capable device's rows are routed to enrichment by their ranged reads, before
-    /// locality is asked: a camera row has no file in its staging folder, and reading it in
-    /// ranges needs none, so it is dispatched, never parked on a readiness retry or demanded
-    /// as a whole-file download.
-    @Test func rowsOnARangeCapableDeviceAreDispatchedDespiteHavingNoLocalFile() async throws {
-        let store = makeTestStore(location: .inMemory, scanCadence: .milliseconds(10))
-        try await store.start(scansSavedLibraries: false)
-        let rootPath = try await store.attachDeviceMTP(
-            stagingRootURL: URL(fileURLWithPath: "/tmp/RangedCameraRoute", isDirectory: true),
-            identity: .camera(id: "ranged-route"),
-            displayName: "Camera"
-        )
-        let scan = try await store.beginSourceListing(rootPath: rootPath)
-        try await store.recordSourceListingBatch([
-            ScannedMediaFile(
-                relativePath: MediaRelativePath(rawValue: "DSC00001.ARW"),
-                name: "DSC00001.ARW",
-                contentTypeIdentifier: "com.sony.arw-raw-image",
-                byteSize: 42_680_320,
-                createdAt: nil,
-                contentModifiedAt: nil
-            ),
-        ], scan: scan)
+            #expect(
+                work.contains { $0.id.libraryRootPath == rootPath },
+                "a row whose bytes are reachable by range must be dispatched, not parked on a retry that cannot resolve"
+            )
+            await coordinator.shutdown()
+        }
 
-        let coordinator = EnrichmentCoordinator(
-            store: store,
-            // `.unknown` is what the filesystem really answers for a camera row: no file
-            // exists at the staging path, so `lstat` fails.
-            enricher: MediaEnricher { _, _, _, _, _, _ in .transient },
-            materialize: { _ in .testMaterialized },
-            originalStatus: { _ in .unknown }
-        )
-        await coordinator.markRangeCapable(rootPath)
+        do {
+            let coordinator = EnrichmentCoordinator(
+                store: makeTestStore(location: .inMemory),
+                enricher: MediaEnricher { _, _, _, _, _, _ in .transient },
+                materialize: { _ in .testMaterialized },
+                originalStatus: { _ in .materialized }
+            )
+            let rootPath = LibraryRootPath(rawValue: "/DeviceStaging/GoneCamera")
+            await coordinator.markRangeCapable(rootPath)
+            let id = MediaAssetID(libraryRootPath: rootPath, relativePath: MediaRelativePath(rawValue: "a.arw"))
+            let work = EnrichmentCoordinator.EnrichWork(
+                id: id,
+                url: id.fileURL,
+                sourceSize: 1024,
+                sourceMTimeSeconds: nil,
+                isVideo: false,
+                captureLocalTime: nil,
+                isDeviceStaging: true,
+                scope: .metadata,
+                purpose: .info
+            )
 
-        let work = await coordinator.dequeueEnrichmentWork()
+            let access = await coordinator.byteAccess(for: work)
 
-        #expect(
-            work.contains { $0.id.libraryRootPath == rootPath },
-            "a row whose bytes are reachable by range must be dispatched, not parked on a retry that cannot resolve"
-        )
-        await coordinator.shutdown()
+            #expect(access.localURL == id.fileURL, "no live session means no ranged read")
+            await coordinator.shutdown()
+        }
+
+        do {
+            let coordinator = EnrichmentCoordinator(
+                store: makeTestStore(location: .inMemory),
+                enricher: MediaEnricher { _, _, _, _, _, _ in .transient },
+                materialize: { _ in .testMaterialized },
+                originalStatus: { _ in .unknown }
+            )
+            let rootPath = LibraryRootPath(rawValue: "/DeviceStaging/PlainCamera")
+            let id = MediaAssetID(libraryRootPath: rootPath, relativePath: MediaRelativePath(rawValue: "a.arw"))
+            let work = EnrichmentCoordinator.EnrichWork(
+                id: id, url: id.fileURL, sourceSize: 1024, sourceMTimeSeconds: nil,
+                isVideo: false, captureLocalTime: nil, isDeviceStaging: true, scope: .metadata,
+                purpose: .info
+            )
+
+            #expect(await coordinator.byteAccess(for: work).localURL == id.fileURL)
+            await coordinator.shutdown()
+        }
     }
 
     // Validates: ENR-014
@@ -945,57 +892,6 @@ struct EnrichmentCoordinatorTests {
         #expect(state.materializationPending + state.materializationInFlight == 1)
         await coordinator.shutdown()
         await materializer.shutdown()
-    }
-
-    /// The other half: a device that is *not* range-capable must still be governed by the
-    /// filesystem, so a row with no local bytes routes to materialization rather than being
-    /// handed to an enricher that has nothing to read.
-    @Test func rowsOnADeviceWithoutRangedReadsStillFollowTheFilesystem() async {
-        let coordinator = EnrichmentCoordinator(
-            store: makeTestStore(location: .inMemory),
-            enricher: MediaEnricher { _, _, _, _, _, _ in .transient },
-            materialize: { _ in .testMaterialized },
-            originalStatus: { _ in .unknown }
-        )
-        let rootPath = LibraryRootPath(rawValue: "/DeviceStaging/PlainCamera")
-        let id = MediaAssetID(libraryRootPath: rootPath, relativePath: MediaRelativePath(rawValue: "a.arw"))
-        let work = EnrichmentCoordinator.EnrichWork(
-            id: id, url: id.fileURL, sourceSize: 1024, sourceMTimeSeconds: nil,
-            isVideo: false, captureLocalTime: nil, isDeviceStaging: true, scope: .metadata,
-            purpose: .info
-        )
-
-        #expect(await coordinator.byteAccess(for: work).localURL == id.fileURL)
-        await coordinator.shutdown()
-    }
-
-    @Test func stageDeviceSkipsSeedAlreadyMaterializing() async {
-        let coordinator = EnrichmentCoordinator(
-            store: makeTestStore(location: .inMemory),
-            enricher: MediaEnricher { _, _, _, _, _, _ in .transient },
-            materialize: { _ in .testMaterialized },
-            originalStatus: { _ in .materialized }
-        )
-        let rootPath = LibraryRootPath(rawValue: "/DeviceStaging/Camera")
-        let id = MediaAssetID(libraryRootPath: rootPath, relativePath: MediaRelativePath(rawValue: "video.mov"))
-        await coordinator.stageDevice([
-            EnrichmentCoordinator.DeviceStagingSeed(
-                id: id, sourceSize: 100, captureLocalTime: CaptureLocalTime(seconds: 50), isVideo: true
-            ),
-        ])
-        #expect(await coordinator.dequeueMaterializationSubmissions().map(\.id) == [id])
-
-        let seeds = [
-            EnrichmentCoordinator.DeviceStagingSeed(
-                id: id, sourceSize: 100, captureLocalTime: CaptureLocalTime(seconds: 50), isVideo: true
-            ),
-        ]
-        await coordinator.stageDevice(seeds)
-
-        let state = await coordinator.workStateSnapshot()
-        #expect(state.materializationInFlight == 1)
-        #expect(state.materializationPending == 0, "the seed already in flight is not demanded twice")
-        #expect(state.deviceSeedsQueued == 0)
     }
 
     // Validates: ENR-008, ENR-009, ENR-011

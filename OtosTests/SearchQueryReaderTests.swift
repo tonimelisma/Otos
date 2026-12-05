@@ -281,10 +281,15 @@ struct SearchQueryReaderTests {
     }
 
     // Validates: APP-068
-    /// "Prepared" means the tower has answered once: preparing loads it and makes exactly one
-    /// warm-up prediction, preparing again makes none, and a query's embedding is the next.
-    @Test func preparingTheTowerMakesExactlyOneWarmUpPrediction() async throws {
+    /// "Prepared" means the tower has answered once. A warm prediction never loads a tower that
+    /// is not prepared; preparing loads it and makes exactly one warm-up prediction, preparing
+    /// again makes none, and a query's embedding is the next. The intent's warm prediction then
+    /// predicts once on the prepared tower, and a tower let go under memory pressure is not
+    /// loaded by it: the next query loads it instead.
+    @Test func aWarmPredictionPredictsOnlyOnATowerPreparedByExactlyOneWarmUp() async throws {
         let encoder = SearchQueryEncoder(bundle: Bundle(for: CatalogWindowViewModel.self))
+        #expect(try await !encoder.warm())
+        #expect(await !encoder.isLoaded)
         #expect(await encoder.towerPredictions == 0)
         try await encoder.prepare()
         #expect(await encoder.isPrepared)
@@ -293,23 +298,12 @@ struct SearchQueryReaderTests {
         #expect(await encoder.towerPredictions == 1)
         _ = try await encoder.englishEncoding(of: "a dog on a beach")
         #expect(await encoder.towerPredictions == 2)
-    }
-
-    // Validates: APP-068
-    /// The intent's warm prediction predicts once on a prepared tower and never loads one that
-    /// is not: a tower let go under memory pressure is loaded by the next query instead.
-    @Test func aWarmPredictionPredictsOnlyOnAPreparedTower() async throws {
-        let encoder = SearchQueryEncoder(bundle: Bundle(for: CatalogWindowViewModel.self))
-        #expect(try await !encoder.warm())
-        #expect(await !encoder.isLoaded)
-        #expect(await encoder.towerPredictions == 0)
-        try await encoder.prepare()
         #expect(try await encoder.warm())
-        #expect(await encoder.towerPredictions == 2)
+        #expect(await encoder.towerPredictions == 3)
         await encoder.releaseIfIdle()
         #expect(try await !encoder.warm())
         #expect(await !encoder.isLoaded)
-        #expect(await encoder.towerPredictions == 2)
+        #expect(await encoder.towerPredictions == 3)
     }
 
     // Validates: APP-068
@@ -519,16 +513,20 @@ struct SearchQueryReaderTests {
 
     // Validates: APP-068
     /// ADR 0048, "The intent to search": the field's focus on a prepared tower starts exactly
-    /// one warm prediction, and the intent is readied when it ends. A later focus, after it
-    /// ended, starts one more: once per focus.
+    /// one warm prediction, a second focus while it runs starts none (the one in flight answers
+    /// both), and the intent is readied when it ends. A later focus, after it ended, starts one
+    /// more: once per focus.
     @Test func aFocusOnAPreparedTowerStartsExactlyOneWarmPrediction() async {
         let tower = ScriptedTower()
         let reader = Self.reader(on: tower)
         await reader.prepare()
         await tower.warmGate.waitForArrivals(1)
         #expect(await reader.warmsStarted == 1)
+        await reader.prepare()
+        await reader.prepare()
         await tower.warmGate.open()
         await reader.intentReadied()
+        #expect(await reader.warmsStarted == 1)
         #expect(await tower.predictions == 1)
         #expect(await reader.preparationsLoaded == 0, "a prepared tower is not loaded again")
 
@@ -536,23 +534,6 @@ struct SearchQueryReaderTests {
         await reader.intentReadied()
         #expect(await reader.warmsStarted == 2)
         #expect(await tower.predictions == 2)
-        await reader.shutdown()
-    }
-
-    // Validates: APP-068
-    /// A second focus while the warm prediction runs starts none: the one in flight answers
-    /// both.
-    @Test func aSecondFocusWhileTheWarmPredictionRunsStartsNone() async {
-        let tower = ScriptedTower()
-        let reader = Self.reader(on: tower)
-        await reader.prepare()
-        await tower.warmGate.waitForArrivals(1)
-        await reader.prepare()
-        await reader.prepare()
-        await tower.warmGate.open()
-        await reader.intentReadied()
-        #expect(await reader.warmsStarted == 1)
-        #expect(await tower.predictions == 1)
         await reader.shutdown()
     }
 

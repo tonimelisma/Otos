@@ -139,32 +139,6 @@ struct CatalogChangeNamingTests {
     }
 
     // Validates: ARC-018
-    /// A file the Trash queue moved marks its row with its place in the Trash: its presence.
-    @Test func aTrashReportNamesThePresenceOfItsRows() async throws {
-        let (library, store, sent) = try await Self.makeLibrary(names: ["a.jpg"])
-        let id = library.ids[0]
-        let trash = library.temp.appending(path: "Trash", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
-        let batch = MediaTrashBatchID()
-        _ = try await store.markPendingTrash([id], batch: batch)
-        guard case let .acquired(lease) = await store.acquireNamespaceMutationLease(for: library.path, owner: .mediaTrash) else {
-            Issue.record("the root's lease was not free")
-            return
-        }
-        let destination = trash.appending(path: "a.jpg")
-        try FileManager.default.moveItem(at: library.root.appending(path: "a.jpg"), to: destination)
-        let reported = try await sent.sent {
-            await store.reconcileTrashedPaths([MediaTrashPathResult(
-                id: id, rootPath: library.path, relativePath: id.relativePath, role: .primary, succeeded: true,
-                trashURL: destination
-            )], batch: batch, under: lease)
-        }
-        #expect(reported == [.changed(.presence)])
-        #expect(await store.releaseNamespaceMutationLease(lease))
-        await store.shutdown()
-    }
-
-    // Validates: ARC-018
     /// A rescan that finds a file's size and dates changed names its file's facts — its
     /// presence, the date and kind they stand for, and what is named beside them — and the
     /// row, never every kind: its faces, record, place and search readings stay.
@@ -210,64 +184,64 @@ struct CatalogChangeNamingTests {
 
     // Validates: ARC-018
     /// A camera attached names its reach, unnamed; one that returns names its retained rows'
-    /// presence too, and its detach names the root's own state.
-    @Test func aCameraAttachNamesItsReachAndItsDetachItsOwnState() async throws {
-        let temp = try makeTestDirectory()
-        let stagingRoot = temp.appending(path: "DeviceStaging/Camera", directoryHint: .isDirectory)
-        let store = makeTestStore(location: .inMemory, scanCadence: .milliseconds(10))
-        let sent = await SentChanges.subscribing(to: store)
-        try await store.start(scansSavedLibraries: false)
-        var rootPath: LibraryRootPath?
-        let attached = try await sent.sent {
-            rootPath = try await store.attachDeviceMTP(stagingRootURL: stagingRoot, identity: .camera(id: "serial"), displayName: "Camera")
-        }
-        #expect(attached == [.changed(.membership)])
-        let path = try #require(rootPath)
-        let listing = try await store.beginSourceListing(rootPath: path)
-        let file = ScannedMediaFile(
-            relativePath: MediaRelativePath(rawValue: "DCIM/IMG_0001.JPG"), name: "IMG_0001.JPG", contentTypeIdentifier: "public.jpeg",
-            byteSize: 42, createdAt: Date(timeIntervalSince1970: 1000), contentModifiedAt: Date(timeIntervalSince1970: 1000)
-        )
-        try await store.recordSourceListingBatch([file], scan: listing)
-        try await store.completeSourceListing(scan: listing, observedPaths: [file.relativePath])
+    /// presence too, and its detach names the root's own state. A file erased from a camera
+    /// leaves the catalog: its row's presence, unnamed, since the Live Photo partner it may
+    /// leave is not read.
+    @Test func aCameraAttachDetachAndEraseNameWhatTheyChange() async throws {
+        do {
+            let temp = try makeTestDirectory()
+            let stagingRoot = temp.appending(path: "DeviceStaging/Camera", directoryHint: .isDirectory)
+            let store = makeTestStore(location: .inMemory, scanCadence: .milliseconds(10))
+            let sent = await SentChanges.subscribing(to: store)
+            try await store.start(scansSavedLibraries: false)
+            var rootPath: LibraryRootPath?
+            let attached = try await sent.sent {
+                rootPath = try await store.attachDeviceMTP(stagingRootURL: stagingRoot, identity: .camera(id: "serial"), displayName: "Camera")
+            }
+            #expect(attached == [.changed(.membership)])
+            let path = try #require(rootPath)
+            let listing = try await store.beginSourceListing(rootPath: path)
+            let file = ScannedMediaFile(
+                relativePath: MediaRelativePath(rawValue: "DCIM/IMG_0001.JPG"), name: "IMG_0001.JPG", contentTypeIdentifier: "public.jpeg",
+                byteSize: 42, createdAt: Date(timeIntervalSince1970: 1000), contentModifiedAt: Date(timeIntervalSince1970: 1000)
+            )
+            try await store.recordSourceListingBatch([file], scan: listing)
+            try await store.completeSourceListing(scan: listing, observedPaths: [file.relativePath])
 
-        let detached = try await sent.sent {
-            try await store.detachRemovableSource(identity: .camera(id: "serial"), reason: .disconnected)
-        }
-        #expect(detached.contains(Self.ownState), "\(detached)")
-        #expect(!detached.contains { $0.facts == .all }, "\(detached)")
+            let detached = try await sent.sent {
+                try await store.detachRemovableSource(identity: .camera(id: "serial"), reason: .disconnected)
+            }
+            #expect(detached.contains(Self.ownState), "\(detached)")
+            #expect(!detached.contains { $0.facts == .all }, "\(detached)")
 
-        let returned = try await sent.sent {
-            _ = try await store.attachDeviceMTP(stagingRootURL: stagingRoot, identity: .camera(id: "serial"), displayName: "Camera")
+            let returned = try await sent.sent {
+                _ = try await store.attachDeviceMTP(stagingRootURL: stagingRoot, identity: .camera(id: "serial"), displayName: "Camera")
+            }
+            #expect(returned == [.changed(.presence)], "its retained row awaits the new listing")
+            await store.shutdown()
         }
-        #expect(returned == [.changed(.presence)], "its retained row awaits the new listing")
-        await store.shutdown()
-    }
-
-    // Validates: ARC-018
-    /// A file erased from a camera leaves the catalog: its row's presence, unnamed, since the
-    /// Live Photo partner it may leave is not read.
-    @Test func anErasedFileNamesThePresenceOfItsRow() async throws {
-        let temp = try makeTestDirectory()
-        let stagingRoot = temp.appending(path: "DeviceStaging/Camera", directoryHint: .isDirectory)
-        let store = makeTestStore(location: .inMemory, scanCadence: .milliseconds(10))
-        let sent = await SentChanges.subscribing(to: store)
-        try await store.start(scansSavedLibraries: false)
-        let path = try await store.attachDeviceMTP(stagingRootURL: stagingRoot, identity: .camera(id: "serial"), displayName: "Camera")
-        let file = ScannedMediaFile(
-            relativePath: MediaRelativePath(rawValue: "DCIM/IMG_0001.JPG"), name: "IMG_0001.JPG", contentTypeIdentifier: "public.jpeg",
-            byteSize: 42, createdAt: Date(timeIntervalSince1970: 1000), contentModifiedAt: Date(timeIntervalSince1970: 1000)
-        )
-        let listing = try await store.beginSourceListing(rootPath: path)
-        try await store.recordSourceListingBatch([file], scan: listing)
-        try await store.completeSourceListing(scan: listing, observedPaths: [file.relativePath])
-        let operation = ActiveSourceEraseOperation(
-            key: .make(), sourceKind: .deviceMTP, sourceDeviceIdentity: .camera(id: "serial"), sourceRootPath: path,
-            sourceRelativePath: file.relativePath, sourceByteSize: file.byteSize, updatedAt: Date()
-        )
-        try await store.beginSourceEraseOperation(operation)
-        #expect(try await sent.sent { try await store.recordSourceFileErased(operation) } == [.changed(.presence)])
-        await store.shutdown()
+        do {
+            let temp = try makeTestDirectory()
+            let stagingRoot = temp.appending(path: "DeviceStaging/Camera", directoryHint: .isDirectory)
+            let store = makeTestStore(location: .inMemory, scanCadence: .milliseconds(10))
+            let sent = await SentChanges.subscribing(to: store)
+            try await store.start(scansSavedLibraries: false)
+            let path = try await store.attachDeviceMTP(stagingRootURL: stagingRoot, identity: .camera(id: "serial"), displayName: "Camera")
+            let file = ScannedMediaFile(
+                relativePath: MediaRelativePath(rawValue: "DCIM/IMG_0001.JPG"), name: "IMG_0001.JPG", contentTypeIdentifier: "public.jpeg",
+                byteSize: 42, createdAt: Date(timeIntervalSince1970: 1000), contentModifiedAt: Date(timeIntervalSince1970: 1000)
+            )
+            let listing = try await store.beginSourceListing(rootPath: path)
+            try await store.recordSourceListingBatch([file], scan: listing)
+            try await store.completeSourceListing(scan: listing, observedPaths: [file.relativePath])
+            let operation = ActiveSourceEraseOperation(
+                key: .make(), sourceKind: .deviceMTP, sourceDeviceIdentity: .camera(id: "serial"), sourceRootPath: path,
+                sourceRelativePath: file.relativePath, sourceByteSize: file.byteSize, updatedAt: Date()
+            )
+            try await store.beginSourceEraseOperation(operation)
+            #expect(try await sent.sent { try await store.recordSourceFileErased(operation) } == [.changed(.presence)])
+            await store.shutdown()
+        }
     }
 
     // Validates: ARC-018
@@ -344,9 +318,10 @@ struct CatalogChangeNamingTests {
     }
 
     // Validates: ARC-018
-    /// A Trash move undone puts the file back at its path: the reconcile names the row's file
+    /// A file the Trash queue moved marks its row with its place in the Trash: its presence.
+    /// The move undone puts the file back at its path: the reconcile names the row's file
     /// facts, never every kind.
-    @Test func aTrashMoveUndoneNamesTheFileFactsOfItsRow() async throws {
+    @Test func aTrashMoveNamesItsPresenceAndItsUndoTheFileFactsOfItsRow() async throws {
         let (library, store, sent) = try await Self.makeLibrary(names: ["a.jpg"])
         let id = library.ids[0]
         let item = try #require(try await store.windowReads.mediaTrashItems(for: [id]).first)
@@ -360,9 +335,12 @@ struct CatalogChangeNamingTests {
         }
         let file = library.root.appending(path: "a.jpg"), destination = trash.appending(path: "a.jpg")
         try FileManager.default.moveItem(at: file, to: destination)
-        await store.reconcileTrashedPaths([MediaTrashPathResult(
-            id: id, rootPath: library.path, relativePath: id.relativePath, role: .primary, succeeded: true, trashURL: destination
-        )], batch: batch, under: lease)
+        let reported = try await sent.sent {
+            await store.reconcileTrashedPaths([MediaTrashPathResult(
+                id: id, rootPath: library.path, relativePath: id.relativePath, role: .primary, succeeded: true, trashURL: destination
+            )], batch: batch, under: lease)
+        }
+        #expect(reported == [.changed(.presence)])
         #expect(await store.releaseNamespaceMutationLease(lease))
 
         // Undo puts the file back and re-catalogs it under the root's lease, as

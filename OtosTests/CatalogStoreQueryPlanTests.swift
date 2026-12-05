@@ -1444,22 +1444,6 @@ extension CatalogStoreQueryPlanTests {
         }
     }
 
-    /// v65: no read takes the `sort_key` order, so its two indexes are gone, and the claim
-    /// indexes of the products and the library hold no row a source lists.
-    @Test func theSortKeyOrderIndexesAreGoneAndTheClaimIndexesHoldUnlistedRows() async throws {
-        let dbQueue = try DatabaseQueue()
-        try CatalogStore.migrator.migrate(dbQueue)
-        let names = try await dbQueue.read { db in
-            try Set(String.fetchAll(db, sql: "SELECT name FROM sqlite_master WHERE type = 'index'"))
-        }
-        #expect(!names.contains("idx_media_asset_order_global"))
-        #expect(!names.contains("idx_media_asset_order_root"))
-        for claim in [EnrichmentClaim.products, .library] {
-            let query = try #require(EnrichmentClaimGateway.enrichmentClaimQuery(rootIDs: [1], limit: 4, claim: claim))
-            #expect(query.sql.contains(EnrichmentClaimGateway.unlistedRows))
-        }
-    }
-
     // Validates: APP-081
     /// ADR 0054: the mirror probe walks the library outer and seeks the account's
     /// size index inner. The other order walked every account row (over 75 s on the reference

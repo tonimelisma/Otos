@@ -34,60 +34,65 @@ extension AppKitWindowTests {
             #expect(try harness.runStart(of: after) > 0)
         }
 
-        @Test func focusTargetParkedBeforeWindowScrollsOnViewDidAppear() async {
-            let controller = MediaGridViewController(
-                presentation: .strip(tileEdge: MediaGridPresentation.defaultStripTileEdge)
-            )
-            _ = controller.view
-            let ids = (0 ..< 40).map { makeStripAssetID(path: "appear-\($0).jpg") }
-            let target = ids[25]
-            adoptStripGrid(controller, ids: ids)
-            controller.receiveFocusTarget(target)
-            #expect(controller.pendingFocusTargetID == target)
-            #expect(controller.view.window == nil)
+        /// A focus target that arrives before the strip can scroll parks, and is centered once the strip
+        /// can: when the view appears in its window, and when the same target is delivered again (for an
+        /// update pass where appear has not run yet).
+        @Test func aFocusTargetParkedBeforeLayoutIsCenteredOnAppearOrRedelivery() async {
+            do {
+                let controller = MediaGridViewController(
+                    presentation: .strip(tileEdge: MediaGridPresentation.defaultStripTileEdge)
+                )
+                _ = controller.view
+                let ids = (0 ..< 40).map { makeStripAssetID(path: "appear-\($0).jpg") }
+                let target = ids[25]
+                adoptStripGrid(controller, ids: ids)
+                controller.receiveFocusTarget(target)
+                #expect(controller.pendingFocusTargetID == target)
+                #expect(controller.view.window == nil)
 
-            let window = orderedInTestWindow(width: 320, height: 120, contentView: controller.view)
-            // AppKit's window list retains an ordered-in window, so a local binding
-            // going out of scope is not enough to release it.
-            defer { window.close() }
-            controller.view.layoutSubtreeIfNeeded()
-            controller.collectionView.layoutSubtreeIfNeeded()
-            // Flush the deferred viewDidLayout focus retry (scroll mid-layout is a no-op).
-            await drainMainQueue()
-            if controller.pendingFocusTargetID != nil {
-                controller.viewDidAppear()
+                let window = orderedInTestWindow(width: 320, height: 120, contentView: controller.view)
+                // AppKit's window list retains an ordered-in window, so a local binding
+                // going out of scope is not enough to release it.
+                defer { window.close() }
+                controller.view.layoutSubtreeIfNeeded()
+                controller.collectionView.layoutSubtreeIfNeeded()
+                // Flush the deferred viewDidLayout focus retry (scroll mid-layout is a no-op).
+                await drainMainQueue()
+                if controller.pendingFocusTargetID != nil {
+                    controller.viewDidAppear()
+                }
+
+                #expect(controller.pendingFocusTargetID == nil)
+                assertStripFocusCentered(controller, target: target)
             }
 
-            #expect(controller.pendingFocusTargetID == nil)
-            assertStripFocusCentered(controller, target: target)
-        }
+            do {
+                let controller = MediaGridViewController(
+                    presentation: .strip(tileEdge: MediaGridPresentation.defaultStripTileEdge)
+                )
+                _ = controller.view
+                let ids = (0 ..< 40).map { makeStripAssetID(path: "redeliver-\($0).jpg") }
+                let target = ids[25]
+                adoptStripGrid(controller, ids: ids)
+                controller.receiveFocusTarget(target)
+                #expect(controller.pendingFocusTargetID == target)
 
-        @Test func focusTargetRetryOnRedeliveredSameID() async {
-            let controller = MediaGridViewController(
-                presentation: .strip(tileEdge: MediaGridPresentation.defaultStripTileEdge)
-            )
-            _ = controller.view
-            let ids = (0 ..< 40).map { makeStripAssetID(path: "redeliver-\($0).jpg") }
-            let target = ids[25]
-            adoptStripGrid(controller, ids: ids)
-            controller.receiveFocusTarget(target)
-            #expect(controller.pendingFocusTargetID == target)
+                let window = orderedInTestWindow(width: 320, height: 120, contentView: controller.view)
+                // AppKit's window list retains an ordered-in window, so a local binding
+                // going out of scope is not enough to release it.
+                defer { window.close() }
+                controller.view.layoutSubtreeIfNeeded()
+                controller.collectionView.layoutSubtreeIfNeeded()
+                // Flush deferred layout retry so the park is cleared before redelivery,
+                // or still pending if layout attributes were not ready yet.
+                await drainMainQueue()
 
-            let window = orderedInTestWindow(width: 320, height: 120, contentView: controller.view)
-            // AppKit's window list retains an ordered-in window, so a local binding
-            // going out of scope is not enough to release it.
-            defer { window.close() }
-            controller.view.layoutSubtreeIfNeeded()
-            controller.collectionView.layoutSubtreeIfNeeded()
-            // Flush deferred layout retry so the park is cleared before redelivery,
-            // or still pending if layout attributes were not ready yet.
-            await drainMainQueue()
-
-            // Same id redelivery must retry a parked target (belt-and-braces for
-            // update-pass ordering where appear has not yet run).
-            controller.receiveFocusTarget(target)
-            #expect(controller.pendingFocusTargetID == nil)
-            assertStripFocusCentered(controller, target: target)
+                // Same id redelivery must retry a parked target (belt-and-braces for
+                // update-pass ordering where appear has not yet run).
+                controller.receiveFocusTarget(target)
+                #expect(controller.pendingFocusTargetID == nil)
+                assertStripFocusCentered(controller, target: target)
+            }
         }
 
         @Test func focusTargetUnchangedDoesNotScroll() throws {
@@ -118,32 +123,35 @@ extension AppKitWindowTests {
             #expect(harness.modelSelection.selection == [harness.ids[2]])
         }
 
-        @Test func stripClaimsFirstResponderOnAppear() throws {
-            let harness = try StripHarness(itemCount: 8, windowWidth: 640)
-            harness.controller.viewDidAppear()
-            #expect(harness.window.firstResponder === harness.controller.collectionView)
-        }
+        /// The strip claims first responder when it appears in its window. `NSViewControllerRepresentable`
+        /// can show the view before it has a window; the claim is then made when the collection view
+        /// reports entering one, not on a timer.
+        @Test func theStripClaimsFirstResponderOnAppearAndOnEnteringItsWindow() throws {
+            do {
+                let harness = try StripHarness(itemCount: 8, windowWidth: 640)
+                harness.controller.viewDidAppear()
+                #expect(harness.window.firstResponder === harness.controller.collectionView)
+            }
 
-        /// `NSViewControllerRepresentable` can show the view before it has a window. The
-        /// claim is made when the collection view reports entering one, not on a timer.
-        @Test func aStripThatAppearsBeforeItsWindowClaimsFirstResponderWhenItHasOne() {
-            let controller = MediaGridViewController(
-                presentation: .strip(tileEdge: MediaGridPresentation.defaultStripTileEdge)
-            )
-            _ = controller.view
-            adoptStripGrid(controller, ids: (0 ..< 4).map { makeStripAssetID(path: "early-\($0).jpg") })
-            let window = orderedInTestWindow(width: 640, height: 120, contentView: NSView())
-            defer { window.close() }
-            let field = NSTextField()
-            window.contentView?.addSubview(field)
-            window.makeFirstResponder(field)
-            controller.viewDidAppear()
+            do {
+                let controller = MediaGridViewController(
+                    presentation: .strip(tileEdge: MediaGridPresentation.defaultStripTileEdge)
+                )
+                _ = controller.view
+                adoptStripGrid(controller, ids: (0 ..< 4).map { makeStripAssetID(path: "early-\($0).jpg") })
+                let window = orderedInTestWindow(width: 640, height: 120, contentView: NSView())
+                defer { window.close() }
+                let field = NSTextField()
+                window.contentView?.addSubview(field)
+                window.makeFirstResponder(field)
+                controller.viewDidAppear()
 
-            // Synchronous: the claim is made as the view enters the window, with no turn of
-            // the run loop in between, so a deferred retry could not have run yet.
-            window.contentView?.addSubview(controller.view)
+                // Synchronous: the claim is made as the view enters the window, with no turn of
+                // the run loop in between, so a deferred retry could not have run yet.
+                window.contentView?.addSubview(controller.view)
 
-            #expect(window.firstResponder === controller.collectionView)
+                #expect(window.firstResponder === controller.collectionView)
+            }
         }
     }
 }

@@ -115,18 +115,17 @@ struct VideoSourceTests {
     }
 
     // Validates: APP-104
-    /// Every item maps to its override and back: Automatic is the recipe's nil.
-    @Test func theMenusSelectionMapsToTheOverride() {
+    /// The Source menu's items map to their override and back (Automatic is the recipe's nil),
+    /// every source is named as the line shows it, and every curve the conversion knows is
+    /// offered.
+    @Test func theMenusItemsMapToTheOverrideAndAreNamedAsTheLineShowsThem() {
         let choices: [VideoSourceChoice?] = [nil, .log(Self.sLog3), .neutral, .finished]
         let selections: [VideoSourceMenuSelection] = [.automatic, .log(Self.sLog3), .neutral, .finished]
         for (choice, selection) in zip(choices, selections) {
             #expect(VideoSourceMenuSelection(choice) == selection)
             #expect(selection.choice == choice)
         }
-    }
 
-    // Validates: APP-104
-    @Test func sourcesAreNamedAsTheLineShowsThem() {
         #expect(VideoSourcePresentation.name(LogEncoding(curve: .sLog3, gamut: .sGamut3Cine)) == "Sony S-Log3 / S-Gamut3.Cine")
         #expect(VideoSourcePresentation.name(LogEncoding(curve: .sLog3, gamut: nil)) == "Sony S-Log3 / S-Gamut3.Cine")
         #expect(VideoSourcePresentation.name(LogEncoding(curve: .canonLog3, gamut: .cinemaGamut)) == "Canon Log 3 / Cinema Gamut")

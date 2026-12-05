@@ -58,152 +58,157 @@ struct DerivedFileLifecycleTests {
     }
 
     // Validates: ENR-004
-    /// What a crash between a promotion and its row, or an older build, left: removed by the
-    /// next launch's reconciliation, which the unclean exit owes; a present row's own unnamed
-    /// name is kept. A clean quit owes nothing, and the next launch lists nothing.
-    @Test func anUncleanExitOwesOneReconciliationAndACleanOneOwesNone() async throws {
-        let library = try await GeneratedLibrary.make(["a.jpg", "c.jpg"])
-        let directory = library.directory
-        let id = library.id
-        var store = library.store
-        _ = try await store.backgroundReads.reconcileDerivedFilesIfOwed()
-        try await render([id("a.jpg"), id("c.jpg")], store: store, directory: directory)
-        try library.delete("c.jpg")
-        _ = try await waitForCatalogStoreState(store) { !$0.isScanning && $0.testAssets.count == 1 }
-        await store.derivedFolder?.untilSettled()
-        #expect(store.derivedFolder?.closeSession() == true)
-        await store.shutdown()
+    /// An unclean exit owes the next launch one reconciliation, which removes what no row
+    /// names and keeps every named file. A process that ends between a promotion's file write
+    /// and its commit leaves the promoted files on disk with no commit hook run: the file no
+    /// row names goes, and a named thumbnail the uncommitted promotion overwrote in place
+    /// stays. Leftovers a crash or another build left go too, while a present row's own name
+    /// its column does not name yet is kept. A clean quit owes nothing, so the next launch,
+    /// after a reconciliation or none, lists nothing.
+    @Test func anUncleanExitOwesOneReconciliationThatLosesNoNamedFile() async throws {
+        do {
+            let library = try await GeneratedLibrary.make(["a.jpg", "b.jpg"])
+            let directory = library.directory
+            let id = library.id
+            var store = library.store
+            _ = try await store.backgroundReads.reconcileDerivedFilesIfOwed()
+            try await render([id("a.jpg"), id("b.jpg")], store: store, directory: directory)
+            let namedBefore = try await named(store)
+            let folder = try #require(store.derivedFolder)
 
-        // A clean relaunch reads the counters and lists nothing.
-        store = try await library.relaunch()
-        guard case .counted = try #require(try await store.backgroundReads.reconcileDerivedFilesIfOwed()) else {
-            Issue.record("a clean relaunch reconciled")
-            return
-        }
-        // This session ends without closing, as a crash would, leaving files no row names.
-        let purged = [
-            ThumbnailStore.relativeName(for: id("c.jpg")), ThumbnailStore.previewRelativeName(for: id("c.jpg")),
-        ]
-        for leftover in ["0123abcd.jpg", "0123abcd.heic", "thumb.jpg.tmp-1"] + purged {
-            try Data("left".utf8).write(to: directory.appending(path: leftover))
-        }
-        // A file of a present row's own identity that its column does not name (yet): the row
-        // writes exactly this name when it renders, so it is never removed.
-        let unnamedOwn = ThumbnailStore.faceFramesRelativeName(for: id("a.jpg"))
-        try Data("frames".utf8).write(to: directory.appending(path: unnamedOwn))
-        await store.shutdown()
-
-        store = try await library.relaunch()
-        let outcome = try #require(try await store.backgroundReads.reconcileDerivedFilesIfOwed())
-        #expect(outcome.reason == "uncleanExit")
-        #expect(outcome.removed?.files[.thumbnail] == 2)
-        #expect(outcome.removed?.files[.preview] == 2)
-        #expect(outcome.removed?.files[.other] == 1)
-        let namedNow = try await named(store)
-        #expect(try listed(directory) == namedNow.union([unnamedOwn]))
-        try await expectCountersMatchCensus(directory, store)
-        await store.derivedFolder?.untilSettled()
-        #expect(store.derivedFolder?.closeSession() == true)
-        await store.shutdown()
-
-        // One reconciliation: the next clean launch lists nothing.
-        store = try await library.relaunch()
-        guard case .counted = try #require(try await store.backgroundReads.reconcileDerivedFilesIfOwed()) else {
-            Issue.record("a launch after a reconciliation and a clean quit reconciled again")
-            return
-        }
-        await store.shutdown()
-    }
-
-    // Validates: ENR-004
-    /// The counters equal a census after a seeded random run of renders, re-renders, moves,
-    /// deletions, new files and camera thumbnails.
-    @Test func theCountersEqualACensusAfterRandomOperations() async throws {
-        let library = try await GeneratedLibrary.make((0 ..< 6).map { "p\($0).jpg" })
-        let store = library.store
-        let directory = library.directory
-        _ = try await store.backgroundReads.reconcileDerivedFilesIfOwed()
-        var random = SeededRandom(seed: 0x0715)
-        var next = 6
-        for _ in 0 ..< 24 {
-            let present = try await catalogStoreTestState(store).testAssets.map(\.id)
-            guard let target = present.randomElement(using: &random) else {
-                break
+            // The uncommitted write: one promotion over a named thumbnail, one to a name no row
+            // holds. Its transaction never ends, so neither of its hooks runs, as in a crash.
+            var crashConfiguration = Configuration()
+            crashConfiguration.allowsUnsafeTransactions = true
+            let crashQueue = try DatabaseQueue(configuration: crashConfiguration)
+            try crashQueue.inDatabase { db in
+                try db.execute(sql: "CREATE TABLE derived_folder (kind TEXT PRIMARY KEY, files INTEGER, bytes INTEGER)")
+                try db.execute(sql: "BEGIN")
+                for name in [ThumbnailStore.relativeName(for: id("a.jpg")), String(repeating: "e", count: 64) + ".jpg"] {
+                    let staged = try ThumbnailStore.stageProvisionalJPEG(Data("uncommitted".utf8), finalRelativeName: name, in: directory)
+                    try folder.promote(staged, db: db)
+                }
             }
-            switch random.next() % 5 {
-            case 0:
-                try await render(Array(present.shuffled(using: &random).prefix(3)), store: store, directory: directory)
-            case 1:
-                let newName = "p\(next).jpg"
-                next += 1
-                try library.move(target.relativePath.rawValue, to: newName)
-                _ = try await waitForCatalogStoreState(store) { state in
-                    !state.isScanning && state.testAssets.contains { $0.id == library.id(newName) }
-                }
-            case 2 where present.count > 2:
-                try library.delete(target.relativePath.rawValue)
-                _ = try await waitForCatalogStoreState(store) { state in
-                    !state.isScanning && !state.testAssets.contains { $0.id == target }
-                }
-            case 3:
-                let newName = "p\(next).jpg"
-                next += 1
-                try library.add(newName)
-                _ = try await waitForCatalogStoreState(store) { state in
-                    !state.isScanning && state.testAssets.contains { $0.id == library.id(newName) }
-                }
-            default:
-                let staged = try ThumbnailStore.stageProvisionalJPEG(
-                    Data("camera".utf8), finalRelativeName: ThumbnailStore.relativeName(for: target), in: directory
-                )
-                try await store.applyProvisionalThumbnails([target: staged])
+            await store.shutdown()
+
+            store = try await library.relaunch()
+            let outcome = try #require(try await store.backgroundReads.reconcileDerivedFilesIfOwed())
+            #expect(outcome.reason == "uncleanExit")
+            #expect(outcome.removed?.files[.thumbnail] == 1)
+            #expect(try listed(directory) == namedBefore)
+            for name in namedBefore {
+                #expect(FileManager.default.fileExists(atPath: ThumbnailStore.url(for: name, in: directory).path(percentEncoded: false)))
             }
             try await expectCountersMatchCensus(directory, store)
+            withExtendedLifetime(crashQueue) {}
+            await store.shutdown()
         }
-        await store.shutdown()
-    }
 
-    /// A process that ends between a promotion's file write and its commit: the promoted
-    /// files are on disk, no commit hook ran and the session never closed. The next open owes
-    /// a reconciliation, which removes the file no row names and keeps every named file —
-    /// including a named thumbnail the uncommitted promotion overwrote in place.
-    @Test func aCrashBetweenAPromotionAndItsCommitOwesAReconciliationAndLosesNoNamedFile() async throws {
-        let library = try await GeneratedLibrary.make(["a.jpg", "b.jpg"])
-        let directory = library.directory
-        let id = library.id
-        var store = library.store
-        _ = try await store.backgroundReads.reconcileDerivedFilesIfOwed()
-        try await render([id("a.jpg"), id("b.jpg")], store: store, directory: directory)
-        let namedBefore = try await named(store)
-        let folder = try #require(store.derivedFolder)
+        do {
+            let library = try await GeneratedLibrary.make(["a.jpg", "c.jpg"])
+            let directory = library.directory
+            let id = library.id
+            var store = library.store
+            _ = try await store.backgroundReads.reconcileDerivedFilesIfOwed()
+            try await render([id("a.jpg"), id("c.jpg")], store: store, directory: directory)
+            try library.delete("c.jpg")
+            _ = try await waitForCatalogStoreState(store) { !$0.isScanning && $0.testAssets.count == 1 }
+            await store.derivedFolder?.untilSettled()
+            #expect(store.derivedFolder?.closeSession() == true)
+            await store.shutdown()
 
-        // The uncommitted write: one promotion over a named thumbnail, one to a name no row
-        // holds. Its transaction never ends, so neither of its hooks runs, as in a crash.
-        var crashConfiguration = Configuration()
-        crashConfiguration.allowsUnsafeTransactions = true
-        let crashQueue = try DatabaseQueue(configuration: crashConfiguration)
-        try crashQueue.inDatabase { db in
-            try db.execute(sql: "CREATE TABLE derived_folder (kind TEXT PRIMARY KEY, files INTEGER, bytes INTEGER)")
-            try db.execute(sql: "BEGIN")
-            for name in [ThumbnailStore.relativeName(for: id("a.jpg")), String(repeating: "e", count: 64) + ".jpg"] {
-                let staged = try ThumbnailStore.stageProvisionalJPEG(Data("uncommitted".utf8), finalRelativeName: name, in: directory)
-                try folder.promote(staged, db: db)
+            // A clean relaunch reads the counters and lists nothing.
+            store = try await library.relaunch()
+            guard case .counted = try #require(try await store.backgroundReads.reconcileDerivedFilesIfOwed()) else {
+                Issue.record("a clean relaunch reconciled")
+                return
             }
-        }
-        await store.shutdown()
+            // This session ends without closing, as a crash would, leaving files no row names.
+            let purged = [
+                ThumbnailStore.relativeName(for: id("c.jpg")), ThumbnailStore.previewRelativeName(for: id("c.jpg")),
+            ]
+            for leftover in ["0123abcd.jpg", "0123abcd.heic", "thumb.jpg.tmp-1"] + purged {
+                try Data("left".utf8).write(to: directory.appending(path: leftover))
+            }
+            // A file of a present row's own identity that its column does not name (yet): the row
+            // writes exactly this name when it renders, so it is never removed.
+            let unnamedOwn = ThumbnailStore.faceFramesRelativeName(for: id("a.jpg"))
+            try Data("frames".utf8).write(to: directory.appending(path: unnamedOwn))
+            await store.shutdown()
 
-        store = try await library.relaunch()
-        let outcome = try #require(try await store.backgroundReads.reconcileDerivedFilesIfOwed())
-        #expect(outcome.reason == "uncleanExit")
-        #expect(outcome.removed?.files[.thumbnail] == 1)
-        #expect(try listed(directory) == namedBefore)
-        for name in namedBefore {
-            #expect(FileManager.default.fileExists(atPath: ThumbnailStore.url(for: name, in: directory).path(percentEncoded: false)))
+            store = try await library.relaunch()
+            let outcome = try #require(try await store.backgroundReads.reconcileDerivedFilesIfOwed())
+            #expect(outcome.reason == "uncleanExit")
+            #expect(outcome.removed?.files[.thumbnail] == 2)
+            #expect(outcome.removed?.files[.preview] == 2)
+            #expect(outcome.removed?.files[.other] == 1)
+            let namedNow = try await named(store)
+            #expect(try listed(directory) == namedNow.union([unnamedOwn]))
+            try await expectCountersMatchCensus(directory, store)
+            await store.derivedFolder?.untilSettled()
+            #expect(store.derivedFolder?.closeSession() == true)
+            await store.shutdown()
+
+            // One reconciliation: the next clean launch lists nothing.
+            store = try await library.relaunch()
+            guard case .counted = try #require(try await store.backgroundReads.reconcileDerivedFilesIfOwed()) else {
+                Issue.record("a launch after a reconciliation and a clean quit reconciled again")
+                return
+            }
+            await store.shutdown()
         }
-        try await expectCountersMatchCensus(directory, store)
-        withExtendedLifetime(crashQueue) {}
-        await store.shutdown()
     }
+
+    // Weekly (ADR 0078): pull requests leave it out of the build.
+    #if !OTOS_SKIP_WEEKLY_TESTS
+        // Validates: ENR-004
+        /// The counters equal a census after a seeded random run of renders, re-renders, moves,
+        /// deletions, new files and camera thumbnails.
+        @Test func theCountersEqualACensusAfterRandomOperations() async throws {
+            let library = try await GeneratedLibrary.make((0 ..< 6).map { "p\($0).jpg" })
+            let store = library.store
+            let directory = library.directory
+            _ = try await store.backgroundReads.reconcileDerivedFilesIfOwed()
+            var random = SeededRandom(seed: 0x0715)
+            var next = 6
+            for _ in 0 ..< 24 {
+                let present = try await catalogStoreTestState(store).testAssets.map(\.id)
+                guard let target = present.randomElement(using: &random) else {
+                    break
+                }
+                switch random.next() % 5 {
+                case 0:
+                    try await render(Array(present.shuffled(using: &random).prefix(3)), store: store, directory: directory)
+                case 1:
+                    let newName = "p\(next).jpg"
+                    next += 1
+                    try library.move(target.relativePath.rawValue, to: newName)
+                    _ = try await waitForCatalogStoreState(store) { state in
+                        !state.isScanning && state.testAssets.contains { $0.id == library.id(newName) }
+                    }
+                case 2 where present.count > 2:
+                    try library.delete(target.relativePath.rawValue)
+                    _ = try await waitForCatalogStoreState(store) { state in
+                        !state.isScanning && !state.testAssets.contains { $0.id == target }
+                    }
+                case 3:
+                    let newName = "p\(next).jpg"
+                    next += 1
+                    try library.add(newName)
+                    _ = try await waitForCatalogStoreState(store) { state in
+                        !state.isScanning && state.testAssets.contains { $0.id == library.id(newName) }
+                    }
+                default:
+                    let staged = try ThumbnailStore.stageProvisionalJPEG(
+                        Data("camera".utf8), finalRelativeName: ThumbnailStore.relativeName(for: target), in: directory
+                    )
+                    try await store.applyProvisionalThumbnails([target: staged])
+                }
+                try await expectCountersMatchCensus(directory, store)
+            }
+            await store.shutdown()
+        }
+    #endif
 
     /// A root's rename journals its files' moves in the write that renames the rows, and moves
     /// them after it: the folder then holds exactly the new names, and the counters match.

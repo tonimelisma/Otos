@@ -119,8 +119,9 @@ struct ReadFreeingConnectionTests {
 
     /// A read cancelled while every connection is taken throws at once, while the read ahead
     /// of it still holds the connection, and never runs its body: a superseded read does not
-    /// keep its caller waiting for the pool.
-    @Test func aReadCancelledWhileItWaitsForAConnectionThrowsAtOnce() async throws {
+    /// keep its caller waiting for the pool. A task cancelled before its read starts reads
+    /// nothing either.
+    @Test func aCancelledReadThrowsAtOnceAndRunsNoBody() async throws {
         let directory = try makeTestDirectory()
         var configuration = Configuration()
         configuration.maximumReaderCount = 1
@@ -153,24 +154,18 @@ struct ReadFreeingConnectionTests {
         // The cancelled read reached the connection after the first and gave it straight back.
         #expect(try await pool.readFreeingConnection { _ in 2 } == 2)
         #expect(!ran.withLock { $0 })
-        try pool.close()
-    }
 
-    /// A task cancelled before its read starts reads nothing.
-    @Test func aReadCancelledBeforeItStartsRunsNoBody() async throws {
-        let directory = try makeTestDirectory()
-        let pool = try DatabasePool(path: directory.appending(path: "reads.sqlite").path(percentEncoded: false))
-        let ran = Mutex(false)
-        let reading = Task {
+        let ranUnstarted = Mutex(false)
+        let unstarted = Task {
             withUnsafeCurrentTask { $0?.cancel() }
             return try await pool.readFreeingConnection { _ in
-                ran.withLock { $0 = true }
+                ranUnstarted.withLock { $0 = true }
             }
         }
         await #expect(throws: CancellationError.self) {
-            try await reading.value
+            try await unstarted.value
         }
-        #expect(!ran.withLock { $0 })
+        #expect(!ranUnstarted.withLock { $0 })
         try pool.close()
     }
 }

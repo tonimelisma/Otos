@@ -188,69 +188,67 @@ struct CatalogWindowViewModelMapTests {
     /// would zoom again, or a neighbouring stack — has moved under the pointer. The second click
     /// is the gesture's: it opens the stack the first click acted on, a third does nothing more,
     /// and a click AppKit counts as one begins a new gesture whose own second click is left to
-    /// what lies under it. A double-click on a stack no zoom can split opens it once.
+    /// what lies under it. A stack no zoom can split opens on its first click, and the second
+    /// click of the double-click is that gesture's and opens nothing again.
     @MainActor
     @Test func aDoubleClicksSecondClickNeverActsOnWhatTheFirstMovedUnderThePointer() async throws {
-        let model = makeViewModel()
-        model.startMapClustering()
-        model.selectSidebar(.places)
-        let located = [
-            LocatedAsset(id: id("centre-a.jpg"), coordinate: PlaceCoordinate(latitude: 60.170, longitude: 24.94)),
-            LocatedAsset(id: id("centre-b.jpg"), coordinate: PlaceCoordinate(latitude: 60.180, longitude: 24.94)),
-            LocatedAsset(id: id("east-a.jpg"), coordinate: PlaceCoordinate(latitude: 60.170, longitude: 27.0)),
-            LocatedAsset(id: id("east-b.jpg"), coordinate: PlaceCoordinate(latitude: 60.180, longitude: 27.0)),
-        ]
-        model.applyState(windowState(model, scope: .places, ids: located.map(\.id), map: CatalogMapState(located: located)))
-        let shown = viewport(latitudinalMeters: 400_000)
-        model.mapViewportChanged(shown)
-        let clusters = try await waitForValue { model.mapClusters.count == 2 ? model.mapClusters : nil }
-        let east = try #require(clusters.first { $0.memberIDs.contains(id("east-a.jpg")) })
-        #expect(!east.isExactPlace)
+        do {
+            let model = makeViewModel()
+            model.startMapClustering()
+            model.selectSidebar(.places)
+            let located = [
+                LocatedAsset(id: id("centre-a.jpg"), coordinate: PlaceCoordinate(latitude: 60.170, longitude: 24.94)),
+                LocatedAsset(id: id("centre-b.jpg"), coordinate: PlaceCoordinate(latitude: 60.180, longitude: 24.94)),
+                LocatedAsset(id: id("east-a.jpg"), coordinate: PlaceCoordinate(latitude: 60.170, longitude: 27.0)),
+                LocatedAsset(id: id("east-b.jpg"), coordinate: PlaceCoordinate(latitude: 60.180, longitude: 27.0)),
+            ]
+            model.applyState(windowState(model, scope: .places, ids: located.map(\.id), map: CatalogMapState(located: located)))
+            let shown = viewport(latitudinalMeters: 400_000)
+            model.mapViewportChanged(shown)
+            let clusters = try await waitForValue { model.mapClusters.count == 2 ? model.mapClusters : nil }
+            let east = try #require(clusters.first { $0.memberIDs.contains(id("east-a.jpg")) })
+            #expect(!east.isExactPlace)
 
-        // A click begins a gesture; a second click begun on bare map is not one of a stack's.
-        #expect(!model.mapMouseDown(clickCount: 1))
-        #expect(!model.mapMouseDown(clickCount: 2))
-        #expect(model.queryDescriptor.scope == .places)
+            // A click begins a gesture; a second click begun on bare map is not one of a stack's.
+            #expect(!model.mapMouseDown(clickCount: 1))
+            #expect(!model.mapMouseDown(clickCount: 2))
+            #expect(model.queryDescriptor.scope == .places)
 
-        #expect(!model.mapMouseDown(clickCount: 1))
-        model.clickMapCluster(east)
-        let zoom = try #require(model.mapCameraRequest)
-        #expect(MapClusterPolicy.region(of: zoom.bounds).centerLongitude > 26)
-        // The flight brings the east stack to the centre, where the centre stack was.
-        model.mapViewportChanged(viewport(latitudinalMeters: 60000, longitude: 27.0))
-        #expect(model.mapMouseDown(clickCount: 2))
-        let stack = SidebarSelection.mapStack(MapStack(members: east.memberIDs))
-        #expect(model.queryDescriptor.scope == stack)
-        let generation = model.queryGeneration
-        #expect(model.mapMouseDown(clickCount: 3))
-        #expect(model.queryGeneration == generation)
-        #expect(model.mapLeftViewport == shown)
+            #expect(!model.mapMouseDown(clickCount: 1))
+            model.clickMapCluster(east)
+            let zoom = try #require(model.mapCameraRequest)
+            #expect(MapClusterPolicy.region(of: zoom.bounds).centerLongitude > 26)
+            // The flight brings the east stack to the centre, where the centre stack was.
+            model.mapViewportChanged(viewport(latitudinalMeters: 60000, longitude: 27.0))
+            #expect(model.mapMouseDown(clickCount: 2))
+            let stack = SidebarSelection.mapStack(MapStack(members: east.memberIDs))
+            #expect(model.queryDescriptor.scope == stack)
+            let generation = model.queryGeneration
+            #expect(model.mapMouseDown(clickCount: 3))
+            #expect(model.queryGeneration == generation)
+            #expect(model.mapLeftViewport == shown)
 
-        // A click AppKit counts as one, after the gesture: the next second click is not taken.
-        #expect(!model.mapMouseDown(clickCount: 1))
-        #expect(!model.mapMouseDown(clickCount: 2))
-        #expect(model.queryGeneration == generation)
-    }
+            // A click AppKit counts as one, after the gesture: the next second click is not taken.
+            #expect(!model.mapMouseDown(clickCount: 1))
+            #expect(!model.mapMouseDown(clickCount: 2))
+            #expect(model.queryGeneration == generation)
+        }
+        do {
+            let model = makeViewModel()
+            model.startMapClustering()
+            model.selectSidebar(.places)
+            let located = [LocatedAsset(id: id("a.jpg"), coordinate: Self.helsinki)]
+            model.applyState(windowState(model, scope: .places, ids: [id("a.jpg")], map: CatalogMapState(located: located)))
+            model.mapViewportChanged(cityViewport())
+            let clusters = try await waitForValue { model.mapClusters.isEmpty ? nil : model.mapClusters }
 
-    // Validates: APP-058
-    /// A stack no zoom can split opens on its first click; the second click of the double-click
-    /// is that gesture's and opens nothing again.
-    @MainActor
-    @Test func aDoubleClickOnAnExactStackOpensItOnce() async throws {
-        let model = makeViewModel()
-        model.startMapClustering()
-        model.selectSidebar(.places)
-        let located = [LocatedAsset(id: id("a.jpg"), coordinate: Self.helsinki)]
-        model.applyState(windowState(model, scope: .places, ids: [id("a.jpg")], map: CatalogMapState(located: located)))
-        model.mapViewportChanged(cityViewport())
-        let clusters = try await waitForValue { model.mapClusters.isEmpty ? nil : model.mapClusters }
-
-        #expect(!model.mapMouseDown(clickCount: 1))
-        model.clickMapCluster(clusters[0])
-        let generation = model.queryGeneration
-        #expect(model.queryDescriptor.scope == .mapStack(MapStack(members: [id("a.jpg")])))
-        #expect(model.mapMouseDown(clickCount: 2))
-        #expect(model.queryGeneration == generation)
+            #expect(!model.mapMouseDown(clickCount: 1))
+            model.clickMapCluster(clusters[0])
+            let generation = model.queryGeneration
+            #expect(model.queryDescriptor.scope == .mapStack(MapStack(members: [id("a.jpg")])))
+            #expect(model.mapMouseDown(clickCount: 2))
+            #expect(model.queryGeneration == generation)
+        }
     }
 
     // Validates: APP-057
@@ -296,94 +294,93 @@ struct CatalogWindowViewModelMapTests {
     }
 
     // Validates: APP-058
-    /// Loupe on the map (⌘2, the picker, the View menu): the area the map shows, starting
-    /// on the area's first item; the map has no selection to carry in.
+    /// A view mode chosen on the map opens the area the map shows. Loupe (⌘2, the picker, the
+    /// View menu) starts on the area's first item, since the map has no selection to carry
+    /// in. Grid with nothing selected shows the visible area with nothing selected, and Back
+    /// returns to the map, which resets the mode to the map's own.
     @MainActor
-    @Test func loupeOnTheMapOpensTheVisibleAreaOnItsFirstItem() {
-        let model = makeViewModel()
-        model.startMapClustering()
-        model.selectSidebar(.places)
-        let tallinn = PlaceCoordinate(latitude: 59.44, longitude: 24.75)
-        let located = [
-            LocatedAsset(id: id("near.jpg"), coordinate: PlaceCoordinate(latitude: 60.171, longitude: 24.941)),
-            LocatedAsset(id: id("helsinki.jpg"), coordinate: Self.helsinki),
-            LocatedAsset(id: id("tallinn.jpg"), coordinate: tallinn),
-        ]
-        model.applyState(windowState(
-            model,
-            scope: .places,
-            ids: located.map(\.id),
-            map: CatalogMapState(located: located)
-        ))
-        #expect(!model.canChangeViewMode)
-        model.mapViewportChanged(cityViewport())
-        #expect(model.canChangeViewMode)
+    @Test func aViewModeOnTheMapOpensTheVisibleArea() {
+        do {
+            let model = makeViewModel()
+            model.startMapClustering()
+            model.selectSidebar(.places)
+            let tallinn = PlaceCoordinate(latitude: 59.44, longitude: 24.75)
+            let located = [
+                LocatedAsset(id: id("near.jpg"), coordinate: PlaceCoordinate(latitude: 60.171, longitude: 24.941)),
+                LocatedAsset(id: id("helsinki.jpg"), coordinate: Self.helsinki),
+                LocatedAsset(id: id("tallinn.jpg"), coordinate: tallinn),
+            ]
+            model.applyState(windowState(
+                model,
+                scope: .places,
+                ids: located.map(\.id),
+                map: CatalogMapState(located: located)
+            ))
+            #expect(!model.canChangeViewMode)
+            model.mapViewportChanged(cityViewport())
+            #expect(model.canChangeViewMode)
 
-        model.setViewMode(.loupe)
+            model.setViewMode(.loupe)
 
-        let area = MapClusterPolicy.area(of: cityViewport())
-        #expect(model.queryDescriptor.scope == .mapArea(area))
-        #expect(area.contains(Self.helsinki))
-        #expect(!area.contains(tallinn))
-        #expect(model.sidebarSelection.sidebarRow == .places)
-        #expect(model.viewMode == .loupe)
-        // The area waits until it publishes (DES-118), and a late Places state — the answer
-        // to the query before this one — neither draws the map again nor undoes the mode.
-        #expect(!model.showsPlacesMap)
-        #expect(model.detailPane.content != .shown)
-        model.applyState(windowState(
-            model,
-            scope: .places,
-            ids: located.map(\.id),
-            map: CatalogMapState(located: located),
-            generation: model.queryGeneration - 1
-        ))
-        #expect(model.viewMode == .loupe)
+            let area = MapClusterPolicy.area(of: cityViewport())
+            #expect(model.queryDescriptor.scope == .mapArea(area))
+            #expect(area.contains(Self.helsinki))
+            #expect(!area.contains(tallinn))
+            #expect(model.sidebarSelection.sidebarRow == .places)
+            #expect(model.viewMode == .loupe)
+            // The area waits until it publishes (DES-118), and a late Places state — the answer
+            // to the query before this one — neither draws the map again nor undoes the mode.
+            #expect(!model.showsPlacesMap)
+            #expect(model.detailPane.content != .shown)
+            model.applyState(windowState(
+                model,
+                scope: .places,
+                ids: located.map(\.id),
+                map: CatalogMapState(located: located),
+                generation: model.queryGeneration - 1
+            ))
+            #expect(model.viewMode == .loupe)
 
-        model.applyState(windowState(model, scope: .mapArea(area), ids: [id("near.jpg"), id("helsinki.jpg")]))
+            model.applyState(windowState(model, scope: .mapArea(area), ids: [id("near.jpg"), id("helsinki.jpg")]))
 
-        #expect(!model.showsPlacesMap)
-        #expect(model.showsMapAreaLeaf)
-        #expect(model.viewMode == .loupe)
-        #expect(model.focusedAssetID == id("near.jpg"))
-    }
+            #expect(!model.showsPlacesMap)
+            #expect(model.showsMapAreaLeaf)
+            #expect(model.viewMode == .loupe)
+            #expect(model.focusedAssetID == id("near.jpg"))
+        }
+        do {
+            let model = makeViewModel()
+            model.startMapClustering()
+            model.selectSidebar(.places)
+            let located = [LocatedAsset(id: id("a.jpg"), coordinate: Self.helsinki)]
+            let placesState = windowState(
+                model,
+                scope: .places,
+                ids: [id("a.jpg")],
+                map: CatalogMapState(located: located)
+            )
+            model.applyState(placesState)
+            model.mapViewportChanged(cityViewport())
 
-    // Validates: APP-058
-    /// Grid on the map with nothing selected: the visible area as the grid, nothing
-    /// selected; Back returns to the map, which resets the mode to the map's own.
-    @MainActor
-    @Test func gridOnTheMapOpensTheVisibleAreaAndBackReturnsToTheMap() {
-        let model = makeViewModel()
-        model.startMapClustering()
-        model.selectSidebar(.places)
-        let located = [LocatedAsset(id: id("a.jpg"), coordinate: Self.helsinki)]
-        let placesState = windowState(
-            model,
-            scope: .places,
-            ids: [id("a.jpg")],
-            map: CatalogMapState(located: located)
-        )
-        model.applyState(placesState)
-        model.mapViewportChanged(cityViewport())
+            model.setViewMode(.grid)
+            let area = MapClusterPolicy.area(of: cityViewport())
+            #expect(model.queryDescriptor.scope == .mapArea(area))
+            model.applyState(windowState(model, scope: .mapArea(area), ids: [id("a.jpg")]))
+            #expect(model.viewMode == .grid)
+            #expect(model.gridSelection.selection.isEmpty)
 
-        model.setViewMode(.grid)
-        let area = MapClusterPolicy.area(of: cityViewport())
-        #expect(model.queryDescriptor.scope == .mapArea(area))
-        model.applyState(windowState(model, scope: .mapArea(area), ids: [id("a.jpg")]))
-        #expect(model.viewMode == .grid)
-        #expect(model.gridSelection.selection.isEmpty)
-
-        model.setViewMode(.compare)
-        #expect(model.viewMode == .compare)
-        model.returnToPlaces()
-        model.applyState(windowState(
-            model,
-            scope: .places,
-            ids: [id("a.jpg")],
-            map: CatalogMapState(located: located)
-        ))
-        #expect(model.showsPlacesMap)
-        #expect(model.viewMode == .grid)
+            model.setViewMode(.compare)
+            #expect(model.viewMode == .compare)
+            model.returnToPlaces()
+            model.applyState(windowState(
+                model,
+                scope: .places,
+                ids: [id("a.jpg")],
+                map: CatalogMapState(located: located)
+            ))
+            #expect(model.showsPlacesMap)
+            #expect(model.viewMode == .grid)
+        }
     }
 
     // MARK: - Fixtures

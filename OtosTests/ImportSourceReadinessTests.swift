@@ -19,15 +19,11 @@ struct ImportSourceReadinessTests {
     }
 
     // Validates: ARC-047
-    @Test func availableAndIdleIsReady() {
+    /// Available and idle is ready, available and scanning is preparing, and an unknown
+    /// availability is unreachable whatever the activity.
+    @Test func readinessFollowsAvailabilityAndActivity() {
         #expect(ImportSourceReadiness.evaluate(state(availability: .available, activity: .idle)) == .ready)
-    }
-
-    @Test func availableAndScanningIsPreparing() {
         #expect(ImportSourceReadiness.evaluate(state(availability: .available, activity: .scanning)) == .preparing)
-    }
-
-    @Test func unknownIsUnreachableRegardlessOfActivity() {
         #expect(ImportSourceReadiness.evaluate(state(availability: .unknown, activity: .idle)) == .unreachable)
         #expect(ImportSourceReadiness.evaluate(state(availability: .unknown, activity: .scanning)) == .unreachable)
         #expect(ImportSourceReadiness.evaluate(state(availability: .unknown, activity: .enumerating)) == .unreachable)

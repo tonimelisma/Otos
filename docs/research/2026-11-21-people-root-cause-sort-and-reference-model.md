@@ -128,7 +128,7 @@ With faces stored, the walks found four defects, each now fixed with its own reg
    - **Reach:** no surface offers the act (the window's merge targets exclude the person), so
      only the owner's boundary was open.
    - **Fix:** the store refuses it (`PeopleRuleViolation.mergeIntoSelf`).
-   - **Test:** `aPersonIsNeverMergedIntoThemself`.
+   - **Test:** `mergingPeople` (its self-merge refusal).
 4. **A new reading of a cover's photo changed the gallery without saying so.**
    - **Cause:** `writeFaces` deletes and reinserts the photo's face rows, and the foreign key
      clears `person_summary`'s cover. The write announced only `.faces`. The change-coverage

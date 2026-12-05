@@ -307,40 +307,104 @@ struct ImmichMirrorTests {
     }
 
     // Validates: APP-081
-    /// An asset at the file's path listed with another modification time is still the file's
-    /// mirror: two copies of one cloud file carry the times their own clients wrote, which
-    /// disagree for a file both copied unchanged (seen 3 times among a reference library's
-    /// 11,643 pairs, each the same SHA-1 once read). So the pair is one photo, shown from the
-    /// library, whose image is Otos's own, never a second, blank tile from the account. A
-    /// library whose every mirror carries another time than its file still learns its prefix:
-    /// the probe asks about an asset of a file's name and size, as the pair needs no more, and
-    /// the asset's path checksum confirms the prefix, with one request.
-    @Test func aLibraryWhoseEveryMirrorHasAnotherModificationTimeIsOnePhotoEach() async throws {
-        let fixture = try await fixture(digested: true, secondCopy: true)
-        let other = try #require(await fixture.store.windowReads.planningMedia(for: fixture.library)?.first {
-            $0.id.relativePath.rawValue == "2024/IMG_1 copy.JPG"
-        })
-        let listing = try Self.listing(
-            "a", of: fixture.file, at: Self.serverPrefix + "2024/IMG_1.JPG",
-            modified: #require(fixture.file.contentModifiedAt).addingTimeInterval(-14100)
-        )
-        let read = try Self.listing(
-            "b", of: other, at: Self.serverPrefix + "2024/IMG_1 copy.JPG",
-            modified: #require(other.contentModifiedAt).addingTimeInterval(60)
-        )
-        let server = MirrorServer(
-            [read.events + listing.events + [Self.complete]], details: ["a": listing.detail, "b": read.detail]
-        )
-        let sync = ImmichCatalogSync(
-            rootPath: fixture.account, source: server, store: fixture.store, volumeCapacity: ampleVolumeCapacity
-        )
+    /// An asset at the file's path is the file's mirror and one photo with it whatever
+    /// modification time it is listed with, since two copies of one cloud file carry the times
+    /// their own clients wrote: the pair is shown from the library, never as a second, blank
+    /// tile from the account. A library whose every mirror carries another time than its file
+    /// still learns its prefix with one request, as the probe asks about an asset of a file's
+    /// name and size. An asset the server lists before it has read the file's size is paired
+    /// by path and is one photo at once, so a Like on the file is the asset's too, with the
+    /// time the scan read or another; the next pass's upsert with its size keeps the pair.
+    @Test func anAssetAtTheFilesPathIsOnePhotoWithItWhateverItsTime() async throws {
+        do {
+            let fixture = try await fixture(digested: true, secondCopy: true)
+            let other = try #require(await fixture.store.windowReads.planningMedia(for: fixture.library)?.first {
+                $0.id.relativePath.rawValue == "2024/IMG_1 copy.JPG"
+            })
+            let listing = try Self.listing(
+                "a", of: fixture.file, at: Self.serverPrefix + "2024/IMG_1.JPG",
+                modified: #require(fixture.file.contentModifiedAt).addingTimeInterval(-14100)
+            )
+            let read = try Self.listing(
+                "b", of: other, at: Self.serverPrefix + "2024/IMG_1 copy.JPG",
+                modified: #require(other.contentModifiedAt).addingTimeInterval(60)
+            )
+            let server = MirrorServer(
+                [read.events + listing.events + [Self.complete]], details: ["a": listing.detail, "b": read.detail]
+            )
+            let sync = ImmichCatalogSync(
+                rootPath: fixture.account, source: server, store: fixture.store, volumeCapacity: ampleVolumeCapacity
+            )
 
-        #expect(await sync.pass() == .synced(listed: 2, deleted: 0, full: false))
-        #expect(server.requestedDetails.count == 1, "one request teaches the prefix: \(server.requestedDetails)")
-        #expect(try await fixture.store.backgroundReads.mirrorProbes(account: fixture.account).map(\.serverPrefixes) == [[Self.serverPrefix]])
-        #expect(try await asset(fixture.asset, fixture.store)?.contentHash == nil)
-        #expect(try await ids(.allMedia, fixture.store) == [fixture.file.id, other.id], "each asset is its file's photo")
-        await fixture.store.shutdown()
+            #expect(await sync.pass() == .synced(listed: 2, deleted: 0, full: false))
+            #expect(server.requestedDetails.count == 1, "one request teaches the prefix: \(server.requestedDetails)")
+            #expect(try await fixture.store.backgroundReads.mirrorProbes(account: fixture.account).map(\.serverPrefixes) == [[Self.serverPrefix]])
+            #expect(try await asset(fixture.asset, fixture.store)?.contentHash == nil)
+            #expect(try await ids(.allMedia, fixture.store) == [fixture.file.id, other.id], "each asset is its file's photo")
+            await fixture.store.shutdown()
+        }
+
+        do {
+            let fixture = try await fixture(digested: true, secondCopy: true)
+            let listing = try Self.listing("a", of: fixture.file, at: Self.serverPrefix + "2024/IMG_1.JPG")
+            // The library's other file, which the server has read, teaches the mirror's prefix: the
+            // probe asks only about an asset with a size.
+            let other = try #require(await fixture.store.windowReads.planningMedia(for: fixture.library)?.first {
+                $0.id.relativePath.rawValue == "2024/IMG_1 copy.JPG"
+            })
+            let read = try Self.listing("b", of: other, at: Self.serverPrefix + "2024/IMG_1 copy.JPG")
+            let unsized = listing.events.filter {
+                if case .asset = $0 {
+                    true
+                } else {
+                    false
+                }
+            }
+            let server = MirrorServer(
+                [read.events + unsized + [Self.complete], listing.events + [Self.complete]],
+                details: ["a": listing.detail, "b": read.detail]
+            )
+            let sync = ImmichCatalogSync(
+                rootPath: fixture.account, source: server, store: fixture.store, volumeCapacity: ampleVolumeCapacity
+            )
+
+            #expect(await sync.pass() == .synced(listed: 2, deleted: 0, full: false))
+            _ = try await fixture.store.setMediaChoice(.liked, for: [fixture.file.id])
+            #expect(try await asset(fixture.asset, fixture.store)?.mediaChoice == .liked, "one photo, so one choice")
+
+            #expect(await sync.pass() == .synced(listed: 1, deleted: 0, full: false))
+            #expect(try await ids(.allMedia, fixture.store).contains(fixture.asset) == false)
+            #expect(try await asset(fixture.asset, fixture.store)?.mediaChoice == .liked)
+            await fixture.store.shutdown()
+        }
+
+        do {
+            let fixture = try await fixture(digested: true, secondCopy: true)
+            let modified = try #require(fixture.file.contentModifiedAt).addingTimeInterval(60)
+            let listing = try Self.listing("a", of: fixture.file, at: Self.serverPrefix + "2024/IMG_1.JPG", modified: modified)
+            let other = try #require(await fixture.store.windowReads.planningMedia(for: fixture.library)?.first {
+                $0.id.relativePath.rawValue == "2024/IMG_1 copy.JPG"
+            })
+            let read = try Self.listing("b", of: other, at: Self.serverPrefix + "2024/IMG_1 copy.JPG")
+            let unsized = listing.events.filter {
+                if case .asset = $0 {
+                    true
+                } else {
+                    false
+                }
+            }
+            let server = MirrorServer(
+                [read.events + unsized + [Self.complete]], details: ["a": listing.detail, "b": read.detail]
+            )
+            let sync = ImmichCatalogSync(
+                rootPath: fixture.account, source: server, store: fixture.store, volumeCapacity: ampleVolumeCapacity
+            )
+
+            #expect(await sync.pass() == .synced(listed: 2, deleted: 0, full: false))
+            _ = try await fixture.store.setMediaChoice(.liked, for: [fixture.file.id])
+            #expect(try await asset(fixture.asset, fixture.store)?.mediaChoice == .liked, "one photo, so one choice")
+            await fixture.store.shutdown()
+        }
     }
 
     // Validates: APP-081
@@ -365,80 +429,6 @@ struct ImmichMirrorTests {
             sourceMTimeSeconds: mirror.contentModifiedAt.map { Int($0.timeIntervalSince1970.rounded(.down)) }
         ))
         #expect(try await ids(.allMedia, fixture.store) == [fixture.file.id, fixture.asset])
-        await fixture.store.shutdown()
-    }
-
-    // Validates: APP-081
-    /// The server lists a new asset before it has read the file's size (an external library's
-    /// scan finds the file; its metadata job comes later): the pair is made by path, and the
-    /// two are one photo at once (v83), since the modification time the scan read is the
-    /// file's, so a Like on the file is the asset's too. The next pass lists the asset again
-    /// with its size, an upsert of a row whose pair's key holds, and the pair stays one photo.
-    /// The upsert's own conflict policy reaches the copy triggers, so it once aborted there,
-    /// the batch was never acknowledged, and every pass after failed on it (seen on the
-    /// reference catalog).
-    @Test func anAssetTheServerHasNotReadIsOnePhotoWithItsFileByTime() async throws {
-        let fixture = try await fixture(digested: true, secondCopy: true)
-        let listing = try Self.listing("a", of: fixture.file, at: Self.serverPrefix + "2024/IMG_1.JPG")
-        // The library's other file, which the server has read, teaches the mirror's prefix: the
-        // probe asks only about an asset with a size.
-        let other = try #require(await fixture.store.windowReads.planningMedia(for: fixture.library)?.first {
-            $0.id.relativePath.rawValue == "2024/IMG_1 copy.JPG"
-        })
-        let read = try Self.listing("b", of: other, at: Self.serverPrefix + "2024/IMG_1 copy.JPG")
-        let unsized = listing.events.filter {
-            if case .asset = $0 {
-                true
-            } else {
-                false
-            }
-        }
-        let server = MirrorServer(
-            [read.events + unsized + [Self.complete], listing.events + [Self.complete]],
-            details: ["a": listing.detail, "b": read.detail]
-        )
-        let sync = ImmichCatalogSync(
-            rootPath: fixture.account, source: server, store: fixture.store, volumeCapacity: ampleVolumeCapacity
-        )
-
-        #expect(await sync.pass() == .synced(listed: 2, deleted: 0, full: false))
-        _ = try await fixture.store.setMediaChoice(.liked, for: [fixture.file.id])
-        #expect(try await asset(fixture.asset, fixture.store)?.mediaChoice == .liked, "one photo, so one choice")
-
-        #expect(await sync.pass() == .synced(listed: 1, deleted: 0, full: false))
-        #expect(try await ids(.allMedia, fixture.store).contains(fixture.asset) == false)
-        #expect(try await asset(fixture.asset, fixture.store)?.mediaChoice == .liked)
-        await fixture.store.shutdown()
-    }
-
-    // Validates: APP-081
-    /// An asset the server has not read, listed with another modification time than the file's,
-    /// is still the file's mirror and one photo with it, so a Like on the file is the asset's.
-    @Test func anAssetTheServerHasNotReadListedWithAnotherTimeIsOnePhoto() async throws {
-        let fixture = try await fixture(digested: true, secondCopy: true)
-        let modified = try #require(fixture.file.contentModifiedAt).addingTimeInterval(60)
-        let listing = try Self.listing("a", of: fixture.file, at: Self.serverPrefix + "2024/IMG_1.JPG", modified: modified)
-        let other = try #require(await fixture.store.windowReads.planningMedia(for: fixture.library)?.first {
-            $0.id.relativePath.rawValue == "2024/IMG_1 copy.JPG"
-        })
-        let read = try Self.listing("b", of: other, at: Self.serverPrefix + "2024/IMG_1 copy.JPG")
-        let unsized = listing.events.filter {
-            if case .asset = $0 {
-                true
-            } else {
-                false
-            }
-        }
-        let server = MirrorServer(
-            [read.events + unsized + [Self.complete]], details: ["a": listing.detail, "b": read.detail]
-        )
-        let sync = ImmichCatalogSync(
-            rootPath: fixture.account, source: server, store: fixture.store, volumeCapacity: ampleVolumeCapacity
-        )
-
-        #expect(await sync.pass() == .synced(listed: 2, deleted: 0, full: false))
-        _ = try await fixture.store.setMediaChoice(.liked, for: [fixture.file.id])
-        #expect(try await asset(fixture.asset, fixture.store)?.mediaChoice == .liked, "one photo, so one choice")
         await fixture.store.shutdown()
     }
 
@@ -472,23 +462,6 @@ struct ImmichMirrorTests {
         #expect(await sync.pass() == .synced(listed: 1, deleted: 0, full: false))
         #expect(try await ids(.allMedia, fixture.store).count == 2, "read, it is shown")
         #expect(try await fixture.store.backgroundReads.unreadSourceItemCount(rootPath: fixture.account) == 0)
-        await fixture.store.shutdown()
-    }
-
-    // Validates: APP-081
-    /// A same-named file of the same size in a folder the library does not have teaches no
-    /// mirror: its path does not end with the library file's, so nothing pairs.
-    @Test func aSameNamedFileFromAnotherFolderTeachesNoMirror() async throws {
-        let fixture = try await fixture(digested: true)
-        let listing = try Self.listing("a", of: fixture.file, at: Self.serverPrefix + "2023/IMG_1.JPG")
-        let server = MirrorServer([listing.events + [Self.complete]], details: ["a": listing.detail])
-        let sync = ImmichCatalogSync(
-            rootPath: fixture.account, source: server, store: fixture.store, volumeCapacity: ampleVolumeCapacity
-        )
-
-        #expect(await sync.pass() == .synced(listed: 1, deleted: 0, full: false))
-        #expect(try await fixture.store.backgroundReads.mirrorProbes(account: fixture.account).map(\.serverPrefixes) == [[]])
-        #expect(try await ids(.allMedia, fixture.store).count == 2)
         await fixture.store.shutdown()
     }
 

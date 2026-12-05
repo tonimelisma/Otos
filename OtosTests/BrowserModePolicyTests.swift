@@ -4,19 +4,17 @@ import Testing
 
 struct BrowserModePolicyTests {
     // Validates: APP-019
-    @Test func loupeEntryPrefersExplicitID() {
+    /// The loupe opens on the explicit ID when there is one, else on the selection's anchor,
+    /// else on the first item, and on nothing in an empty order.
+    @Test func loupeEntryPrefersExplicitIDThenAnchorThenFirst() {
         let ids = makeIDs(4)
-        let selection = GridSelection.empty.plainClick(ids[2])
-        let focus = BrowserModePolicy.loupeEntryFocus(
-            preferredID: ids[1],
-            selection: selection,
-            orderedIDs: ids
+        #expect(
+            BrowserModePolicy.loupeEntryFocus(
+                preferredID: ids[1],
+                selection: GridSelection.empty.plainClick(ids[2]),
+                orderedIDs: ids
+            ) == ids[1]
         )
-        #expect(focus == ids[1])
-    }
-
-    @Test func loupeEntryFallsBackToAnchorThenFirstSelectedThenFirst() {
-        let ids = makeIDs(4)
         #expect(
             BrowserModePolicy.loupeEntryFocus(
                 preferredID: nil,

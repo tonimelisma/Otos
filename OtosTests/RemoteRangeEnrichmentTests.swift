@@ -32,7 +32,10 @@ struct RemoteRangeEnrichmentTests {
     // MARK: - The byte source
 
     // Validates: APP-066
-    @Test func aRangeOutsideTheFileIsNilAndAskedOfNoServer() throws {
+    /// A range outside the file is nil and asked of no server, an empty one inside it is empty,
+    /// and one inside it is one request. A short, failed or unanswered read throws: never a
+    /// definitive absence.
+    @Test func aRangeIsAnsweredInFullOrThrows() throws {
         let requests = RequestCount()
         let source = RemoteByteSource(reader: Self.reader(serving: Data(repeating: 7, count: 10), requests: requests))
         #expect(try source.data(offset: 8, length: 5) == nil)
@@ -41,11 +44,7 @@ struct RemoteRangeEnrichmentTests {
         #expect(requests.value == 0)
         #expect(try source.data(offset: 2, length: 3) == Data(repeating: 7, count: 3))
         #expect(requests.value == 1)
-    }
 
-    // Validates: APP-066
-    /// A short, failed or unanswered read throws: never a definitive absence.
-    @Test func aReadTheServerDoesNotAnswerInFullThrows() {
         let short = RemoteByteSource(reader: RemoteRangeReader(size: 10) { _, _, completion in
             completion(.success(Data(count: 2)))
             return .settled

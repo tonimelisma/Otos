@@ -182,32 +182,50 @@ struct MediaEnricherTests {
         #expect(result.metadata?.metadata.orientation == 6)
     }
 
-    // Validates: ENR-005
-    /// ADR 0039: Otos stores what the library reports, as it reports it — geometry from
-    /// `result.geometry`, the codec by its stable identifier, and the extraction revision
-    /// the record was read with.
-    @Test func aRecordIsTheLibrarysResultAsReported() {
-        let video = fixtureDirectory.appending(path: "mov-no-embedded-capture-date.mov")
-        let result = MediaMetadataReader.read(url: video)
-        let mapped = MediaEnricher.map(result)
-        #expect(mapped.extractionRevision == MediaMetadataReader.extractionRevision(for: result.format.family))
-        #expect(mapped.videoCodec == result.video?.codec?.identifier)
-        #expect(mapped.orientation == result.geometry?.orientation?.rawValue)
-        #expect(mapped.pixelWidth == result.geometry?.pixelWidth)
-        #expect(mapped.pixelHeight == result.geometry?.pixelHeight)
-        #expect(mapped.pixelWidth != nil)
-    }
+    // Validates: ENR-005, APP-041
+    /// ADR 0039: Otos stores what the library reports, as it reports it: geometry from
+    /// `result.geometry`, the codec by its stable identifier, the extraction revision the record was
+    /// read with, and a still's exposure, put back unchanged. Kind is MediaMetadata's: the type the
+    /// bytes settled, camera RAW included; else the kind the bytes showed; else the type the
+    /// extension names.
+    @Test func aRecordIsTheLibrarysResultAsReported() throws {
+        do {
+            let video = fixtureDirectory.appending(path: "mov-no-embedded-capture-date.mov")
+            let result = MediaMetadataReader.read(url: video)
+            let mapped = MediaEnricher.map(result)
+            #expect(mapped.extractionRevision == MediaMetadataReader.extractionRevision(for: result.format.family))
+            #expect(mapped.videoCodec == result.video?.codec?.identifier)
+            #expect(mapped.orientation == result.geometry?.orientation?.rawValue)
+            #expect(mapped.pixelWidth == result.geometry?.pixelWidth)
+            #expect(mapped.pixelHeight == result.geometry?.pixelHeight)
+            #expect(mapped.pixelWidth != nil)
+        }
 
-    // Validates: APP-041
-    /// A still's exposure is stored as the library reports it and put back unchanged.
-    @Test func aStillsExposureIsStoredAsTheLibraryReportsIt() throws {
-        let result = MediaMetadataReader.read(url: fixtureDirectory.appending(path: "ios-heic-offset-date.heic"))
-        let exposure = try #require(result.exposure)
-        let record = try #require(MediaEnricher.map(result).exposure)
-        #expect(record.exposure == exposure)
-        #expect(record.isoSensitivity == 25)
-        #expect(record.exposureTimeNumerator == 1)
-        #expect(record.exposureTimeDenominator == 345)
+        do {
+            let result = MediaMetadataReader.read(url: fixtureDirectory.appending(path: "ios-heic-offset-date.heic"))
+            let exposure = try #require(result.exposure)
+            let record = try #require(MediaEnricher.map(result).exposure)
+            #expect(record.exposure == exposure)
+            #expect(record.isoSensitivity == 25)
+            #expect(record.exposureTimeNumerator == 1)
+            #expect(record.exposureTimeDenominator == 345)
+        }
+
+        do {
+            func kind(_ family: MediaFormat.Family, _ kind: MediaFormat.Kind?, _ ext: String, _ type: MediaFileType?) -> MediaKind? {
+                MediaEnricher.normalizedKind(MediaFormat(
+                    family: family, kind: kind, fileExtension: ext, detectedByMagic: true, fileType: type
+                ))
+            }
+            #expect(kind(.tiff, .image, "arw", .arw) == .raw)
+            #expect(kind(.tiff, .image, "arw", .tiff) == .image)
+            #expect(kind(.isoBMFF, .image, "cr3", .cr3) == .raw)
+            #expect(kind(.isoBMFF, .video, "unknownext", nil) == .video)
+            #expect(kind(.unknown, .unknown, "png", nil) == .image)
+            #expect(kind(.unknown, .unknown, "raf", nil) == .raw)
+            #expect(kind(.unknown, .unknown, "mp3", nil) == nil)
+            #expect(kind(.unknown, .unknown, "unknownext", nil) == nil)
+        }
     }
 
     // Validates: ENR-038
@@ -231,25 +249,6 @@ struct MediaEnricherTests {
             #expect(record?.logEncoding == expected, "\(tagging)")
             #expect(result.video?.logEncoding == expected, "\(tagging)")
         }
-    }
-
-    // Validates: ENR-005
-    /// Kind is MediaMetadata's (ADR 0039): the type the bytes settled, camera RAW included;
-    /// else the kind the bytes showed; else the type the extension names.
-    @Test func kindIsTheLibrarysFromBytesThenExtension() {
-        func kind(_ family: MediaFormat.Family, _ kind: MediaFormat.Kind?, _ ext: String, _ type: MediaFileType?) -> MediaKind? {
-            MediaEnricher.normalizedKind(MediaFormat(
-                family: family, kind: kind, fileExtension: ext, detectedByMagic: true, fileType: type
-            ))
-        }
-        #expect(kind(.tiff, .image, "arw", .arw) == .raw)
-        #expect(kind(.tiff, .image, "arw", .tiff) == .image)
-        #expect(kind(.isoBMFF, .image, "cr3", .cr3) == .raw)
-        #expect(kind(.isoBMFF, .video, "unknownext", nil) == .video)
-        #expect(kind(.unknown, .unknown, "png", nil) == .image)
-        #expect(kind(.unknown, .unknown, "raf", nil) == .raw)
-        #expect(kind(.unknown, .unknown, "mp3", nil) == nil)
-        #expect(kind(.unknown, .unknown, "unknownext", nil) == nil)
     }
 
     // Validates: ENR-016
@@ -317,37 +316,17 @@ struct MediaEnricherTests {
     }
 
     // Validates: ARC-034, ENR-015
-    @Test func evictionAfterHashGateSkipsMetadata() async throws {
-        let temp = try makeTestDirectory()
-        let url = fixtureDirectory.appending(path: "jpeg-exif-offset-date.jpg")
-        let checker = SequencedReadinessChecker([.materialized, .dataless])
-        let enricher = MediaEnricher.live(
-            thumbnailDirectory: temp.appending(path: "Thumbnails"),
-            readinessChecker: checker
-        )
-        let outcome = await enricher.enrich(
-            MediaAssetID(
-                libraryRootPath: LibraryRootPath(rawValue: "/Lib"),
-                relativePath: MediaRelativePath(rawValue: "a.jpg")
-            ),
-            .localFile(url),
-            100,
-            1000,
-            [.metadata, .rendering, .hash], .noEdit
-        )
-        guard case .notMaterialized = outcome else {
-            Issue.record("expected notMaterialized, got \(outcome)")
-            return
-        }
-        #expect(checker.callCount == 2)
-    }
-
-    // Validates: ARC-034, ENR-015
-    @Test func evictionAfterMetadataGateSkipsThumbnail() async throws {
+    /// A file evicted after a byte phase's gate passed ends the pass as not materialized at the
+    /// next gate: evicted after the hash gate, the metadata gate stops it; evicted after the
+    /// metadata gate, the rendering gate stops it and no thumbnail is written.
+    @Test(arguments: [1, 2])
+    func evictionAfterAGateSkipsThePhasesAfterIt(materializedGates: Int) async throws {
         let temp = try makeTestDirectory()
         let thumbnailDirectory = temp.appending(path: "Thumbnails")
         let url = fixtureDirectory.appending(path: "jpeg-exif-offset-date.jpg")
-        let checker = SequencedReadinessChecker([.materialized, .materialized, .dataless])
+        let checker = SequencedReadinessChecker(
+            Array(repeating: FileMaterializationStatus.materialized, count: materializedGates) + [.dataless]
+        )
         let enricher = MediaEnricher.live(
             thumbnailDirectory: thumbnailDirectory,
             readinessChecker: checker
@@ -366,8 +345,10 @@ struct MediaEnricherTests {
             Issue.record("expected notMaterialized, got \(outcome)")
             return
         }
-        #expect(checker.callCount == 3)
-        #expect(!FileManager.default.fileExists(atPath: thumbnailDirectory.path))
+        #expect(checker.callCount == materializedGates + 1)
+        if materializedGates == 2 {
+            #expect(!FileManager.default.fileExists(atPath: thumbnailDirectory.path))
+        }
     }
 
     // Validates: ENR-015

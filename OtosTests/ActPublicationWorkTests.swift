@@ -88,18 +88,21 @@ struct ActPublicationWorkTests {
         return (hidden.mediaGrid.content.work, back.mediaGrid.content.work)
     }
 
-    // Validates: ARC-064
-    /// At 160,000 photos a one-photo Move to Trash and its Put Back each visit and index a
-    /// few positions, and the same few at 16,000: the work is the edit's, not the scope's.
-    /// Copying the order's storage in runs is the one part in proportion to the scope.
-    @Test func aOnePhotoActsPublicationCostsItsEditNotItsScope() async throws {
-        let reference = try await Self.actWork(photos: 160_000)
-        let tenth = try await Self.actWork(photos: 16000)
-        #expect(reference.hide.visited <= 4 && reference.hide.indexed <= 4, "Move to Trash at 160,000: \(reference.hide)")
-        #expect(reference.putBack.visited <= 8 && reference.putBack.indexed <= 4, "Put Back at 160,000: \(reference.putBack)")
-        #expect(reference.hide.visited == tenth.hide.visited && reference.hide.indexed == tenth.hide.indexed)
-        #expect(reference.putBack.visited == tenth.putBack.visited && reference.putBack.indexed == tenth.putBack.indexed)
-    }
+    // Weekly (ADR 0078): pull requests leave it out of the build.
+    #if !OTOS_SKIP_WEEKLY_TESTS
+        // Validates: ARC-064
+        /// At 160,000 photos a one-photo Move to Trash and its Put Back each visit and index a
+        /// few positions, and the same few at 16,000: the work is the edit's, not the scope's.
+        /// Copying the order's storage in runs is the one part in proportion to the scope.
+        @Test func aOnePhotoActsPublicationCostsItsEditNotItsScope() async throws {
+            let reference = try await Self.actWork(photos: 160_000)
+            let tenth = try await Self.actWork(photos: 16000)
+            #expect(reference.hide.visited <= 4 && reference.hide.indexed <= 4, "Move to Trash at 160,000: \(reference.hide)")
+            #expect(reference.putBack.visited <= 8 && reference.putBack.indexed <= 4, "Put Back at 160,000: \(reference.putBack)")
+            #expect(reference.hide.visited == tenth.hide.visited && reference.hide.indexed == tenth.hide.indexed)
+            #expect(reference.putBack.visited == tenth.putBack.visited && reference.putBack.indexed == tenth.putBack.indexed)
+        }
+    #endif
 
     // Validates: ARC-064
     /// A Move to Trash delivered while a background pass's publication of a read is being

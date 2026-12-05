@@ -21,7 +21,9 @@ struct TrashStatusPresentationTests {
         )
     }
 
-    @Test func workingCountsItemsAndStatesBytesToDownload() throws {
+    /// A working queue counts its items, states the bytes to download and shows progress; a
+    /// waiting queue (for free space or a download) needs attention and shows no progress.
+    @Test func workingCountsItemsWithProgressAndWaitingNeedsAttentionWithout() throws {
         let drawn = try #require(TrashStatusPresentation.map(state(pending: 11, moved: 3, bytes: 34_000_000)))
         #expect(drawn.badge == .none)
         #expect(drawn.primaryLine == "Moving 14 items to the Trash")
@@ -29,9 +31,7 @@ struct TrashStatusPresentationTests {
         #expect(drawn.secondaryLine == "34 MB to download")
         #expect(drawn.progress?.completed == 3)
         #expect(drawn.progress?.total == 14)
-    }
 
-    @Test func waitingStatesNeedAttentionWithoutProgress() throws {
         let space = try #require(TrashStatusPresentation.map(state(pending: 2, attention: .waitingForSpace)))
         #expect(space.badge == .attention)
         #expect(space.primaryLine == "Waiting for free space")

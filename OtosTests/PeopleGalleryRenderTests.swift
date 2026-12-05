@@ -170,97 +170,100 @@ extension AppKitWindowTests {
     @MainActor
     @Suite(.testScope)
     struct PeopleGalleryRenderTests {
-        // Validates: APP-072
-        @Test(arguments: [738, 5000])
-        func openingAndUpdatingTheGallery(people count: Int) async throws {
-            let faces = max(4, 102_753 / count)
-            // The state shown first, then five in which a face read gives one person one more
-            // photo, all built before the window opens and off the main actor.
-            let built = await PeopleGalleryFixture.states(
-                people: count, facesPerPerson: faces, bumps: [nil] + (0 ..< 5).map { $0 * 7 }
-            )
-            let first = built[0]
-            let directory = try makeTestDirectory()
-            let model = CatalogWindowViewModel(
-                catalogStore: makeTestStore(
-                    location: .databaseFile(directory.appending(path: "Catalog.sqlite")),
-                    stagingContainers: StagingContainers(base: directory)
-                ),
-                catalogProjection: CatalogProjection(volumeCapacity: ampleVolumeCapacity, cadence: .milliseconds(10)),
-                startsStallMonitor: false,
-                startsEnrichment: false,
-                startsSourceMonitoring: false,
-                preferencesDomain: PreferencesDomain.suite(UUID().uuidString),
-                volumeCapacity: ampleVolumeCapacity,
-                trashFiles: .refusing
-            )
-            let calls = PeopleGalleryCalls()
+        // Weekly (ADR 0078): pull requests leave it out of the build.
+        #if !OTOS_SKIP_WEEKLY_TESTS
+            // Validates: APP-072
+            @Test(arguments: [738, 5000])
+            func openingAndUpdatingTheGallery(people count: Int) async throws {
+                let faces = max(4, 102_753 / count)
+                // The state shown first, then five in which a face read gives one person one more
+                // photo, all built before the window opens and off the main actor.
+                let built = await PeopleGalleryFixture.states(
+                    people: count, facesPerPerson: faces, bumps: [nil] + (0 ..< 5).map { $0 * 7 }
+                )
+                let first = built[0]
+                let directory = try makeTestDirectory()
+                let model = CatalogWindowViewModel(
+                    catalogStore: makeTestStore(
+                        location: .databaseFile(directory.appending(path: "Catalog.sqlite")),
+                        stagingContainers: StagingContainers(base: directory)
+                    ),
+                    catalogProjection: CatalogProjection(volumeCapacity: ampleVolumeCapacity, cadence: .milliseconds(10)),
+                    startsStallMonitor: false,
+                    startsEnrichment: false,
+                    startsSourceMonitoring: false,
+                    preferencesDomain: PreferencesDomain.suite(UUID().uuidString),
+                    volumeCapacity: ampleVolumeCapacity,
+                    trashFiles: .refusing
+                )
+                let calls = PeopleGalleryCalls()
 
-            let openStart = PeopleGalleryFixture.threadCPUTime()
-            PeopleGalleryFixture.show(first, in: model)
-            let host = NSHostingView(rootView: PeopleGalleryHost(model: model, calls: calls))
-            let window = orderedInTestWindow(width: 1200, height: 800, contentView: host)
-            defer { window.close() }
-            host.layoutSubtreeIfNeeded()
-            host.displayIfNeeded()
-            let open = PeopleGalleryFixture.threadCPUTime() - openStart
-            let openMenus = calls.menus
-
-            /// Each step first lets the main actor's other work run.
-            func rendering(_ change: () -> Void) async -> GalleryRenderStep {
-                await Task.yield()
-                return measuring(change)
-            }
-
-            /// Applies `change` and lets the host render what it changed; the main thread's CPU
-            /// time and the menus the cells built meanwhile.
-            func measuring(_ change: () -> Void) -> GalleryRenderStep {
-                calls.menus = 0
-                let start = PeopleGalleryFixture.threadCPUTime()
-                change()
-                let apply = PeopleGalleryFixture.threadCPUTime() - start
-                // Observation hands the change to the host on the run loop's next pass; no
-                // pass waits (`before: .distantPast`).
-                for _ in 0 ..< 3 {
-                    RunLoop.main.run(mode: .default, before: .distantPast)
-                }
+                let openStart = PeopleGalleryFixture.threadCPUTime()
+                PeopleGalleryFixture.show(first, in: model)
+                let host = NSHostingView(rootView: PeopleGalleryHost(model: model, calls: calls))
+                let window = orderedInTestWindow(width: 1200, height: 800, contentView: host)
+                defer { window.close() }
                 host.layoutSubtreeIfNeeded()
                 host.displayIfNeeded()
-                return GalleryRenderStep(cpu: PeopleGalleryFixture.threadCPUTime() - start, apply: apply, menus: calls.menus)
-            }
+                let open = PeopleGalleryFixture.threadCPUTime() - openStart
+                let openMenus = calls.menus
 
-            var updates: [GalleryRenderStep] = []
-            for next in built.dropFirst() {
-                await updates.append(rendering { PeopleGalleryFixture.show(next, in: model) })
+                /// Each step first lets the main actor's other work run.
+                func rendering(_ change: () -> Void) async -> GalleryRenderStep {
+                    await Task.yield()
+                    return measuring(change)
+                }
+
+                /// Applies `change` and lets the host render what it changed; the main thread's CPU
+                /// time and the menus the cells built meanwhile.
+                func measuring(_ change: () -> Void) -> GalleryRenderStep {
+                    calls.menus = 0
+                    let start = PeopleGalleryFixture.threadCPUTime()
+                    change()
+                    let apply = PeopleGalleryFixture.threadCPUTime() - start
+                    // Observation hands the change to the host on the run loop's next pass; no
+                    // pass waits (`before: .distantPast`).
+                    for _ in 0 ..< 3 {
+                        RunLoop.main.run(mode: .default, before: .distantPast)
+                    }
+                    host.layoutSubtreeIfNeeded()
+                    host.displayIfNeeded()
+                    return GalleryRenderStep(cpu: PeopleGalleryFixture.threadCPUTime() - start, apply: apply, menus: calls.menus)
+                }
+
+                var updates: [GalleryRenderStep] = []
+                for next in built.dropFirst() {
+                    await updates.append(rendering { PeopleGalleryFixture.show(next, in: model) })
+                }
+                // A click, a ⌘-click and a ⇧-click.
+                let people = model.peopleState.visiblePeople.map(\.id)
+                var selections: [GalleryRenderStep] = []
+                for (person, modifiers) in [(people[0], NSEvent.ModifierFlags()), (people[3], .command), (people[9], .shift)] {
+                    await selections.append(rendering { model.selectPeople(person, modifiers: modifiers) })
+                }
+                // A window state that changes something other than People, as the grid's and the
+                // sidebar's publications do throughout enrichment.
+                let shown = model.peopleState
+                var unrelated: [GalleryRenderStep] = []
+                for index in 0 ..< 3 {
+                    await unrelated.append(rendering { PeopleGalleryFixture.show(shown, in: model, title: "People \(index)") })
+                }
+                PeopleGalleryFixture.record(
+                    "op=people.galleryRender people=\(count) openCPUms=\(open.milliseconds) "
+                        + "openMenus=\(openMenus) updateCPUms=\(updates.map(\.cpu.milliseconds)) "
+                        + "updateApplyCPUms=\(updates.map(\.apply.milliseconds)) "
+                        + "updateMenus=\(updates.map(\.menus)) selectCPUms=\(selections.map(\.cpu.milliseconds)) "
+                        + "selectMenus=\(selections.map(\.menus)) unrelatedCPUms=\(unrelated.map(\.cpu.milliseconds))"
+                )
+                #expect(model.state.people?.people.count == count)
+                #expect(model.peopleSession.selectedPeople.count == 8)
+                // No cell builds a menu nobody opened, however many people there are.
+                #expect(openMenus == 0)
+                #expect(updates.allSatisfy { $0.menus == 0 })
+                #expect(selections.allSatisfy { $0.menus == 0 })
+                #expect(unrelated.allSatisfy { $0.menus == 0 })
             }
-            // A click, a ⌘-click and a ⇧-click.
-            let people = model.peopleState.visiblePeople.map(\.id)
-            var selections: [GalleryRenderStep] = []
-            for (person, modifiers) in [(people[0], NSEvent.ModifierFlags()), (people[3], .command), (people[9], .shift)] {
-                await selections.append(rendering { model.selectPeople(person, modifiers: modifiers) })
-            }
-            // A window state that changes something other than People, as the grid's and the
-            // sidebar's publications do throughout enrichment.
-            let shown = model.peopleState
-            var unrelated: [GalleryRenderStep] = []
-            for index in 0 ..< 3 {
-                await unrelated.append(rendering { PeopleGalleryFixture.show(shown, in: model, title: "People \(index)") })
-            }
-            PeopleGalleryFixture.record(
-                "op=people.galleryRender people=\(count) openCPUms=\(open.milliseconds) "
-                    + "openMenus=\(openMenus) updateCPUms=\(updates.map(\.cpu.milliseconds)) "
-                    + "updateApplyCPUms=\(updates.map(\.apply.milliseconds)) "
-                    + "updateMenus=\(updates.map(\.menus)) selectCPUms=\(selections.map(\.cpu.milliseconds)) "
-                    + "selectMenus=\(selections.map(\.menus)) unrelatedCPUms=\(unrelated.map(\.cpu.milliseconds))"
-            )
-            #expect(model.state.people?.people.count == count)
-            #expect(model.peopleSession.selectedPeople.count == 8)
-            // No cell builds a menu nobody opened, however many people there are.
-            #expect(openMenus == 0)
-            #expect(updates.allSatisfy { $0.menus == 0 })
-            #expect(selections.allSatisfy { $0.menus == 0 })
-            #expect(unrelated.allSatisfy { $0.menus == 0 })
-        }
+        #endif
 
         // Validates: APP-072
         /// Opening a person and coming Back to People finds the gallery scrolled where it was:

@@ -225,11 +225,12 @@ struct MediaOperationCoordinatorTests {
     }
 
     // Validates: ARC-046
-    /// Regression: an enriching cloud destination bumps `planRevision` every few
-    /// seconds without changing occupancy. Planning must settle to `.ready` and
-    /// stay there — never livelock back into `.planning` — while a real occupancy
-    /// change still forces a replan.
-    @Test func noOpPlanRevisionChurnDoesNotDisturbReadyPlan() async throws {
+    /// Churn that changes no occupancy wakes no import plan: an enriching cloud destination
+    /// bumps `planRevision` every few seconds, and its capture walls change as it enriches
+    /// (naming changes), without a file moving. Planning settles to `.ready` and stays there,
+    /// never livelocking back into `.planning`, while a real namespace change of either the
+    /// source or the destination still forces a replan.
+    @Test func churnThatChangesNoOccupancyDoesNotDisturbReadyPlan() async throws {
         let temp = try makeTestDirectory()
         let fixedRoot = temp.appending(path: "Pictures", directoryHint: .isDirectory)
         let cardRoot = temp.appending(path: "Card", directoryHint: .isDirectory)
@@ -290,7 +291,23 @@ struct MediaOperationCoordinatorTests {
         }
         #expect(churnGeneration == baseline)
 
-        // A real occupancy change still forces a replan.
+        // The destination library enriching in the background: capture walls change,
+        // no file moves, and no import plan is woken.
+        for _ in 0 ..< 8 {
+            await store.recordNamingChange(for: fixedPath)
+        }
+        _ = try await settledReadyGeneration(coordinator, source: cardPath)
+        let afterNamingChurn = try #require(
+            await coordinator.currentPresentations().first { $0.sourcePath == cardPath }
+        )
+        guard case let .ready(_, namingChurnGeneration, _, _) = afterNamingChurn.state else {
+            Issue.record("Expected .ready after destination naming churn, got \(afterNamingChurn.state)")
+            await coordinator.shutdown()
+            return
+        }
+        #expect(namingChurnGeneration == baseline)
+
+        // A real occupancy change of the source still forces a replan.
         _ = await store.bumpNamespaceRevision(for: cardPath)
         let replanned = try await readyGeneration(
             coordinator,
@@ -298,6 +315,11 @@ struct MediaOperationCoordinatorTests {
             greaterThan: baseline
         )
         #expect(replanned > baseline)
+
+        // The destination's namespace changing is a real invalidation and still replans.
+        _ = await store.bumpNamespaceRevision(for: fixedPath)
+        let replannedForDestination = try await readyGeneration(coordinator, source: cardPath, greaterThan: replanned)
+        #expect(replannedForDestination > replanned)
         await coordinator.shutdown()
     }
 
@@ -643,72 +665,6 @@ struct MediaOperationCoordinatorTests {
     }
 
     // Validates: ARC-046
-    @Test func destinationNamingChurnDoesNotDisturbReadyPlan() async throws {
-        let temp = try makeTestDirectory()
-        let fixedRoot = temp.appending(path: "Pictures", directoryHint: .isDirectory)
-        let cardRoot = temp.appending(path: "Card", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: fixedRoot, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: cardRoot, withIntermediateDirectories: true)
-        try writeCatalogStoreFile(cardRoot.appending(path: "card.jpg"), contents: "jpeg-bytes")
-
-        let store = makeTestStore(location: .inMemory, scanCadence: .milliseconds(10))
-        try await store.start(scansSavedLibraries: false)
-        try await store.addLibrary(url: fixedRoot)
-        let fixedPath = try CatalogPath.normalizedDirectoryPath(for: fixedRoot)
-        _ = try await waitForCatalogStoreState(store) { !$0.isScanning }
-
-        try await store.attachRemovableVolume(
-            mountURL: cardRoot,
-            identity: .volume(uuid: "naming-churn-card"),
-            displayName: "Card",
-            isEjectable: true,
-            capabilities: .unknown
-        )
-        let cardPath = try CatalogPath.normalizedDirectoryPath(for: cardRoot)
-        _ = try await waitForCatalogStoreState(store) { snapshot in
-            snapshot.removableSources.contains {
-                $0.path == cardPath && $0.availability == .available && !$0.isScanning
-            }
-        }
-
-        let tempDefaults = PreferencesDomain.suite(UUID().uuidString)
-        let coordinator = MediaOperationCoordinator(
-            store: store,
-            preferencesDomain: tempDefaults,
-            volumeCapacity: ampleVolumeCapacity
-        )
-        await coordinator.start()
-        // Ready requires proven naming facts (ARC-057); stand in for the
-        // enrichment coordinator these tests do not run.
-        await markEnrichmentLookedAtEveryRow(store, root: cardPath)
-        await coordinator.setDestination(fixedPath, for: cardPath)
-        let baseline = try await settledReadyGeneration(coordinator, source: cardPath)
-
-        // The destination library enriching in the background: capture walls change,
-        // no file moves, and no import plan is woken.
-        for _ in 0 ..< 8 {
-            await store.recordNamingChange(for: fixedPath)
-        }
-        _ = try await settledReadyGeneration(coordinator, source: cardPath)
-
-        let afterChurn = try #require(
-            await coordinator.currentPresentations().first { $0.sourcePath == cardPath }
-        )
-        guard case let .ready(_, churnGeneration, _, _) = afterChurn.state else {
-            Issue.record("Expected .ready after destination naming churn, got \(afterChurn.state)")
-            await coordinator.shutdown()
-            return
-        }
-        #expect(churnGeneration == baseline)
-
-        // The destination's *namespace* changing is a real invalidation and still replans.
-        _ = await store.bumpNamespaceRevision(for: fixedPath)
-        let replanned = try await readyGeneration(coordinator, source: cardPath, greaterThan: baseline)
-        #expect(replanned > baseline)
-        await coordinator.shutdown()
-    }
-
-    // Validates: ARC-046
     /// The other half of the role split: the *source's* capture walls are what the
     /// date/time destination name is derived from, so a naming write there must
     /// replan. Without this edge a card planned from filesystem mtime would keep
@@ -758,28 +714,6 @@ struct MediaOperationCoordinatorTests {
         await store.recordNamingChange(for: cardPath)
         let replanned = try await readyGeneration(coordinator, source: cardPath, greaterThan: baseline)
         #expect(replanned > baseline)
-        await coordinator.shutdown()
-    }
-
-    // Validates: ARC-047
-    @Test func destinationDefaultsToFirstAddedLibrary() async throws {
-        let fixture = try await makeDestinationFixture(
-            libraryNames: ["Zebra", "Alpha", "Middle"],
-            identity: .volume(uuid: "first-added")
-        )
-        let defaults = PreferencesDomain.suite(UUID().uuidString)
-        let coordinator = MediaOperationCoordinator(
-            store: fixture.store,
-            preferencesDomain: defaults,
-            volumeCapacity: ampleVolumeCapacity
-        )
-        await coordinator.start()
-
-        _ = try await readyGeneration(coordinator, source: fixture.source)
-        let presentation = try #require(
-            await coordinator.currentPresentations().first { $0.sourcePath == fixture.source }
-        )
-        #expect(presentation.destinationPath == fixture.libraries[0])
         await coordinator.shutdown()
     }
 
@@ -838,12 +772,13 @@ struct MediaOperationCoordinatorTests {
     }
 
     // Validates: ARC-047
-    /// "Dragging a library to the top changes [the default destination]" —
+    /// The default destination is the first added library, and "dragging a library to the
+    /// top changes [the default destination]" —
     /// including for a card already attached, which is the deliberate
     /// consequence of following the order rather than a fixed pick: the
     /// re-plan against the new first library is the same one the destination
     /// pop-up already triggers.
-    @Test func destinationFollowsUserReorderWhileAttached() async throws {
+    @Test func destinationDefaultsToTheFirstLibraryAndFollowsUserReorderWhileAttached() async throws {
         let fixture = try await makeDestinationFixture(
             libraryNames: ["Zebra", "Alpha", "Middle"],
             identity: .volume(uuid: "reorder-attached")
@@ -1116,14 +1051,12 @@ struct ImportBatchSidebarPolicyTests {
     }
 
     // Validates: APP-034
-    /// The import counter stuttered: it stepped forward and then back, hundreds of times.
-    ///
-    /// `ByteProgressTracker` is monotonic where it computes a sample, so a decrease never
-    /// means progress reversed. It means the sample lost its ordering in transit — the
-    /// executor's callback fires on ~10 copy worker threads and each spawns its own `Task`
-    /// to reach the coordinator, and nothing orders those hops. Measured on a 999-item card:
-    /// 528 of 3,925 published samples (13.5%) carried a smaller count than the one before.
-    @Test func aProgressSampleThatArrivedLateIsRecognisedAsStale() {
+    /// A progress sample that lost its ordering in transit is stale: the copy callbacks fire on
+    /// many worker threads and each reaches the coordinator on its own task, so a sample behind
+    /// the current one on both counters, or on either alone (bytes move on every callback, the
+    /// item count only when a file settles), is not applied; the newer sample and a repeat of
+    /// the current one are.
+    @Test func aProgressSampleBehindOnEitherCounterIsStale() {
         let newer = MediaOperationProgress(
             completedCount: 13,
             totalCount: 999,
@@ -1142,14 +1075,7 @@ struct ImportBatchSidebarPolicyTests {
         #expect(older.isStale(comparedTo: newer), "a sample behind on both counters is stale")
         #expect(!newer.isStale(comparedTo: older), "the newer sample must still be applied")
         #expect(!newer.isStale(comparedTo: newer), "a repeat of the current sample is not stale")
-    }
 
-    // Validates: APP-034
-    /// Either counter regressing is enough. Bytes move on every callback while the item
-    /// count only moves when a file settles, so a reordered pair often disagrees on just one
-    /// of them — checking only bytes would let the item count walk backwards, which is the
-    /// number the bar puts at L1.
-    @Test func eitherCounterRegressingAloneIsStale() {
         let base = MediaOperationProgress(
             completedCount: 20,
             totalCount: 999,

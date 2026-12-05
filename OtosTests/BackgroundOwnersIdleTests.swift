@@ -32,12 +32,15 @@ struct BackgroundOwnersIdleTests {
         #expect(Set(rounds.map(\.owner)) == Self.owners, "\(rounds.map(\.owner))")
     }
 
-    /// The same round at the reference size, on demand (`OTOS_SCALE_TEST=1`).
-    @Test(.enabled(if: StallReproductionTests.referenceSize))
-    func everyBackgroundOwnerIsQuietOnceItsWorkIsDoneAtTheReferenceSize() async throws {
-        let rounds = try await Self.measure(scale: 1, named: "reference")
-        #expect(Set(rounds.map(\.owner)) == Self.owners, "\(rounds.map(\.owner))")
-    }
+    // Weekly (ADR 0078): pull requests leave it out of the build.
+    #if !OTOS_SKIP_WEEKLY_TESTS
+        /// The same round at the reference size, on demand (`OTOS_SCALE_TEST=1`).
+        @Test(.enabled(if: StallReproductionTests.referenceSize))
+        func everyBackgroundOwnerIsQuietOnceItsWorkIsDoneAtTheReferenceSize() async throws {
+            let rounds = try await Self.measure(scale: 1, named: "reference")
+            #expect(Set(rounds.map(\.owner)) == Self.owners, "\(rounds.map(\.owner))")
+        }
+    #endif
 
     static let owners: Set<String> = [
         "projection", "duplicates", "people", "peopleGallery", "derivedFolder", "materialization", "enrichment",

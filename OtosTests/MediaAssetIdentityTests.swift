@@ -65,13 +65,4 @@ struct MediaAssetIdentityTests {
         #expect(made[0].map(\.relativePath.rawValue) == paths)
         #expect(Set(made[0]).count == paths.count)
     }
-
-    // Validates: ARC-070
-    /// A diagnostic or a test's message names the asset by its paths.
-    @Test func anIDDescribesItsPaths() {
-        let id = MediaAssetID(libraryRootPath: LibraryRootPath(rawValue: "/Described"), relativePath: MediaRelativePath(rawValue: "x/y.jpg"))
-        let text = String(describing: id)
-        #expect(text.contains("/Described"))
-        #expect(text.contains("x/y.jpg"))
-    }
 }

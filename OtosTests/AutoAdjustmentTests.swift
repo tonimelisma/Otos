@@ -12,7 +12,8 @@ struct AutoAdjustmentTests {
     // Validates: APP-105
     /// The fit can find what made a look: a scene edited with known sliders is the target, and
     /// the fit, starting from nothing, lands on a recipe that renders it within a fraction of a
-    /// just-visible difference.
+    /// just-visible difference. It searches Exposure over the slider's whole −5…+5: a very dark
+    /// scene made with Exposure +4.6 is found at +4.6, not held at +4.
     @Test func theFitFindsTheSlidersThatMadeALook() {
         let scene = AutoAdjustmentFixtures.scene(stops: AutoAdjustmentFixtures.underexposedStops)
         let made = EditRecipe(exposure: 1.2, contrast: 15, shadows: 30, vibrance: 20, saturation: -10)
@@ -25,22 +26,17 @@ struct AutoAdjustmentTests {
         )
         #expect(result.deltaE < 0.5, "ΔE \(result.deltaE)")
         #expect(abs(result.recipe.exposure - 1.2) < 0.15)
-    }
 
-    // Validates: APP-105
-    /// The fit searches Exposure over the slider's whole −5…+5 (issue #71): a very dark scene made
-    /// with Exposure +4.6 is found at +4.6, not held at +4.
-    @Test func theFitSearchesExposureToFiveStops() {
-        let scene = AutoAdjustmentFixtures.scene(stops: AutoAdjustmentFixtures.underexposedStops.map { $0 - 4 })
-        let made = EditRecipe(exposure: 4.6)
-        let result = AutoAdjustmentFit(context: context).fit(
-            scene,
-            toward: { ImageRenderer.applying(made, toDevelopedRAW: false, $0) },
+        let darkScene = AutoAdjustmentFixtures.scene(stops: AutoAdjustmentFixtures.underexposedStops.map { $0 - 4 })
+        let bright = EditRecipe(exposure: 4.6)
+        let far = AutoAdjustmentFit(context: context).fit(
+            darkScene,
+            toward: { ImageRenderer.applying(bright, toDevelopedRAW: false, $0) },
             sliders: [.exposure],
             start: [0]
         )
-        #expect(abs(result.recipe.exposure - 4.6) < 0.1, "\(result.recipe.exposure)")
-        #expect(result.deltaE < 0.5, "ΔE \(result.deltaE)")
+        #expect(abs(far.recipe.exposure - 4.6) < 0.1, "\(far.recipe.exposure)")
+        #expect(far.deltaE < 0.5, "ΔE \(far.deltaE)")
     }
 
     // Validates: APP-105
@@ -160,11 +156,13 @@ struct AutoAdjustmentTests {
         #expect(abs(times[47] - (6 - 4.0 / 96)) < 1e-9)
     }
 
-    // Validates: APP-105
+    // Validates: APP-105, APP-110
     /// A camera's neutral HLG clip that exposes 2.6 stops under iPhone video gets camera Auto
     /// (ADR 0076): four frames of its trimmed range planned, the plan's gain as Exposure — a lift,
     /// by the bounded lift since the clip records no EV100 — and Highlights and Shadows as the
-    /// plan's strengths, with the trim kept.
+    /// plan's strengths, with the trim kept. It is also the deterministic twin of camera Auto's
+    /// cost per clip: a plan of at most a few dozen statistics passes, and a slider fit of a
+    /// bounded number of renders on a mosaic of four frames at 256 px.
     @Test func aCameraHLGClipGetsCameraAuto() async throws {
         let url = FileManager.default.temporaryDirectory.appending(path: "auto-hlg-\(UUID().uuidString).mov")
         defer { try? FileManager.default.removeItem(at: url) }
@@ -181,13 +179,18 @@ struct AutoAdjustmentTests {
         #expect(reading.recipe.exposure > 1, "exposure \(reading.recipe.exposure)")
         #expect(reading.recipe.highlights == planned.highlights.rounded() && reading.recipe.shadows == planned.shadows.rounded())
         #expect(reading.recipe.trimEnd == 4.5)
+        #expect(Int(camera.fields["statistics"] ?? "") ?? .max <= 40, "\(camera.fields)")
+        #expect(reading.result.renders <= 160, "\(reading.result.renders) renders")
+        #expect(CameraAuto.mosaicFrameLongEdge == 256)
     }
 
     // Validates: APP-105
     /// A finished clip — Dolby Vision, as every iPhone HDR clip is — keeps its look: Auto makes
     /// no tone change and keeps the clip's framing. The same clip without Dolby Vision is a
-    /// camera's neutral HLG and gets camera Auto.
-    @Test func aFinishedClipIsLeftAsItIs() async throws {
+    /// camera's neutral HLG and gets camera Auto. The source override decides both ways: the
+    /// Dolby Vision clip overridden as Neutral HLG gets camera Auto, and the camera's HLG
+    /// overridden as Finished gets no tone change.
+    @Test func aFinishedClipIsLeftAsItIsUnlessItsSourceIsOverridden() async throws {
         let directory = try makeTestDirectory()
         let graded = directory.appending(path: "graded.mp4")
         var withDolbyVision = GeneratedVideoClip()
@@ -202,19 +205,6 @@ struct AutoAdjustmentTests {
         #expect(reading.recipe == EditRecipe(quarterTurns: 1))
         let unfinished = try await VideoAutoAdjustment.read(camera, recipe: .neutral)
         #expect(!unfinished.leftFinished && unfinished.camera != nil)
-    }
-
-    // Validates: APP-105
-    /// The source override decides both ways: a Dolby Vision clip overridden as Neutral HLG gets
-    /// camera Auto, and a camera's HLG overridden as Finished gets no tone change.
-    @Test func autoFollowsTheSourceOverride() async throws {
-        let directory = try makeTestDirectory()
-        let graded = directory.appending(path: "graded.mp4")
-        var withDolbyVision = GeneratedVideoClip()
-        withDolbyVision.picture = .hlgWithDolbyVision
-        try await withDolbyVision.write(to: graded)
-        let camera = directory.appending(path: "camera.mp4")
-        try await GeneratedVideoClip().write(to: camera)
 
         let neutral = try await VideoAutoAdjustment.read(graded, recipe: EditRecipe(source: .neutral))
         #expect(!neutral.leftFinished)
@@ -240,11 +230,15 @@ struct AutoAdjustmentTests {
     }
 
     // Validates: APP-105
-    /// An SDR clip is fitted to the median of Apple's Auto over its frames, as a photo is.
-    @Test func anSDRClipIsFittedToApplesAuto() async throws {
+    /// An SDR clip is fitted to the median of Apple's Auto over its frames, as a photo is. The
+    /// analysis blocks its thread for seconds (Vision over 48 frames, then the fit), so it runs
+    /// on a queue of its own, never on the cooperative pool: on a three-core machine three such
+    /// reads held every pool thread and stalled every other task (issue #47).
+    @Test func anSDRClipIsFittedToApplesAutoOffTheCooperativePool() async throws {
         let url = FileManager.default.temporaryDirectory.appending(path: "auto-sdr-\(UUID().uuidString).mov")
         defer { try? FileManager.default.removeItem(at: url) }
         try await AutoAdjustmentFixtures.writeClip(to: url, stops: AutoAdjustmentFixtures.underexposedStops, hlg: false, frames: 48)
+        let started = Date()
 
         let reading = try await VideoAutoAdjustment.read(url, recipe: .neutral)
 
@@ -253,17 +247,6 @@ struct AutoAdjustmentTests {
         #expect(reading.frames == 48)
         #expect(reading.recipe.exposure > 0.2, "exposure \(reading.recipe.exposure)")
         #expect(reading.result.deltaE < 1.5, "ΔE \(reading.result.deltaE)")
-    }
-
-    // Validates: APP-105
-    /// A video's analysis blocks its thread for seconds (Vision over 48 frames, then the fit), so
-    /// it runs on a queue of its own, never on the cooperative pool: on a three-core machine
-    /// three such reads held every pool thread and stalled every other task (issue #47).
-    @Test func aVideosAnalysisRunsOffTheCooperativePool() async throws {
-        let url = try makeTestDirectory().appending(path: "auto-pool.mov")
-        try await AutoAdjustmentFixtures.writeClip(to: url, stops: AutoAdjustmentFixtures.underexposedStops, hlg: false, frames: 48)
-        let started = Date()
-        _ = try await VideoAutoAdjustment.read(url, recipe: .neutral)
         let line = try #require(try LoggedLines.read(
             .rendering, since: started, prefix: "op=edit.auto phase=read", naming: url.path(percentEncoded: false)
         ).first)

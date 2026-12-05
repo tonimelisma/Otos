@@ -88,91 +88,114 @@ struct CatalogWindowViewModelMediaOperationsTests {
     /// `import-bar.md` row 6: the selection leaves the card's row for the batch the run
     /// is copying into once the sidebar draws that batch's row. The presentation names the
     /// batch as soon as its first item is in the catalog; the row exists only once a window
-    /// state carrying it is applied, which on a loaded machine came 20 s later (2026-11-15):
-    /// selecting it before then highlighted nothing and kept the card's photos on screen
-    /// without the bar.
-    @Test func pressingImportMovesTheUserToTheBatchOnceItsRowExists() {
-        let model = makeModel()
-        model.applyState(Self.attachedState(model, importBatches: []))
-        model.selectSidebar(.library(Self.cardPath))
+    /// state carrying it is applied, which on a loaded machine can come many seconds later:
+    /// selecting it before then would highlight nothing and keep the card's photos on screen
+    /// without the bar. The bar follows the run onto the batch row, with progress and Cancel
+    /// while it copies, and with Done when a short run finished before the row was drawn.
+    @Test func anImportMovesTheUserToTheBatchOnceItsRowExists() {
+        do {
+            let model = makeModel()
+            model.applyState(Self.attachedState(model, importBatches: []))
+            model.selectSidebar(.library(Self.cardPath))
 
-        // Preparing and the first frames of the run have no batch yet.
-        model.applyImportPresentations([Self.presentation(runBatchID: nil)])
-        #expect(model.sidebarSelection == .library(Self.cardPath))
+            // Preparing and the first frames of the run have no batch yet.
+            model.applyImportPresentations([Self.presentation(runBatchID: nil)])
+            #expect(model.sidebarSelection == .library(Self.cardPath))
 
-        // The run names its batch before the sidebar draws the batch's row.
-        model.applyImportPresentations([Self.presentation(runBatchID: Self.batchID)])
-        #expect(model.sidebarSelection == .library(Self.cardPath))
-        #expect(model.selectedImportPresentation?.runBatchID == Self.batchID)
+            // The run names its batch before the sidebar draws the batch's row.
+            model.applyImportPresentations([Self.presentation(runBatchID: Self.batchID)])
+            #expect(model.sidebarSelection == .library(Self.cardPath))
+            #expect(model.selectedImportPresentation?.runBatchID == Self.batchID)
 
-        model.applyState(Self.attachedState(model, importBatches: [
-            ImportBatchSummary(batchID: Self.batchID, photoCount: 1),
-        ]))
-        #expect(model.sidebarSelection == .importBatch(Self.batchID))
-        // The bar follows the run onto its batch row: progress and Cancel stay on screen.
-        #expect(model.selectedImportPresentation?.state == Self.executing)
-        #expect(model.selectedImportPresentation?.sourcePath == Self.cardPath)
+            model.applyState(Self.attachedState(model, importBatches: [
+                ImportBatchSummary(batchID: Self.batchID, photoCount: 1),
+            ]))
+            #expect(model.sidebarSelection == .importBatch(Self.batchID))
+            // The bar follows the run onto its batch row: progress and Cancel stay on screen.
+            #expect(model.selectedImportPresentation?.state == Self.executing)
+            #expect(model.selectedImportPresentation?.sourcePath == Self.cardPath)
+        }
+        do {
+            let model = makeModel()
+            model.applyState(Self.attachedState(model, importBatches: []))
+            model.selectSidebar(.library(Self.cardPath))
+            model.applyImportPresentations([Self.presentation(runBatchID: Self.batchID)])
+            let completed = MediaOperationSourceState.completed(
+                summary: Self.stoppedTotals,
+                skippedForeignCount: 0,
+                failedCount: 0,
+                incompleteItems: []
+            )
+            model.applyImportPresentations([Self.presentation(runBatchID: Self.batchID, state: completed)])
+            #expect(model.sidebarSelection == .library(Self.cardPath))
+
+            model.applyState(Self.attachedState(model, importBatches: [
+                ImportBatchSummary(batchID: Self.batchID, photoCount: 5),
+            ]))
+            #expect(model.sidebarSelection == .importBatch(Self.batchID))
+            #expect(model.selectedImportPresentation?.state == completed)
+        }
     }
 
     // Validates: APP-002
-    /// A short run can finish before the batch's row is drawn; the row's first appearance
-    /// still moves the user, and the bar's Done comes with them.
-    @Test func aRunThatFinishesBeforeItsRowAppearsStillMovesTheUser() {
-        let model = makeModel()
-        model.applyState(Self.attachedState(model, importBatches: []))
-        model.selectSidebar(.library(Self.cardPath))
-        model.applyImportPresentations([Self.presentation(runBatchID: Self.batchID)])
-        let completed = MediaOperationSourceState.completed(
-            summary: Self.stoppedTotals,
-            skippedForeignCount: 0,
-            failedCount: 0,
-            incompleteItems: []
-        )
-        model.applyImportPresentations([Self.presentation(runBatchID: Self.batchID, state: completed)])
-        #expect(model.sidebarSelection == .library(Self.cardPath))
+    /// An import moves the user only from the card's own row, only while it is copying, and
+    /// only once: a user who goes back to the card is not pulled to the batch again, a user
+    /// elsewhere when the row appears stays there and is not pulled later, a run that is not
+    /// copying moves no one, and a run seen from All Imports leaves the user there.
+    @Test func anImportMovesNoUserWhoIsNotWaitingOnTheCardForItsRow() {
+        do {
+            let model = makeModel()
+            let withRow = [ImportBatchSummary(batchID: Self.batchID, photoCount: 1)]
+            model.applyState(Self.attachedState(model, importBatches: withRow))
+            model.selectSidebar(.library(Self.cardPath))
+            model.applyImportPresentations([Self.presentation(runBatchID: Self.batchID)])
+            #expect(model.sidebarSelection == .importBatch(Self.batchID))
+            model.selectSidebar(.library(Self.cardPath))
 
-        model.applyState(Self.attachedState(model, importBatches: [
-            ImportBatchSummary(batchID: Self.batchID, photoCount: 5),
-        ]))
-        #expect(model.sidebarSelection == .importBatch(Self.batchID))
-        #expect(model.selectedImportPresentation?.state == completed)
-    }
+            model.applyImportPresentations([Self.presentation(runBatchID: Self.batchID)])
+            model.applyState(Self.attachedState(model, importBatches: withRow))
 
-    // Validates: APP-002
-    @Test func aUserWhoReturnsToTheCardIsNotPulledBackToTheBatch() {
-        let model = makeModel()
-        let withRow = [ImportBatchSummary(batchID: Self.batchID, photoCount: 1)]
-        model.applyState(Self.attachedState(model, importBatches: withRow))
-        model.selectSidebar(.library(Self.cardPath))
-        model.applyImportPresentations([Self.presentation(runBatchID: Self.batchID)])
-        #expect(model.sidebarSelection == .importBatch(Self.batchID))
-        model.selectSidebar(.library(Self.cardPath))
+            #expect(model.sidebarSelection == .library(Self.cardPath))
+            #expect(model.selectedImportPresentation?.runBatchID == Self.batchID)
+        }
+        do {
+            let model = makeModel()
+            model.applyState(Self.attachedState(model, importBatches: []))
+            model.selectSidebar(.library(Self.libraryPath))
+            model.applyImportPresentations([Self.presentation(runBatchID: Self.batchID)])
+            model.applyState(Self.state(
+                resolvedSidebarSelection: .library(Self.libraryPath),
+                importBatches: [ImportBatchSummary(batchID: Self.batchID, photoCount: 1)],
+                queryGeneration: model.queryGeneration,
+                libraries: [Self.library(Self.libraryPath)],
+                removableSources: [Self.card(Self.cardPath)]
+            ))
+            #expect(model.sidebarSelection == .library(Self.libraryPath))
 
-        model.applyImportPresentations([Self.presentation(runBatchID: Self.batchID)])
-        model.applyState(Self.attachedState(model, importBatches: withRow))
+            model.selectSidebar(.library(Self.cardPath))
+            model.applyImportPresentations([Self.presentation(runBatchID: Self.batchID)])
+            #expect(model.sidebarSelection == .library(Self.cardPath))
+        }
+        do {
+            let model = makeModel()
+            model.applyState(Self.attachedState(model, importBatches: []))
+            model.selectSidebar(.library(Self.cardPath))
 
-        #expect(model.sidebarSelection == .library(Self.cardPath))
-        #expect(model.selectedImportPresentation?.runBatchID == Self.batchID)
-    }
+            model.applyImportPresentations([Self.presentation(runBatchID: Self.batchID, state: .completed(
+                summary: Self.stoppedTotals,
+                skippedForeignCount: 0,
+                failedCount: 0,
+                incompleteItems: []
+            ))])
 
-    // Validates: APP-002
-    @Test func aUserElsewhereWhenTheRowAppearsStaysThereAndIsNeverPulledLater() {
-        let model = makeModel()
-        model.applyState(Self.attachedState(model, importBatches: []))
-        model.selectSidebar(.library(Self.libraryPath))
-        model.applyImportPresentations([Self.presentation(runBatchID: Self.batchID)])
-        model.applyState(Self.state(
-            resolvedSidebarSelection: .library(Self.libraryPath),
-            importBatches: [ImportBatchSummary(batchID: Self.batchID, photoCount: 1)],
-            queryGeneration: model.queryGeneration,
-            libraries: [Self.library(Self.libraryPath)],
-            removableSources: [Self.card(Self.cardPath)]
-        ))
-        #expect(model.sidebarSelection == .library(Self.libraryPath))
-
-        model.selectSidebar(.library(Self.cardPath))
-        model.applyImportPresentations([Self.presentation(runBatchID: Self.batchID)])
-        #expect(model.sidebarSelection == .library(Self.cardPath))
+            #expect(model.sidebarSelection == .library(Self.cardPath))
+        }
+        do {
+            let model = makeModel()
+            model.selectSidebar(.allImports)
+            model.applyImportPresentations([Self.presentation(runBatchID: Self.batchID)])
+            #expect(model.sidebarSelection == .allImports)
+        }
     }
 
     // Validates: APP-002
@@ -205,97 +228,71 @@ struct CatalogWindowViewModelMediaOperationsTests {
         #expect(model.importBatchesAwaitingTheirRow.isEmpty)
     }
 
-    // Validates: APP-002
-    @Test func aRunThatIsNotCopyingDoesNotMoveTheUser() {
-        let model = makeModel()
-        model.applyState(Self.attachedState(model, importBatches: []))
-        model.selectSidebar(.library(Self.cardPath))
-
-        model.applyImportPresentations([Self.presentation(runBatchID: Self.batchID, state: .completed(
-            summary: Self.stoppedTotals,
-            skippedForeignCount: 0,
-            failedCount: 0,
-            incompleteItems: []
-        ))])
-
-        #expect(model.sidebarSelection == .library(Self.cardPath))
-    }
-
-    // Validates: APP-002
-    @Test func anExecutingImportDoesNotMoveTheUserFromAllImports() {
-        let model = makeModel()
-        model.selectSidebar(.allImports)
-        model.applyImportPresentations([Self.presentation(runBatchID: Self.batchID)])
-        #expect(model.sidebarSelection == .allImports)
-    }
-
     // MARK: - The bar is drawn on the card's row and on its latest run's batch row
 
     // Validates: APP-002, APP-029
-    /// The 2026-10-01 report's run, seen from its batch: the batch a just-cancelled run
-    /// produced draws that card's bar — the Stopped report and the remainder's Import —
-    /// for as long as the card is attached, the same bar the card's own row draws.
-    @Test func aJustCancelledRunsBatchRowShowsTheCardsBar() {
-        let model = makeModel()
-        model.applyState(Self.attachedState(model, importBatches: [
-            ImportBatchSummary(batchID: Self.batchID, photoCount: 3),
-        ]))
-        model.applyImportPresentations([Self.cancelled])
-        model.selectSidebar(.importBatch(Self.batchID))
-        #expect(model.selectedImportPresentation == Self.cancelled)
+    /// A batch row draws only its card's latest run's bar. The batch a just-cancelled run
+    /// produced draws that card's bar (the Stopped report and the remainder's Import) for as
+    /// long as the card is attached, the same bar the card's own row draws. Every run state
+    /// (in flight, failed, settled incomplete) draws the bar on the run's batch row, where
+    /// `Show them` is not offered because the items it names are on the card, not in the
+    /// batch's grid; the card's row offers it. An older batch from the same card, a batch
+    /// whose run was succeeded by one that has landed nothing yet, and a batch whose card is
+    /// gone draw none.
+    @Test func aBatchRowDrawsOnlyItsCardsLatestRunsBar() {
+        do {
+            let model = makeModel()
+            model.applyState(Self.attachedState(model, importBatches: [
+                ImportBatchSummary(batchID: Self.batchID, photoCount: 3),
+            ]))
+            model.applyImportPresentations([Self.cancelled])
+            model.selectSidebar(.importBatch(Self.batchID))
+            #expect(model.selectedImportPresentation == Self.cancelled)
 
-        model.selectSidebar(.library(Self.cardPath))
-        #expect(model.selectedImportPresentation == Self.cancelled)
-    }
+            model.selectSidebar(.library(Self.cardPath))
+            #expect(model.selectedImportPresentation == Self.cancelled)
+        }
+        do {
+            let states: [MediaOperationSourceState] = [
+                Self.executing,
+                .failed(reason: .destinationUnavailable, publishedCount: 2),
+                .completed(summary: Self.stoppedTotals, skippedForeignCount: 1, failedCount: 0, incompleteItems: []),
+            ]
+            for state in states {
+                let model = makeModel()
+                model.applyState(Self.attachedState(model, importBatches: [
+                    ImportBatchSummary(batchID: Self.batchID, photoCount: 2),
+                ]))
+                let presentation = Self.presentation(runBatchID: Self.batchID, state: state, isFullyClean: false)
+                model.applyImportPresentations([presentation])
+                model.selectSidebar(.importBatch(Self.batchID))
+                #expect(model.selectedImportPresentation == presentation, "state=\(state)")
+                #expect(!model.importBarRevealsCardItems, "state=\(state)")
 
-    // Validates: APP-029
-    /// Every run state — in flight, failed, settled incomplete — draws the bar on the
-    /// run's batch row, where `Show them` is not offered: the items it names are on the
-    /// card, not in the batch's grid. The card's row offers it.
-    @Test func aRunsBatchRowShowsItsBarInEveryRunState() {
-        let states: [MediaOperationSourceState] = [
-            Self.executing,
-            .failed(reason: .destinationUnavailable, publishedCount: 2),
-            .completed(summary: Self.stoppedTotals, skippedForeignCount: 1, failedCount: 0, incompleteItems: []),
-        ]
-        for state in states {
+                model.selectSidebar(.library(Self.cardPath))
+                #expect(model.importBarRevealsCardItems, "state=\(state)")
+            }
+        }
+        do {
+            let older = ImportBatchID(unixMilliseconds: 1_600_000_000_000)
             let model = makeModel()
             model.applyState(Self.attachedState(model, importBatches: [
                 ImportBatchSummary(batchID: Self.batchID, photoCount: 2),
+                ImportBatchSummary(batchID: older, photoCount: 4),
             ]))
-            let presentation = Self.presentation(runBatchID: Self.batchID, state: state, isFullyClean: false)
-            model.applyImportPresentations([presentation])
+            model.applyImportPresentations([Self.presentation(runBatchID: Self.batchID)])
+            model.selectSidebar(.importBatch(older))
+            #expect(model.selectedImportPresentation == nil)
+
+            // A new run that has landed nothing yet names no batch: its predecessor's row
+            // is no longer the run in progress.
+            model.applyImportPresentations([Self.presentation(runBatchID: nil)])
             model.selectSidebar(.importBatch(Self.batchID))
-            #expect(model.selectedImportPresentation == presentation, "state=\(state)")
-            #expect(!model.importBarRevealsCardItems, "state=\(state)")
+            #expect(model.selectedImportPresentation == nil)
 
-            model.selectSidebar(.library(Self.cardPath))
-            #expect(model.importBarRevealsCardItems, "state=\(state)")
+            model.applyImportPresentations([])
+            #expect(model.selectedImportPresentation == nil)
         }
-    }
-
-    // Validates: APP-029
-    /// A batch row draws only its own run's bar: an older batch from the same card, once a
-    /// newer run has started, and a batch whose card is gone draw none.
-    @Test func aBatchRowThatIsNotTheCardsLatestRunShowsNoBar() {
-        let older = ImportBatchID(unixMilliseconds: 1_600_000_000_000)
-        let model = makeModel()
-        model.applyState(Self.attachedState(model, importBatches: [
-            ImportBatchSummary(batchID: Self.batchID, photoCount: 2),
-            ImportBatchSummary(batchID: older, photoCount: 4),
-        ]))
-        model.applyImportPresentations([Self.presentation(runBatchID: Self.batchID)])
-        model.selectSidebar(.importBatch(older))
-        #expect(model.selectedImportPresentation == nil)
-
-        // A new run that has landed nothing yet names no batch: its predecessor's row
-        // is no longer the run in progress.
-        model.applyImportPresentations([Self.presentation(runBatchID: nil)])
-        model.selectSidebar(.importBatch(Self.batchID))
-        #expect(model.selectedImportPresentation == nil)
-
-        model.applyImportPresentations([])
-        #expect(model.selectedImportPresentation == nil)
     }
 
     // Validates: APP-002, APP-029

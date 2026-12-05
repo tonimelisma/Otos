@@ -94,35 +94,21 @@ struct MediaOperationModelsTests {
         }
     }
 
-    // MARK: - MediaOperationFailureReason.forMissingSnapshot (trap #3's two new producers)
+    // MARK: - MediaOperationFailureReason.forMissingSnapshot
 
-    @Test func missingSnapshotClassifiesDestinationUnavailableWhenOnlyDestinationIsGone() {
-        let reason = MediaOperationFailureReason.forMissingSnapshot(
-            source: Self.source,
-            destination: Self.destination,
-            availableRoots: [Self.source]
-        )
-        #expect(reason == .destinationUnavailable)
-    }
-
-    @Test func missingSnapshotFallsBackToUnexpectedWhenBothRootsAreAvailable() {
-        let reason = MediaOperationFailureReason.forMissingSnapshot(
-            source: Self.source,
-            destination: Self.destination,
-            availableRoots: [Self.source, Self.destination]
-        )
-        #expect(reason == .unexpected(detail: "snapshotUnavailable"))
-    }
-
-    @Test func missingSnapshotPrefersSourceRemovedWhenBothRootsAreGone() {
-        // Naming one cause is the DES-034 discipline `import-bar.md` state D
-        // spells out for attention items; the same rule applies here — pick
-        // one honest cause rather than a mixed clause.
-        let reason = MediaOperationFailureReason.forMissingSnapshot(
-            source: Self.source,
-            destination: Self.destination,
-            availableRoots: []
-        )
-        #expect(reason == .sourceRemoved)
+    /// A missing snapshot names one cause: the destination when only it is gone, the source
+    /// when both are gone (one honest cause, DES-034, rather than a mixed clause), and an
+    /// unexpected failure when both roots are still available.
+    @Test func aMissingSnapshotNamesOneCause() {
+        func reason(available: Set<LibraryRootPath>) -> MediaOperationFailureReason {
+            MediaOperationFailureReason.forMissingSnapshot(
+                source: Self.source,
+                destination: Self.destination,
+                availableRoots: available
+            )
+        }
+        #expect(reason(available: [Self.source]) == .destinationUnavailable)
+        #expect(reason(available: [Self.source, Self.destination]) == .unexpected(detail: "snapshotUnavailable"))
+        #expect(reason(available: []) == .sourceRemoved)
     }
 }

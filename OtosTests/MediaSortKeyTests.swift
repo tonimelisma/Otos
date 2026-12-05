@@ -11,17 +11,15 @@ struct MediaSortKeyTests {
     }
 
     // Validates: ARC-037
-    @Test func numbersOrderNumericallyNotLexically() {
+    /// Digit runs order numerically, case is ignored, and an asset's key groups by library
+    /// before its path.
+    @Test func theKeyOrdersNumbersNumericallyCaselesslyAndByLibraryFirst() {
         // "2" sorts before "10" even though "10" is lexically smaller.
         #expect(key("img2.jpg") < key("img10.jpg"))
         #expect(key("img10.jpg") < key("img100.jpg"))
-    }
 
-    @Test func keyIsCaseInsensitive() {
         #expect(key("Photo.JPG") == key("photo.jpg"))
-    }
 
-    @Test func assetSortKeyGroupsByLibraryThenPath() {
         let inLibraryA = MediaAsset(
             libraryRootPath: LibraryRootPath(rawValue: "/A"),
             relativePath: MediaRelativePath(rawValue: "z.jpg"),

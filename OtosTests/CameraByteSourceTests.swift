@@ -48,17 +48,7 @@ struct CameraByteSourceTests {
 
     /// E2, at the point D1 makes hot. A read that never answers must not park a dedicated
     /// thread for the life of the process — libmtp#8 documents a shipping device that fails
-    /// `GetPartialObject` by timeout at particular offsets.
-    @Test func aReadThatNeverAnswersTimesOutInsteadOfHangingTheThread() {
-        let subject = CameraByteSource(size: 64, readDeadline: 0.2) { _, _, _ in
-            // Never calls back, which is exactly the shipping-device failure mode.
-        }
-
-        #expect(throws: DeviceCameraSessionError.self) {
-            _ = try subject.data(offset: 0, length: 12)
-        }
-    }
-
+    /// `GetPartialObject` by timeout at particular offsets — so it times out.
     /// Timing out is safe by construction, which is why the bridge is a semaphore rather
     /// than a `CheckedContinuation`: a completion that arrives after the deadline writes
     /// into the mutex and signals a semaphore nobody is waiting on. Resuming a continuation

@@ -335,191 +335,140 @@ struct CatalogOnThisDayScopeTests {
         await store.shutdown()
     }
 
+    /// A catalog of `captured`, each enriched with its kind and capture instant, and a maker of
+    /// its IDs by name.
+    private static func catalog(
+        _ captured: [(String, MediaKind, Date)],
+        in temp: URL
+    ) async throws -> (CatalogStore, LibraryRootPath, @Sendable (String) -> MediaAssetID) {
+        let root = temp.appending(path: "Pictures", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        for (name, _, _) in captured {
+            try writeCatalogStoreFile(root.appending(path: name), contents: name)
+        }
+        let store = makeTestStore(location: .inMemory, scanCadence: .milliseconds(10))
+        try await store.start(scansSavedLibraries: false)
+        try await store.addLibrary(url: root)
+        _ = try await waitForCatalogStoreState(store) { !$0.isScanning && $0.testAssets.count == captured.count }
+        let rootPath = try #require(await store.currentLibraries().first { $0.kind == .library }?.path)
+        let id: @Sendable (String) -> MediaAssetID = { name in
+            MediaAssetID(libraryRootPath: rootPath, relativePath: MediaRelativePath(rawValue: name))
+        }
+        for (name, kind, instant) in captured {
+            let asset = try #require(try await store.windowReads.mediaAssets(for: [id(name)])[id(name)])
+            _ = await store.applyEnrichmentBatch([
+                EnrichmentResult(
+                    id: id(name),
+                    metadata: AssetMetadata.absoluteCapture(instant: instant),
+                    enrichedKind: kind,
+                    thumbnailPath: "\(name)-thumb.jpg",
+                    sourceSize: asset.byteSize,
+                    sourceMTimeSeconds: asset.contentModifiedAt.map { Int($0.timeIntervalSince1970) },
+                    contentHash: .empty
+                ),
+            ])
+        }
+        return (store, rootPath, id)
+    }
+
     // Validates: APP-069, APP-075
-    /// A RAW+JPEG pair is one photo, and a choice on it is its key's (ADR 0052): a Disliked
+    /// A RAW+JPEG pair is one photo, and a choice on it is its key's (ADR 0052). A Disliked
     /// key leaves the whole pair out, its RAW twin included; a Disliked RAW behind its key
-    /// leaves the key on the day.
+    /// leaves the key on the day. A year is offered exactly when its card would hold a photo
+    /// (`OnThisDayPicks.shows`): an earlier year whose only photo is a pair with a Disliked key
+    /// holds no photo On This Day shows, so the day falls back to earlier months, every read
+    /// of the scope agrees, and once the key is Liked again the year is offered. The counts
+    /// come from the same rule, and their only visible use is the empty state: a scope whose
+    /// every photo is a file of a Disliked-key stack is nothing on this day — under a filter it
+    /// is not "no matches", which would say clearing the filter shows something.
     @Test func onThisDayJudgesAPairByItsKey() async throws {
-        let temp = try makeTestDirectory()
-        defer { try? FileManager.default.removeItem(at: temp) }
-        let root = temp.appending(path: "Pictures", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let captured: [(String, MediaKind, Date)] = [
-            ("DSC1.ARW", .raw, Self.local(2023, 11, 9, 8)),
-            ("DSC1.JPG", .image, Self.local(2023, 11, 9, 8)),
-            ("DSC2.ARW", .raw, Self.local(2022, 11, 9, 8)),
-            ("DSC2.JPG", .image, Self.local(2022, 11, 9, 8)),
-        ]
-        for (name, _, _) in captured {
-            try writeCatalogStoreFile(root.appending(path: name), contents: name)
-        }
-        let store = makeTestStore(location: .inMemory, scanCadence: .milliseconds(10))
-        try await store.start(scansSavedLibraries: false)
-        try await store.addLibrary(url: root)
-        _ = try await waitForCatalogStoreState(store) { !$0.isScanning && $0.testAssets.count == captured.count }
-        let rootPath = try #require(await store.currentLibraries().first { $0.kind == .library }?.path)
-        func id(_ name: String) -> MediaAssetID {
-            MediaAssetID(libraryRootPath: rootPath, relativePath: MediaRelativePath(rawValue: name))
-        }
-        for (name, kind, instant) in captured {
-            let asset = try #require(try await store.windowReads.mediaAssets(for: [id(name)])[id(name)])
-            _ = await store.applyEnrichmentBatch([
-                EnrichmentResult(
-                    id: id(name),
-                    metadata: AssetMetadata.absoluteCapture(instant: instant),
-                    enrichedKind: kind,
-                    thumbnailPath: "\(name)-thumb.jpg",
-                    sourceSize: asset.byteSize,
-                    sourceMTimeSeconds: asset.contentModifiedAt.map { Int($0.timeIntervalSince1970) },
-                    contentHash: .empty
-                ),
-            ])
-        }
-        _ = try await store.setMediaChoice(.disliked, for: [id("DSC1.JPG"), id("DSC2.ARW")])
-
-        let ordered = try await store.windowReads.orderedAssetIDs(
-            for: CatalogQueryDescriptor(scope: .onThisDay(Self.today)),
-            availableLibraryPaths: [rootPath]
-        )
-        #expect(ordered.ids == [id("DSC2.JPG")])
-        #expect(ordered.stacks.stack(containing: id("DSC2.JPG"))?.id.kind == .pair)
-        await store.shutdown()
-    }
-
-    // Validates: APP-069
-    /// A year is offered exactly when its card would hold a photo (`OnThisDayPicks.shows`):
-    /// an earlier year whose only photo is a pair with a Disliked key holds no photo On This
-    /// Day shows — its RAW twin is not Disliked, but leaves with its key — so the day falls
-    /// back to earlier months, and every read of the scope agrees. Once the key is Liked
-    /// again, the year is offered.
-    @Test func onThisDayOffersAYearOnlyWhenItsCardWouldHoldAPhoto() async throws {
-        let temp = try makeTestDirectory()
-        defer { try? FileManager.default.removeItem(at: temp) }
-        let root = temp.appending(path: "Pictures", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let captured: [(String, MediaKind, Date)] = [
-            ("DSC1.ARW", .raw, Self.local(2023, 11, 9, 8)),
-            ("DSC1.JPG", .image, Self.local(2023, 11, 9, 8)),
-            ("2026-10-09.jpg", .image, Self.local(2026, 10, 9, 12)),
-        ]
-        for (name, _, _) in captured {
-            try writeCatalogStoreFile(root.appending(path: name), contents: name)
-        }
-        let store = makeTestStore(location: .inMemory, scanCadence: .milliseconds(10))
-        try await store.start(scansSavedLibraries: false)
-        try await store.addLibrary(url: root)
-        _ = try await waitForCatalogStoreState(store) { !$0.isScanning && $0.testAssets.count == captured.count }
-        let rootPath = try #require(await store.currentLibraries().first { $0.kind == .library }?.path)
-        func id(_ name: String) -> MediaAssetID {
-            MediaAssetID(libraryRootPath: rootPath, relativePath: MediaRelativePath(rawValue: name))
-        }
-        for (name, kind, instant) in captured {
-            let asset = try #require(try await store.windowReads.mediaAssets(for: [id(name)])[id(name)])
-            _ = await store.applyEnrichmentBatch([
-                EnrichmentResult(
-                    id: id(name),
-                    metadata: AssetMetadata.absoluteCapture(instant: instant),
-                    enrichedKind: kind,
-                    thumbnailPath: "\(name)-thumb.jpg",
-                    sourceSize: asset.byteSize,
-                    sourceMTimeSeconds: asset.contentModifiedAt.map { Int($0.timeIntervalSince1970) },
-                    contentHash: .empty
-                ),
-            ])
-        }
-        _ = try await store.setMediaChoice(.disliked, for: [id("DSC1.JPG")])
         let scope = SidebarSelection.onThisDay(Self.today)
-        let available: Set<LibraryRootPath> = [rootPath]
+        do {
+            let temp = try makeTestDirectory()
+            defer { try? FileManager.default.removeItem(at: temp) }
+            let (store, rootPath, id) = try await Self.catalog([
+                ("DSC1.ARW", .raw, Self.local(2023, 11, 9, 8)),
+                ("DSC1.JPG", .image, Self.local(2023, 11, 9, 8)),
+                ("DSC2.ARW", .raw, Self.local(2022, 11, 9, 8)),
+                ("DSC2.JPG", .image, Self.local(2022, 11, 9, 8)),
+            ], in: temp)
+            _ = try await store.setMediaChoice(.disliked, for: [id("DSC1.JPG"), id("DSC2.ARW")])
 
-        let disliked = try await store.windowReads.orderedAssetIDs(for: CatalogQueryDescriptor(scope: scope), availableLibraryPaths: available)
-        let dislikedCount = try await store.windowReads.visibleAssetCount(for: scope, availableLibraryPaths: available)
-        let dislikedCataloged = try await store.windowReads.catalogedAssetCount(for: scope)
-
-        _ = try await store.setMediaChoice(.liked, for: [id("DSC1.JPG")])
-        let liked = try await store.windowReads.orderedAssetIDs(for: CatalogQueryDescriptor(scope: scope), availableLibraryPaths: available)
-        await store.shutdown()
-
-        // The months' match: the 9th of October, not an empty 2023. The pair's 9 November
-        // is a 9th too, and leaves with its key.
-        #expect(disliked.ids == [id("2026-10-09.jpg")])
-        // The counts read the months as well, and count what the cards show: the RAW twin
-        // leaves with its key.
-        #expect(dislikedCount == 1)
-        #expect(dislikedCataloged == 1)
-        let state = try #require(CatalogWindowPolicy.onThisDayState(
-            for: CatalogQueryDescriptor(scope: scope),
-            scopedAssetIDs: disliked.ids,
-            scopedDayBuckets: disliked.dayBuckets
-        ))
-        #expect(!state.isYears)
-        // A Liked key shows the pair: 2023 is offered, and the months are not.
-        #expect(Set(liked.ids) == [id("DSC1.ARW"), id("DSC1.JPG")])
-        #expect(liked.stacks.stack(containing: id("DSC1.JPG"))?.key == id("DSC1.JPG"))
-    }
-
-    // Validates: APP-069
-    /// On This Day's counts come from the rule its cards use (`OnThisDayPicks.shows`): its
-    /// only visible use of them is the empty state, and a scope whose every photo is a file of
-    /// a Disliked-key stack is nothing on this day — under a filter it is not "no matches",
-    /// which would say clearing the filter shows something.
-    @Test func onThisDaysEmptyStateCountsOnlyWhatItsCardsWouldShow() async throws {
-        let temp = try makeTestDirectory()
-        defer { try? FileManager.default.removeItem(at: temp) }
-        let root = temp.appending(path: "Pictures", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let captured: [(String, MediaKind, Date)] = [
-            ("DSC1.ARW", .raw, Self.local(2023, 11, 9, 8)),
-            ("DSC1.JPG", .image, Self.local(2023, 11, 9, 8)),
-        ]
-        for (name, _, _) in captured {
-            try writeCatalogStoreFile(root.appending(path: name), contents: name)
+            let ordered = try await store.windowReads.orderedAssetIDs(
+                for: CatalogQueryDescriptor(scope: scope),
+                availableLibraryPaths: [rootPath]
+            )
+            #expect(ordered.ids == [id("DSC2.JPG")])
+            #expect(ordered.stacks.stack(containing: id("DSC2.JPG"))?.id.kind == .pair)
+            await store.shutdown()
         }
-        let store = makeTestStore(location: .inMemory, scanCadence: .milliseconds(10))
-        try await store.start(scansSavedLibraries: false)
-        try await store.addLibrary(url: root)
-        _ = try await waitForCatalogStoreState(store) { !$0.isScanning && $0.testAssets.count == captured.count }
-        let rootPath = try #require(await store.currentLibraries().first { $0.kind == .library }?.path)
-        func id(_ name: String) -> MediaAssetID {
-            MediaAssetID(libraryRootPath: rootPath, relativePath: MediaRelativePath(rawValue: name))
-        }
-        for (name, kind, instant) in captured {
-            let asset = try #require(try await store.windowReads.mediaAssets(for: [id(name)])[id(name)])
-            _ = await store.applyEnrichmentBatch([
-                EnrichmentResult(
-                    id: id(name),
-                    metadata: AssetMetadata.absoluteCapture(instant: instant),
-                    enrichedKind: kind,
-                    thumbnailPath: "\(name)-thumb.jpg",
-                    sourceSize: asset.byteSize,
-                    sourceMTimeSeconds: asset.contentModifiedAt.map { Int($0.timeIntervalSince1970) },
-                    contentHash: .empty
-                ),
-            ])
-        }
-        _ = try await store.setMediaChoice(.disliked, for: [id("DSC1.JPG")])
-        let scope = SidebarSelection.onThisDay(Self.today)
-        let rawOnly = MediaFilter(kinds: [.raw])
-        let filtered = try await store.windowReads.orderedAssetIDs(
-            for: CatalogQueryDescriptor(scope: scope, filter: rawOnly), availableLibraryPaths: [rootPath]
-        )
-        let unfiltered = try await store.windowReads.visibleAssetCount(for: scope, availableLibraryPaths: [rootPath])
-        let cataloged = try await store.windowReads.catalogedAssetCount(for: scope)
-        let filteredCount = try await store.windowReads.visibleAssetCount(for: scope, filter: rawOnly, availableLibraryPaths: [rootPath])
-        await store.shutdown()
+        do {
+            let temp = try makeTestDirectory()
+            defer { try? FileManager.default.removeItem(at: temp) }
+            let (store, rootPath, id) = try await Self.catalog([
+                ("DSC1.ARW", .raw, Self.local(2023, 11, 9, 8)),
+                ("DSC1.JPG", .image, Self.local(2023, 11, 9, 8)),
+                ("2026-10-09.jpg", .image, Self.local(2026, 10, 9, 12)),
+            ], in: temp)
+            _ = try await store.setMediaChoice(.disliked, for: [id("DSC1.JPG")])
+            let available: Set<LibraryRootPath> = [rootPath]
 
-        #expect(filtered.ids.isEmpty)
-        #expect(unfiltered == 0)
-        #expect(cataloged == 0)
-        #expect(filteredCount == 0)
-        let library = CatalogLibraryState(root: LibraryRoot(path: rootPath), availability: .available, activity: .idle)
-        let empty = CatalogWindowPolicy.mediaEmptyState(
-            for: CatalogQueryDescriptor(scope: scope, filter: rawOnly),
-            libraries: [library],
-            allAssetCount: cataloged,
-            unfilteredVisibleAssetCount: unfiltered,
-            selectedAssetCount: filtered.ids.count
-        )
-        #expect(empty == .nothingOnThisDay(Self.today))
+            let disliked = try await store.windowReads.orderedAssetIDs(for: CatalogQueryDescriptor(scope: scope), availableLibraryPaths: available)
+            let dislikedCount = try await store.windowReads.visibleAssetCount(for: scope, availableLibraryPaths: available)
+            let dislikedCataloged = try await store.windowReads.catalogedAssetCount(for: scope)
+
+            _ = try await store.setMediaChoice(.liked, for: [id("DSC1.JPG")])
+            let liked = try await store.windowReads.orderedAssetIDs(for: CatalogQueryDescriptor(scope: scope), availableLibraryPaths: available)
+            await store.shutdown()
+
+            // The months' match: the 9th of October, not an empty 2023. The pair's 9 November
+            // is a 9th too, and leaves with its key.
+            #expect(disliked.ids == [id("2026-10-09.jpg")])
+            // The counts read the months as well, and count what the cards show: the RAW twin
+            // leaves with its key.
+            #expect(dislikedCount == 1)
+            #expect(dislikedCataloged == 1)
+            let state = try #require(CatalogWindowPolicy.onThisDayState(
+                for: CatalogQueryDescriptor(scope: scope),
+                scopedAssetIDs: disliked.ids,
+                scopedDayBuckets: disliked.dayBuckets
+            ))
+            #expect(!state.isYears)
+            // A Liked key shows the pair: 2023 is offered, and the months are not.
+            #expect(Set(liked.ids) == [id("DSC1.ARW"), id("DSC1.JPG")])
+            #expect(liked.stacks.stack(containing: id("DSC1.JPG"))?.key == id("DSC1.JPG"))
+        }
+        do {
+            let temp = try makeTestDirectory()
+            defer { try? FileManager.default.removeItem(at: temp) }
+            let (store, rootPath, id) = try await Self.catalog([
+                ("DSC1.ARW", .raw, Self.local(2023, 11, 9, 8)),
+                ("DSC1.JPG", .image, Self.local(2023, 11, 9, 8)),
+            ], in: temp)
+            _ = try await store.setMediaChoice(.disliked, for: [id("DSC1.JPG")])
+            let rawOnly = MediaFilter(kinds: [.raw])
+            let filtered = try await store.windowReads.orderedAssetIDs(
+                for: CatalogQueryDescriptor(scope: scope, filter: rawOnly), availableLibraryPaths: [rootPath]
+            )
+            let unfiltered = try await store.windowReads.visibleAssetCount(for: scope, availableLibraryPaths: [rootPath])
+            let cataloged = try await store.windowReads.catalogedAssetCount(for: scope)
+            let filteredCount = try await store.windowReads.visibleAssetCount(for: scope, filter: rawOnly, availableLibraryPaths: [rootPath])
+            await store.shutdown()
+
+            #expect(filtered.ids.isEmpty)
+            #expect(unfiltered == 0)
+            #expect(cataloged == 0)
+            #expect(filteredCount == 0)
+            let library = CatalogLibraryState(root: LibraryRoot(path: rootPath), availability: .available, activity: .idle)
+            let empty = CatalogWindowPolicy.mediaEmptyState(
+                for: CatalogQueryDescriptor(scope: scope, filter: rawOnly),
+                libraries: [library],
+                allAssetCount: cataloged,
+                unfilteredVisibleAssetCount: unfiltered,
+                selectedAssetCount: filtered.ids.count
+            )
+            #expect(empty == .nothingOnThisDay(Self.today))
+        }
     }
 
     // Validates: APP-069, APP-070

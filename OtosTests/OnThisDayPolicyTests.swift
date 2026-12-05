@@ -66,34 +66,35 @@ struct OnThisDayPolicyTests {
     }
 
     // Validates: APP-069
-    /// The day's month and day before the day's own year — the first and last second of
-    /// it, a century back alike — never the days around it, this year, or an undated row.
-    @Test func yearsMatchTheDayInEveryEarlierYearAndNothingElse() throws {
-        let match = AnniversaryMatch.years(for: CalendarDay(year: 2026, month: 11, day: 9))
-        let times = [
-            Self.local(2025, 11, 9), Self.local(2023, 11, 9, 23, 3599), Self.local(1904, 11, 9, 12),
-            Self.local(2025, 11, 8, 23, 3599), Self.local(2025, 11, 10),
-            Self.local(2026, 11, 9, 8), Self.local(2025, 10, 9),
-        ]
+    /// A years match takes the day's month and day before the day's own year (the first and last
+    /// second of it, a century back alike), never the days around it, this year, or an undated row.
+    /// A months match takes the day of the month in every earlier month, never in the day's own
+    /// month; a month without the day (31 April) has nothing to match.
+    @Test func aMatchTakesTheDayInEveryEarlierYearOrMonthAndNothingElse() throws {
+        do {
+            let match = AnniversaryMatch.years(for: CalendarDay(year: 2026, month: 11, day: 9))
+            let times = [
+                Self.local(2025, 11, 9), Self.local(2023, 11, 9, 23, 3599), Self.local(1904, 11, 9, 12),
+                Self.local(2025, 11, 8, 23, 3599), Self.local(2025, 11, 10),
+                Self.local(2026, 11, 9, 8), Self.local(2025, 10, 9),
+            ]
 
-        #expect(try Self.selected(by: match, from: times) == [
-            Self.local(1904, 11, 9, 12), Self.local(2023, 11, 9, 23, 3599), Self.local(2025, 11, 9),
-        ])
-    }
+            #expect(try Self.selected(by: match, from: times) == [
+                Self.local(1904, 11, 9, 12), Self.local(2023, 11, 9, 23, 3599), Self.local(2025, 11, 9),
+            ])
+        }
 
-    // Validates: APP-069
-    /// The day of the month in every earlier month, never in the day's own month; a month
-    /// without the day (31 April) has nothing to match.
-    @Test func monthsMatchTheDayOfTheMonthInEveryEarlierMonth() throws {
-        let match = AnniversaryMatch.months(for: CalendarDay(year: 2026, month: 6, day: 31))
-        let times = [
-            Self.local(2026, 5, 31), Self.local(2026, 4, 30), Self.local(2026, 5, 1), Self.local(2025, 12, 31, 18),
-            Self.local(1950, 1, 31), Self.local(2026, 6, 1), Self.local(2026, 5, 30),
-        ]
+        do {
+            let match = AnniversaryMatch.months(for: CalendarDay(year: 2026, month: 6, day: 31))
+            let times = [
+                Self.local(2026, 5, 31), Self.local(2026, 4, 30), Self.local(2026, 5, 1), Self.local(2025, 12, 31, 18),
+                Self.local(1950, 1, 31), Self.local(2026, 6, 1), Self.local(2026, 5, 30),
+            ]
 
-        #expect(try Self.selected(by: match, from: times) == [
-            Self.local(1950, 1, 31), Self.local(2025, 12, 31, 18), Self.local(2026, 5, 31),
-        ])
+            #expect(try Self.selected(by: match, from: times) == [
+                Self.local(1950, 1, 31), Self.local(2025, 12, 31, 18), Self.local(2026, 5, 31),
+            ])
+        }
     }
 
     // Validates: APP-069
@@ -124,70 +125,73 @@ struct OnThisDayPolicyTests {
     // MARK: - Anniversaries
 
     // Validates: APP-070
-    @Test func yearsAreContiguousRunsNewestFirstWithTheirKeyItem() throws {
-        let utc = Self.calendar("UTC")
-        let day = CalendarDay(year: 2026, month: 11, day: 9)
-        let ids = ["a", "b", "c", "d"].map(Self.id)
-        let buckets: [Date?] = [
-            utc.date(from: DateComponents(year: 2025, month: 11, day: 9)),
-            utc.date(from: DateComponents(year: 2023, month: 11, day: 9)),
-            utc.date(from: DateComponents(year: 2023, month: 11, day: 9)),
-            utc.date(from: DateComponents(year: 2019, month: 11, day: 9)),
-        ]
+    /// Matched years group into contiguous runs, newest first, each with its key item and a distance
+    /// in years; buckets that do not pair with the IDs say nothing. Matched earlier months group into
+    /// one run per month, newest first, each run's distance in months: past a year too, never a
+    /// rounded year.
+    @Test func anniversariesAreRunsNewestFirstCountedInYearsOrMonths() throws {
+        do {
+            let utc = Self.calendar("UTC")
+            let day = CalendarDay(year: 2026, month: 11, day: 9)
+            let ids = ["a", "b", "c", "d"].map(Self.id)
+            let buckets: [Date?] = [
+                utc.date(from: DateComponents(year: 2025, month: 11, day: 9)),
+                utc.date(from: DateComponents(year: 2023, month: 11, day: 9)),
+                utc.date(from: DateComponents(year: 2023, month: 11, day: 9)),
+                utc.date(from: DateComponents(year: 2019, month: 11, day: 9)),
+            ]
 
-        let years = try #require(OnThisDayAnniversaryPolicy.anniversaries(
-            day: day,
-            orderedIDs: ids,
-            dayBuckets: buckets,
-            timeZone: Self.zone("UTC")
-        ))
+            let years = try #require(OnThisDayAnniversaryPolicy.anniversaries(
+                day: day,
+                orderedIDs: ids,
+                dayBuckets: buckets,
+                timeZone: Self.zone("UTC")
+            ))
 
-        #expect(years.map(\.day.year) == [2025, 2023, 2019])
-        #expect(years.map(\.keyItem) == [ids[0], ids[1], ids[3]])
-        #expect(years.map(\.count) == [1, 2, 1])
-        #expect(years[1].indexes == 1 ..< 3)
-        #expect(years[1].day == CalendarDay(year: 2023, month: 11, day: 9))
-        #expect(OnThisDayAnniversaryPolicy.interval(years[0], today: day) == .years(1))
-        #expect(OnThisDayAnniversaryPolicy.interval(years[2], today: day) == .years(7))
-        #expect(CatalogOnThisDayState(day: day, anniversaries: years).isYears)
-        // Buckets that do not pair with the IDs say nothing.
-        #expect(OnThisDayAnniversaryPolicy.anniversaries(
-            day: day,
-            orderedIDs: ids,
-            dayBuckets: [],
-            timeZone: Self.zone("UTC")
-        ) == nil)
-    }
+            #expect(years.map(\.day.year) == [2025, 2023, 2019])
+            #expect(years.map(\.keyItem) == [ids[0], ids[1], ids[3]])
+            #expect(years.map(\.count) == [1, 2, 1])
+            #expect(years[1].indexes == 1 ..< 3)
+            #expect(years[1].day == CalendarDay(year: 2023, month: 11, day: 9))
+            #expect(OnThisDayAnniversaryPolicy.interval(years[0], today: day) == .years(1))
+            #expect(OnThisDayAnniversaryPolicy.interval(years[2], today: day) == .years(7))
+            #expect(CatalogOnThisDayState(day: day, anniversaries: years).isYears)
+            // Buckets that do not pair with the IDs say nothing.
+            #expect(OnThisDayAnniversaryPolicy.anniversaries(
+                day: day,
+                orderedIDs: ids,
+                dayBuckets: [],
+                timeZone: Self.zone("UTC")
+            ) == nil)
+        }
 
-    // Validates: APP-070
-    /// A scope that matched earlier months groups into one run per month, newest first, and
-    /// each run's distance is in months — past a year too, never a rounded year.
-    @Test func monthsAreRunsNewestFirstAndCountedInMonths() throws {
-        let utc = Self.calendar("UTC")
-        let day = CalendarDay(year: 2026, month: 11, day: 12)
-        let ids = ["a", "b", "c", "d"].map(Self.id)
-        let buckets: [Date?] = [
-            utc.date(from: DateComponents(year: 2026, month: 10, day: 12)),
-            utc.date(from: DateComponents(year: 2026, month: 10, day: 12)),
-            utc.date(from: DateComponents(year: 2026, month: 8, day: 12)),
-            utc.date(from: DateComponents(year: 2025, month: 9, day: 12)),
-        ]
+        do {
+            let utc = Self.calendar("UTC")
+            let day = CalendarDay(year: 2026, month: 11, day: 12)
+            let ids = ["a", "b", "c", "d"].map(Self.id)
+            let buckets: [Date?] = [
+                utc.date(from: DateComponents(year: 2026, month: 10, day: 12)),
+                utc.date(from: DateComponents(year: 2026, month: 10, day: 12)),
+                utc.date(from: DateComponents(year: 2026, month: 8, day: 12)),
+                utc.date(from: DateComponents(year: 2025, month: 9, day: 12)),
+            ]
 
-        let months = try #require(OnThisDayAnniversaryPolicy.anniversaries(
-            day: day,
-            orderedIDs: ids,
-            dayBuckets: buckets,
-            timeZone: Self.zone("UTC")
-        ))
+            let months = try #require(OnThisDayAnniversaryPolicy.anniversaries(
+                day: day,
+                orderedIDs: ids,
+                dayBuckets: buckets,
+                timeZone: Self.zone("UTC")
+            ))
 
-        #expect(months.map(\.day) == [
-            CalendarDay(year: 2026, month: 10, day: 12),
-            CalendarDay(year: 2026, month: 8, day: 12),
-            CalendarDay(year: 2025, month: 9, day: 12),
-        ])
-        #expect(months.map(\.count) == [2, 1, 1])
-        #expect(months.map { OnThisDayAnniversaryPolicy.interval($0, today: day) } == [.months(1), .months(3), .months(14)])
-        #expect(!CatalogOnThisDayState(day: day, anniversaries: months).isYears)
+            #expect(months.map(\.day) == [
+                CalendarDay(year: 2026, month: 10, day: 12),
+                CalendarDay(year: 2026, month: 8, day: 12),
+                CalendarDay(year: 2025, month: 9, day: 12),
+            ])
+            #expect(months.map(\.count) == [2, 1, 1])
+            #expect(months.map { OnThisDayAnniversaryPolicy.interval($0, today: day) } == [.months(1), .months(3), .months(14)])
+            #expect(!CatalogOnThisDayState(day: day, anniversaries: months).isYears)
+        }
     }
 
     // MARK: - Story moves

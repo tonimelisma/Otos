@@ -26,7 +26,10 @@ struct PersonPhotoOrderTests {
     static let ben: Int64 = 2
 
     // Validates: ARC-022
-    @Test func aPersonsOrderIsThePreviousReadsOrderThroughEveryWrite() async throws {
+    /// A person's order is the previous read's order after the migration and through every
+    /// write, and the table is what `face` and `media_asset` say after each of them: a row for
+    /// each photo holding a face of a person that is a face, with the photo's columns.
+    @Test func aPersonsOrderAndTableFollowTheFacesAndPhotosThroughEveryWrite() async throws {
         let temp = try makeTestDirectory()
         let queue = try makeTestDatabaseQueue(path: temp.appending(path: "catalog.sqlite").path(percentEncoded: false))
         try CatalogStore.migrator.migrate(queue, upTo: CatalogSchema.noThumbnailComingMigrationIdentifier)
@@ -39,32 +42,20 @@ struct PersonPhotoOrderTests {
         }
         #expect(before.contains { $0.count > 10 }, "the corpus reads rows")
         try await Self.expectSame(queue, after: "the migration")
+        try await Self.expectTableComputed(queue, after: "the migration")
         for (name, write) in Self.writes {
             try await queue.write { db in try db.execute(sql: write) }
             try await Self.expectSame(queue, after: name)
+            try await Self.expectTableComputed(queue, after: name)
         }
     }
 
-    // Validates: ARC-022
-    /// The table is what `face` and `media_asset` say after every write: a row for each photo
-    /// holding a face of a person that is a face, with the photo's columns.
-    @Test func thePersonsPhotosAreWhatTheFacesAndThePhotosSay() async throws {
-        let queue = try DatabaseQueue()
-        try CatalogStore.migrator.migrate(queue, upTo: CatalogSchema.noThumbnailComingMigrationIdentifier)
-        try await queue.write { db in try Self.insertCorpus(db) }
-        try CatalogStore.migrator.migrate(queue)
+    /// Expects `person_photo` to hold exactly what `face` and `media_asset` say.
+    private static func expectTableComputed(_ queue: DatabaseQueue, after step: String) async throws {
         try await queue.read { db in
             let stored = try Self.stored(db)
             let computed = try Self.computed(db)
-            #expect(stored == computed, "after the migration")
-        }
-        for (name, write) in Self.writes {
-            try await queue.write { db in try db.execute(sql: write) }
-            try await queue.read { db in
-                let stored = try Self.stored(db)
-                let computed = try Self.computed(db)
-                #expect(stored == computed, "after \(name)")
-            }
+            #expect(stored == computed, "after \(step)")
         }
     }
 

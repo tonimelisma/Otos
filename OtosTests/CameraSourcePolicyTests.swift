@@ -5,7 +5,9 @@ import Testing
 
 struct CameraSourcePolicyTests {
     // Validates: APP-018
-    @Test func rejectsMassStorageAndMountedCameraDevices() {
+    /// A camera is rejected when it is mounted, on a mass-storage transport or behind a
+    /// mass-storage bridge, and accepted when it is an unmounted PTP device.
+    @Test func acceptsOnlyUnmountedPTPCameraDevices() {
         #expect(ImageCaptureCameraSourcePolicy.rejectionReason(
             mountPoint: "/Volumes/CARD",
             transportType: nil,
@@ -21,10 +23,6 @@ struct CameraSourcePolicyTests {
             transportType: "PTP",
             locationDescription: "mass-storage bridge"
         ) == .massStorageLocation)
-    }
-
-    // Validates: APP-018
-    @Test func acceptsUnMountedPTPCameraDevices() {
         #expect(ImageCaptureCameraSourcePolicy.rejectionReason(
             mountPoint: nil,
             transportType: "PTP",

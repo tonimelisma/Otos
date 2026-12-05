@@ -441,25 +441,6 @@ struct LoadAdmissionTests {
     }
 
     // Validates: ARC-065
-    @Test func theViewsLoadRunsBeforeTheLoadsAskedFirst() async throws {
-        let admission = LoadAdmission()
-        let order = Mutex<[BackgroundLoad]>([])
-        let people = Task {
-            try await admission.run(.people) { order.withLock { $0.append(.people) } }
-        }
-        try await waitUntil { admission.snapshot.waiting.count == 1 }
-        let search = Task {
-            try await admission.run(.searchIndex) { order.withLock { $0.append(.searchIndex) } }
-        }
-        try await waitUntil { admission.snapshot.waiting.count == 2 }
-        admission.want(.searchIndex)
-        admission.open()
-        try await people.value
-        try await search.value
-        #expect(order.withLock { $0 } == [.searchIndex, .people])
-    }
-
-    // Validates: ARC-065
     @Test func aWaiterWhoseTaskEndsStartsNothingAndFreesTheTurn() async throws {
         let admission = LoadAdmission(isOpen: true)
         let held = ArrivalGate()

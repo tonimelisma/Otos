@@ -35,66 +35,66 @@ struct CatalogStoreAvailabilityTests {
     }
 
     // Validates: ARC-010
-    /// A saved library whose folder is gone loads unavailable, its rows kept.
-    @Test func anUnreachableSavedLibraryLoadsUnavailable() async throws {
-        let temp = try makeTestDirectory()
-        let root = temp.appending(path: "Pictures", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    /// A saved library whose folder is gone loads unavailable, its rows kept. One that is
+    /// there but cannot be read (its parent denies search) loads unavailable too, and the
+    /// error that made it so is logged by its domain and code, not swallowed.
+    @Test func anUnreachableOrUnreadableSavedLibraryLoadsUnavailable() async throws {
+        do {
+            let temp = try makeTestDirectory()
+            let root = temp.appending(path: "Pictures", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
 
-        let databaseURL = temp.appending(path: "db/catalog.sqlite")
-        let firstStore = makeTestStore(location: .databaseFile(databaseURL))
-        try await firstStore.start(scansSavedLibraries: false)
-        try await firstStore.addLibrary(url: root)
-        _ = try await waitForCatalogStoreState(firstStore) { !$0.isScanning }
-        await firstStore.shutdown()
-        try FileManager.default.removeItem(at: root)
+            let databaseURL = temp.appending(path: "db/catalog.sqlite")
+            let firstStore = makeTestStore(location: .databaseFile(databaseURL))
+            try await firstStore.start(scansSavedLibraries: false)
+            try await firstStore.addLibrary(url: root)
+            _ = try await waitForCatalogStoreState(firstStore) { !$0.isScanning }
+            await firstStore.shutdown()
+            try FileManager.default.removeItem(at: root)
 
-        let reloadedStore = makeTestStore(location: .databaseFile(databaseURL))
-        try await reloadedStore.start(scansSavedLibraries: false)
-        let loaded = try await catalogStoreTestState(reloadedStore)
+            let reloadedStore = makeTestStore(location: .databaseFile(databaseURL))
+            try await reloadedStore.start(scansSavedLibraries: false)
+            let loaded = try await catalogStoreTestState(reloadedStore)
 
-        #expect(loaded.libraries.first?.availability == .unavailable)
-        await reloadedStore.shutdown()
-    }
-
-    /// Plan 0117 step 6: a saved library that is there but cannot be read (its parent denies
-    /// search) loads unavailable, and the error that made it so is logged by its domain and
-    /// code, not swallowed.
-    @Test func anUnreadableSavedLibraryLoadsUnavailableAndSaysWhy() async throws {
-        let temp = try makeTestDirectory()
-        let parent = temp.appending(path: "Locked", directoryHint: .isDirectory)
-        let root = parent.appending(path: "Pictures", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-
-        let databaseURL = temp.appending(path: "db/catalog.sqlite")
-        let firstStore = makeTestStore(location: .databaseFile(databaseURL))
-        try await firstStore.start(scansSavedLibraries: false)
-        try await firstStore.addLibrary(url: root)
-        _ = try await waitForCatalogStoreState(firstStore) { !$0.isScanning }
-        await firstStore.shutdown()
-        let rootPath = try CatalogPath.normalizedDirectoryPath(for: root)
-
-        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: parent.path(percentEncoded: false))
-        defer {
-            do {
-                try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: parent.path(percentEncoded: false))
-            } catch {
-                Issue.record(error, "the locked folder could not be unlocked for its removal")
-            }
+            #expect(loaded.libraries.first?.availability == .unavailable)
+            await reloadedStore.shutdown()
         }
-        let since = Date()
-        let reloadedStore = makeTestStore(location: .databaseFile(databaseURL))
-        try await reloadedStore.start(scansSavedLibraries: false)
-        let loaded = try await catalogStoreTestState(reloadedStore)
-        await reloadedStore.shutdown()
+        do {
+            let temp = try makeTestDirectory()
+            let parent = temp.appending(path: "Locked", directoryHint: .isDirectory)
+            let root = parent.appending(path: "Pictures", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
 
-        #expect(loaded.libraries.first?.availability == .unavailable)
-        let lines = try LoggedLines.read(
-            .fileAccess, since: since, prefix: "op=catalog.root.availability phase=unreadable", naming: rootPath.rawValue
-        )
-        let fields = try LoggedLines.fields(of: #require(lines.first))
-        #expect(fields["error"]?.isEmpty == false)
-        #expect(fields["errorCode"].flatMap(Int.init) != nil)
+            let databaseURL = temp.appending(path: "db/catalog.sqlite")
+            let firstStore = makeTestStore(location: .databaseFile(databaseURL))
+            try await firstStore.start(scansSavedLibraries: false)
+            try await firstStore.addLibrary(url: root)
+            _ = try await waitForCatalogStoreState(firstStore) { !$0.isScanning }
+            await firstStore.shutdown()
+            let rootPath = try CatalogPath.normalizedDirectoryPath(for: root)
+
+            try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: parent.path(percentEncoded: false))
+            defer {
+                do {
+                    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: parent.path(percentEncoded: false))
+                } catch {
+                    Issue.record(error, "the locked folder could not be unlocked for its removal")
+                }
+            }
+            let since = Date()
+            let reloadedStore = makeTestStore(location: .databaseFile(databaseURL))
+            try await reloadedStore.start(scansSavedLibraries: false)
+            let loaded = try await catalogStoreTestState(reloadedStore)
+            await reloadedStore.shutdown()
+
+            #expect(loaded.libraries.first?.availability == .unavailable)
+            let lines = try LoggedLines.read(
+                .fileAccess, since: since, prefix: "op=catalog.root.availability phase=unreadable", naming: rootPath.rawValue
+            )
+            let fields = try LoggedLines.fields(of: #require(lines.first))
+            #expect(fields["error"]?.isEmpty == false)
+            #expect(fields["errorCode"].flatMap(Int.init) != nil)
+        }
     }
 
     // Validates: ARC-020, ARC-033
@@ -132,45 +132,13 @@ struct CatalogStoreAvailabilityTests {
         #expect(try await secondStore.windowReads.mediaAssets(for: [assetID])[assetID]?.mediaChoice == .liked)
     }
 
-    @Test func scanFailureRechecksRootBeforeMarkingUnavailable() async throws {
-        let temp = try makeTestDirectory()
-        let root = temp.appending(path: "Pictures", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        try writeCatalogStoreFile(root.appending(path: "a.jpg"), contents: "jpeg")
-
-        let databaseURL = temp.appending(path: "db/catalog.sqlite")
-        let firstStore = makeTestStore(location: .databaseFile(databaseURL), scanCadence: .milliseconds(10))
-        try await firstStore.start(scansSavedLibraries: false)
-        try await firstStore.addLibrary(url: root)
-        _ = try await waitForCatalogStoreState(firstStore) { snapshot in
-            !snapshot.isScanning && snapshot.testAssets.map(\.relativePath.rawValue) == ["a.jpg"]
-        }
-
-        let disappearingScanner = CatalogScanner { rootPath, _, _ in
-            try FileManager.default.removeItem(at: rootPath.url)
-            throw CatalogScanError.filesystemErrorsEncountered(count: 1, summaries: [])
-        }
-        let secondStore = makeTestStore(
-            location: .databaseFile(databaseURL),
-            scanner: disappearingScanner,
-            scanCadence: .milliseconds(10)
-        )
-        try await secondStore.start()
-
-        let unavailable = try await waitForCatalogStoreState(secondStore) { snapshot in
-            snapshot.libraries.first?.availability == .unavailable
-                && snapshot.testAssets.map(\.relativePath.rawValue) == ["a.jpg"]
-        }
-        #expect(unavailable.libraries.first?.availability == .unavailable)
-        #expect(unavailable.testAssets.map(\.relativePath.rawValue) == ["a.jpg"])
-    }
-
     // Validates: ARC-018
     /// A root whose availability moves changes which rows are in reach, so it is announced
     /// naming no rows (`CatalogChangedRows.unnamed`), never as the scan's own "no row changed"
     /// (`.none`): an owner whose reads are bound to the roots read, such as search, reads
     /// them again. Every availability change goes through the one setter that announces it, so
-    /// a root found again mid-session is announced the same way.
+    /// a root found again mid-session is announced the same way. A scan that fails rechecks
+    /// its root before marking it unavailable, and the rows are kept.
     @Test func aRootThatComesOrGoesIsAnnouncedAsAChangeOfReach() async throws {
         let temp = try makeTestDirectory()
         let root = temp.appending(path: "Pictures", directoryHint: .isDirectory)
@@ -205,7 +173,12 @@ struct CatalogStoreAvailabilityTests {
         let start = try #require(heard.firstIndex(of: rootOnly))
         let end = try #require(heard.lastIndex(of: rootOnly))
         #expect(heard[start ..< end].contains(.changed(.membership)), "the root lost by the scan that failed")
-        #expect(try await catalogStoreTestState(store).libraries.first?.availability == .unavailable)
+        let unavailable = try await waitForCatalogStoreState(store) { snapshot in
+            snapshot.libraries.first?.availability == .unavailable
+                && snapshot.testAssets.map(\.relativePath.rawValue) == ["a.jpg"]
+        }
+        #expect(unavailable.libraries.first?.availability == .unavailable)
+        #expect(unavailable.testAssets.map(\.relativePath.rawValue) == ["a.jpg"])
         await store.shutdown()
     }
 }

@@ -191,26 +191,49 @@ struct OneCopyTests {
     }
 
     // Validates: APP-081
-    /// Two copies inside one account: the first by path is shown, and when Immich puts it in
-    /// its trash the other is shown in its place.
-    @Test func theNextCopyIsShownWhenTheShownOneIsHidden() async throws {
-        let fixture = try await fixture()
-        let store = fixture.store
-        let digest = Self.digest("account only")
-        try await apply(
-            SourceListingChanges(listed: [Self.item("a1", digest: digest), Self.item("a2", digest: digest)]),
-            to: fixture.account, store: store
-        )
-        let first = id("a1/IMG_1.JPG", in: fixture.account)
-        let second = id("a2/IMG_1.JPG", in: fixture.account)
-        #expect(try await ids(.allMedia, store).intersection([first, second]) == [first])
+    /// When the shown copy cannot show, the next copy stands in alone. Two copies inside one account:
+    /// the first by path is shown, and when Immich puts it in its trash the other is shown in its
+    /// place. Three copies and the library's not available: the next best reachable copy, the
+    /// account's first by path, stands in alone; when the library is back, it shows again.
+    @Test func theNextReachableCopyStandsInForTheShownOne() async throws {
+        do {
+            let fixture = try await fixture()
+            let store = fixture.store
+            let digest = Self.digest("account only")
+            try await apply(
+                SourceListingChanges(listed: [Self.item("a1", digest: digest), Self.item("a2", digest: digest)]),
+                to: fixture.account, store: store
+            )
+            let first = id("a1/IMG_1.JPG", in: fixture.account)
+            let second = id("a2/IMG_1.JPG", in: fixture.account)
+            #expect(try await ids(.allMedia, store).intersection([first, second]) == [first])
 
-        try await apply(
-            SourceListingChanges(listed: [Self.item("a1", digest: digest, hidden: true)]),
-            to: fixture.account, store: store
-        )
-        #expect(try await ids(.allMedia, store).intersection([first, second]) == [second])
-        await store.shutdown()
+            try await apply(
+                SourceListingChanges(listed: [Self.item("a1", digest: digest, hidden: true)]),
+                to: fixture.account, store: store
+            )
+            #expect(try await ids(.allMedia, store).intersection([first, second]) == [second])
+            await store.shutdown()
+        }
+
+        do {
+            let fixture = try await fixture()
+            let store = fixture.store
+            try await apply(
+                SourceListingChanges(listed: [Self.item("a1", digest: Self.digest("same")), Self.item("a2", digest: Self.digest("same"))]),
+                to: fixture.account, store: store
+            )
+            let libraryCopy = id("IMG_1.JPG", in: fixture.library)
+            let first = id("a1/IMG_1.JPG", in: fixture.account)
+            let copies: Set = [libraryCopy, first, id("a2/IMG_1.JPG", in: fixture.account)]
+
+            #expect(try await ids(.allMedia, store).intersection(copies) == [libraryCopy])
+            let offline = try await ids(.allMedia, store, available: [fixture.account])
+            #expect(offline == [first])
+            #expect(try await store.windowReads.visibleAssetCount(for: .allMedia, availableLibraryPaths: [fixture.account]) == 1)
+            #expect(try await ids(.allMedia, store).intersection(copies) == [libraryCopy])
+            await store.shutdown()
+        }
     }
 
     // Validates: APP-081
@@ -232,83 +255,62 @@ struct OneCopyTests {
         await store.shutdown()
     }
 
-    // Validates: APP-081
-    /// Three copies and the library's not available: the next best reachable copy, the
-    /// account's first by path, stands in alone; when the library is back, it shows again.
-    @Test func onlyTheNextBestReachableCopyStandsIn() async throws {
-        let fixture = try await fixture()
-        let store = fixture.store
-        try await apply(
-            SourceListingChanges(listed: [Self.item("a1", digest: Self.digest("same")), Self.item("a2", digest: Self.digest("same"))]),
-            to: fixture.account, store: store
-        )
-        let libraryCopy = id("IMG_1.JPG", in: fixture.library)
-        let first = id("a1/IMG_1.JPG", in: fixture.account)
-        let copies: Set = [libraryCopy, first, id("a2/IMG_1.JPG", in: fixture.account)]
-
-        #expect(try await ids(.allMedia, store).intersection(copies) == [libraryCopy])
-        let offline = try await ids(.allMedia, store, available: [fixture.account])
-        #expect(offline == [first])
-        #expect(try await store.windowReads.visibleAssetCount(for: .allMedia, availableLibraryPaths: [fixture.account]) == 1)
-        #expect(try await ids(.allMedia, store).intersection(copies) == [libraryCopy])
-        await store.shutdown()
-    }
-
     // Validates: APP-089
-    /// A choice made on any copy is the photo's: every copy holds it, so a Liked filter finds
-    /// the photo whichever copy shows, and undoing the act puts every copy back.
-    @Test func aChoiceOnAnyCopyIsThePhotos() async throws {
-        let fixture = try await fixture()
-        let store = fixture.store
-        try await apply(SourceListingChanges(listed: [Self.item("a1", digest: Self.digest("same"))]), to: fixture.account, store: store)
-        let libraryCopy = id("IMG_1.JPG", in: fixture.library)
-        let accountCopy = id("a1/IMG_1.JPG", in: fixture.account)
-        var liked = MediaFilter.all
-        liked.choices = [.liked]
+    /// A choice made on any copy is the photo's: every copy holds it, so a Liked filter finds the
+    /// photo whichever copy shows, and undoing the act puts every copy back. A copy found after
+    /// choices were made on it and on the photo takes the choice made last: liking the account's copy
+    /// before the library's digest is read leaves the photo Liked once it is, a copy disliked later
+    /// and then found makes the photo Disliked, and deleting a copy leaves the photo's choice on the
+    /// others.
+    @Test func aChoiceOnAnyCopyIsThePhotosAndAJoiningCopyTakesTheChoiceMadeLast() async throws {
+        do {
+            let fixture = try await fixture()
+            let store = fixture.store
+            try await apply(SourceListingChanges(listed: [Self.item("a1", digest: Self.digest("same"))]), to: fixture.account, store: store)
+            let libraryCopy = id("IMG_1.JPG", in: fixture.library)
+            let accountCopy = id("a1/IMG_1.JPG", in: fixture.account)
+            var liked = MediaFilter.all
+            liked.choices = [.liked]
 
-        let act = try await store.setMediaChoices([accountCopy: .liked])
-        #expect(try await choices(of: [libraryCopy, accountCopy], store) == [.liked, .liked])
-        #expect(try await ids(.allMedia, store, filter: liked) == [libraryCopy])
-        #expect(try await ids(.library(fixture.library), store, filter: liked) == [libraryCopy])
+            let act = try await store.setMediaChoices([accountCopy: .liked])
+            #expect(try await choices(of: [libraryCopy, accountCopy], store) == [.liked, .liked])
+            #expect(try await ids(.allMedia, store, filter: liked) == [libraryCopy])
+            #expect(try await ids(.library(fixture.library), store, filter: liked) == [libraryCopy])
 
-        _ = try await store.setMediaChoices(act.previous)
-        #expect(try await choices(of: [libraryCopy, accountCopy], store) == [.notRated, .notRated])
-        #expect(try await ids(.allMedia, store, filter: liked).isEmpty)
-        await store.shutdown()
-    }
+            _ = try await store.setMediaChoices(act.previous)
+            #expect(try await choices(of: [libraryCopy, accountCopy], store) == [.notRated, .notRated])
+            #expect(try await ids(.allMedia, store, filter: liked).isEmpty)
+            await store.shutdown()
+        }
 
-    // Validates: APP-089
-    /// A copy found after choices were made on it and on the photo: every copy takes the
-    /// choice made last. Liking the account's copy before the library's digest is read
-    /// leaves the photo Liked once it is, and a copy disliked later and then found makes the
-    /// photo Disliked.
-    @Test func aCopyThatJoinsAPhotoTakesTheChoiceMadeLast() async throws {
-        let fixture = try await fixture(digested: false)
-        let store = fixture.store
-        try await apply(
-            SourceListingChanges(listed: [Self.item("a1", digest: Self.digest("same")), Self.item("a2", digest: nil)]),
-            to: fixture.account, store: store
-        )
-        let libraryCopy = id("IMG_1.JPG", in: fixture.library)
-        let first = id("a1/IMG_1.JPG", in: fixture.account)
-        let second = id("a2/IMG_1.JPG", in: fixture.account)
-        var liked = MediaFilter.all
-        liked.choices = [.liked]
+        do {
+            let fixture = try await fixture(digested: false)
+            let store = fixture.store
+            try await apply(
+                SourceListingChanges(listed: [Self.item("a1", digest: Self.digest("same")), Self.item("a2", digest: nil)]),
+                to: fixture.account, store: store
+            )
+            let libraryCopy = id("IMG_1.JPG", in: fixture.library)
+            let first = id("a1/IMG_1.JPG", in: fixture.account)
+            let second = id("a2/IMG_1.JPG", in: fixture.account)
+            var liked = MediaFilter.all
+            liked.choices = [.liked]
 
-        _ = try await store.setMediaChoices([first: .liked])
-        #expect(try await choices(of: [libraryCopy], store) == [.notRated])
-        try await digestLibrary(fixture)
-        #expect(try await choices(of: [libraryCopy, first], store) == [.liked, .liked])
-        #expect(try await ids(.allMedia, store, filter: liked) == [libraryCopy])
+            _ = try await store.setMediaChoices([first: .liked])
+            #expect(try await choices(of: [libraryCopy], store) == [.notRated])
+            try await digestLibrary(fixture)
+            #expect(try await choices(of: [libraryCopy, first], store) == [.liked, .liked])
+            #expect(try await ids(.allMedia, store, filter: liked) == [libraryCopy])
 
-        _ = try await store.setMediaChoices([second: .disliked])
-        try await apply(SourceListingChanges(listed: [Self.item("a2", digest: Self.digest("same"))]), to: fixture.account, store: store)
-        #expect(try await choices(of: [libraryCopy, first, second], store) == [.disliked, .disliked, .disliked])
+            _ = try await store.setMediaChoices([second: .disliked])
+            try await apply(SourceListingChanges(listed: [Self.item("a2", digest: Self.digest("same"))]), to: fixture.account, store: store)
+            #expect(try await choices(of: [libraryCopy, first, second], store) == [.disliked, .disliked, .disliked])
 
-        // Deleting a copy leaves the photo's choice on the others.
-        try await apply(SourceListingChanges(deletedSourceItems: ["a2"]), to: fixture.account, store: store)
-        #expect(try await choices(of: [libraryCopy, first], store) == [.disliked, .disliked])
-        await store.shutdown()
+            // Deleting a copy leaves the photo's choice on the others.
+            try await apply(SourceListingChanges(deletedSourceItems: ["a2"]), to: fixture.account, store: store)
+            #expect(try await choices(of: [libraryCopy, first], store) == [.disliked, .disliked])
+            await store.shutdown()
+        }
     }
 
     // Validates: APP-081

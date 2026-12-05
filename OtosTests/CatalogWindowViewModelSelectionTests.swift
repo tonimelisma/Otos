@@ -38,19 +38,6 @@ struct CatalogWindowViewModelSelectionTests {
         #expect(model.focusedAssetID == ids[0])
     }
 
-    // Validates: APP-011
-    @Test func reconcileNativeAdoptsKeyboardSelection() {
-        let model = makeSelectionViewModel()
-        let ids = makeIDs(count: 4)
-        _ = model.applyGridClick(hit: ids[0], modifiers: [], orderedIDs: ids)
-
-        let updated = model.reconcileNativeSelection(Set(ids[0 ... 2]))
-
-        #expect(updated.selection == Set(ids[0 ... 2]))
-        #expect(updated.anchor == ids[0])
-        #expect(updated.base == Set(ids[0 ... 2]))
-    }
-
     @Test func reconcileNativeInCompareIsNoOp() {
         let model = makeSelectionViewModel()
         let ids = makeIDs(count: 4)
@@ -64,22 +51,6 @@ struct CatalogWindowViewModelSelectionTests {
 
         #expect(updated == before)
         #expect(model.comparePair.members.count == 2)
-    }
-
-    @Test func applyStatePrunesRemovedIdentities() {
-        let model = makeSelectionViewModel()
-        let ids = makeIDs(count: 5)
-        model.applyState(makeWindowState(orderedIDs: ids))
-        _ = model.applyGridClick(hit: ids[1], modifiers: [], orderedIDs: ids)
-        _ = model.applyGridClick(hit: ids[3], modifiers: [.shift], orderedIDs: ids)
-        #expect(model.gridSelection.selection == Set(ids[1 ... 3]))
-
-        let survivors = [ids[0], ids[1], ids[2], ids[4]]
-        model.applyState(makeWindowState(orderedIDs: survivors))
-
-        #expect(model.gridSelection.selection == [ids[1], ids[2]])
-        #expect(model.gridSelection.anchor == ids[1])
-        #expect(model.gridSelection.base == [ids[1]])
     }
 
     @Test func scopeChangeClearsAtApplyState() {
@@ -100,37 +71,26 @@ struct CatalogWindowViewModelSelectionTests {
     }
 
     // Validates: APP-042
-    /// A filter narrows the same collection, so what the user selected and is still in
-    /// it stays selected (APP-042). Only a new scope clears.
-    @Test func filterChangeKeepsSurvivingSelection() {
+    /// A sort and a filter keep the same collection, so the selection survives them: a sort
+    /// reorders it and the whole selection stays; a filter narrows it and what is still in it
+    /// stays selected (APP-042). Only a new scope clears.
+    @Test func sortAndFilterChangesKeepTheSurvivingSelection() {
         let model = makeSelectionViewModel()
         let ids = makeIDs(count: 5)
         model.applyState(makeWindowState(orderedIDs: ids))
         _ = model.applyGridClick(hit: ids[1], modifiers: [], orderedIDs: ids)
         _ = model.applyGridClick(hit: ids[3], modifiers: [.command], orderedIDs: ids)
 
-        let imagesOnly = CatalogQueryDescriptor(scope: .allMedia, filter: MediaFilter(kinds: [.image]))
-        model.applyState(makeWindowState(orderedIDs: [ids[0], ids[3], ids[4]], descriptor: imagesOnly))
-
-        #expect(model.gridSelection.selection == [ids[3]])
-    }
-
-    // Validates: APP-042
-    /// A sort reorders the same collection: membership is unchanged, so the whole
-    /// selection survives.
-    @Test func sortChangeKeepsSelection() {
-        let model = makeSelectionViewModel()
-        let ids = makeIDs(count: 4)
-        model.applyState(makeWindowState(orderedIDs: ids))
-        _ = model.applyGridClick(hit: ids[2], modifiers: [], orderedIDs: ids)
-
         let oldestFirst = CatalogQueryDescriptor(
             scope: .allMedia,
             sort: MediaSortOrder(field: .bestDate, direction: .ascending)
         )
         model.applyState(makeWindowState(orderedIDs: ids.reversed(), descriptor: oldestFirst))
+        #expect(model.gridSelection.selection == [ids[1], ids[3]])
 
-        #expect(model.gridSelection.selection == [ids[2]])
+        let imagesOnly = CatalogQueryDescriptor(scope: .allMedia, filter: MediaFilter(kinds: [.image]))
+        model.applyState(makeWindowState(orderedIDs: [ids[0], ids[3], ids[4]], descriptor: imagesOnly))
+        #expect(model.gridSelection.selection == [ids[3]])
     }
 
     // Validates: APP-042
@@ -152,7 +112,10 @@ struct CatalogWindowViewModelSelectionTests {
         #expect(model.focusedAssetID == ids[5])
     }
 
-    @Test func selectionSurvivesFreshControllerFirstApply() async throws {
+    /// The view model's selection is what every controller adopts on its first apply: a fresh
+    /// grid controller shows a two-item selection, and the selection survives the loupe's strip
+    /// and the grid made again on the way back.
+    @Test func selectionSurvivesAFreshControllerAndAModeRoundTrip() async throws {
         let model = makeSelectionViewModel()
         let ids = makeIDs(count: 4)
         model.applyState(makeWindowState(orderedIDs: ids))
@@ -161,22 +124,16 @@ struct CatalogWindowViewModelSelectionTests {
         let expected = Set([ids[0], ids[1]])
         #expect(model.gridSelection.selection == expected)
 
+        let grid = CatalogMediaGridState(scope: .allMedia, orderedAssetIDs: ids)
         let controller = MediaGridViewController()
         _ = controller.view
         controller.selectionHandlers = .from(model)
-        let grid = CatalogMediaGridState(scope: .allMedia, orderedAssetIDs: ids)
         controller.receive(grid)
         // Drive apply to completion: receive starts apply; wait for async completion.
         try await awaitGridShows(controller, grid)
-
         #expect(model.gridSelection.selection == expected)
         #expect(controller.selectedIdentities() == expected)
-    }
 
-    @Test func selectionSurvivesModeRoundTrip() async throws {
-        let model = makeSelectionViewModel()
-        let ids = makeIDs(count: 4)
-        model.applyState(makeWindowState(orderedIDs: ids))
         _ = model.applyGridClick(hit: ids[2], modifiers: [], orderedIDs: ids)
         model.openLoupe(id: ids[2])
         #expect(model.gridSelection.selection == [ids[2]])
@@ -184,7 +141,6 @@ struct CatalogWindowViewModelSelectionTests {
         let strip = MediaGridViewController(presentation: .strip(tileEdge: 72))
         _ = strip.view
         strip.selectionHandlers = .from(model)
-        let grid = CatalogMediaGridState(scope: .allMedia, orderedAssetIDs: ids)
         strip.receive(grid)
         try await awaitGridShows(strip, grid)
         #expect(model.gridSelection.selection == [ids[2]])

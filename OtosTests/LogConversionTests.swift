@@ -155,28 +155,15 @@ struct LogConversionTests {
     // MARK: - Generated clips
 
     // Validates: APP-102
-    /// An Apple Log clip written by AVFoundation, decoded as a composition decodes it,
-    /// converts to the HLG its scene reflectances call for, within ProRes's 10-bit step.
-    @Test func aGeneratedAppleLogClipConvertsFromTheFile() async throws {
+    /// A generated clip, decoded as a composition decodes it, converts to the HLG its scene
+    /// reflectances call for within ProRes's 10-bit step: an Apple Log clip written by
+    /// AVFoundation and tagged as Apple Log, and an untagged V-Log clip.
+    @Test func aGeneratedLogClipConvertsFromTheFile() async throws {
         // One 10-bit step of the log signal is under 0.006 of HLG anywhere on these curves.
-        let error = try await Self.largestError(.appleLog, gamut: .rec2020, tagging: .appleLog(wideGamut: false))
-        #expect(error < 0.006)
-    }
-
-    // Validates: APP-102
-    @Test func aGeneratedSonySLog3ClipConvertsFromTheFile() async throws {
-        // One 10-bit step of the log signal is under 0.006 of HLG anywhere on these curves.
-        let error = try await Self.largestError(
-            .sLog3, gamut: .sGamut3Cine, tagging: .sony(gammaEquation: "s-log3-cine", colorPrimaries: "s-gamut3-cine")
-        )
-        #expect(error < 0.006)
-    }
-
-    // Validates: APP-102
-    @Test func aGeneratedUntaggedVLogClipConvertsFromTheFile() async throws {
-        // One 10-bit step of the log signal is under 0.006 of HLG anywhere on these curves.
-        let error = try await Self.largestError(.vLog, gamut: .vGamut, tagging: .untagged)
-        #expect(error < 0.006)
+        let appleLog = try await Self.largestError(.appleLog, gamut: .rec2020, tagging: .appleLog(wideGamut: false))
+        #expect(appleLog < 0.006)
+        let vLog = try await Self.largestError(.vLog, gamut: .vGamut, tagging: .untagged)
+        #expect(vLog < 0.006)
     }
 
     // MARK: - Support

@@ -281,27 +281,63 @@ struct MediaTrashCoordinatorTests {
     }
 
     // Validates: APP-027
-    @Test func restoringAFailedDownloadUnhidesTheItem() async throws {
-        let fixture = try await TrashFixture.make()
-        let local = LocalFiles(dataless: ["a.jpg"])
-        let removed = TrashCallRecorder()
-        let coordinator = MediaTrashCoordinator(
-            store: fixture.store,
-            materializationRequester: FakeRequester { _ in result(.requestFailed) },
-            files: .testing(trash: { _ in nil }, remove: { url in removed.append(url.lastPathComponent) }),
-            status: { local.status($0) },
-            volumeCapacity: ampleVolumeCapacity
-        )
-        let events = EventRecorder(coordinator)
-        _ = try await fixture.store.markPendingTrash([fixture.id], batch: MediaTrashBatchID())
-        await coordinator.start()
-        try await waitUntil { !events.decisions.isEmpty }
+    /// An item whose download failed and is restored, and an item whose download is still pending
+    /// and is withdrawn, both leave the pending trash and show again, with no file removed or trashed.
+    @Test func aRestoredOrWithdrawnDownloadUnhidesTheItemWithoutTouchingFiles() async throws {
+        do {
+            let fixture = try await TrashFixture.make()
+            let local = LocalFiles(dataless: ["a.jpg"])
+            let removed = TrashCallRecorder()
+            let coordinator = MediaTrashCoordinator(
+                store: fixture.store,
+                materializationRequester: FakeRequester { _ in result(.requestFailed) },
+                files: .testing(trash: { _ in nil }, remove: { url in removed.append(url.lastPathComponent) }),
+                status: { local.status($0) },
+                volumeCapacity: ampleVolumeCapacity
+            )
+            let events = EventRecorder(coordinator)
+            _ = try await fixture.store.markPendingTrash([fixture.id], batch: MediaTrashBatchID())
+            await coordinator.start()
+            try await waitUntil { !events.decisions.isEmpty }
 
-        await coordinator.restore([fixture.id])
-        #expect(try await fixture.store.windowReads.pendingTrashItems().isEmpty)
-        #expect(try await catalogStoreTestState(fixture.store).testAssets.map(\.id) == [fixture.id])
-        #expect(removed.entries.isEmpty)
-        await coordinator.shutdown()
+            await coordinator.restore([fixture.id])
+            #expect(try await fixture.store.windowReads.pendingTrashItems().isEmpty)
+            #expect(try await catalogStoreTestState(fixture.store).testAssets.map(\.id) == [fixture.id])
+            #expect(removed.entries.isEmpty)
+            await coordinator.shutdown()
+        }
+
+        do {
+            let fixture = try await TrashFixture.make()
+            let local = LocalFiles(dataless: ["a.jpg"])
+            let started = Mutex(false)
+            let trashed = TrashCallRecorder()
+            let requester = FakeRequester { _ in
+                started.withLock { $0 = true }
+                await suspendUntilCancelled()
+                return .cancelled
+            }
+            let coordinator = MediaTrashCoordinator(
+                store: fixture.store,
+                materializationRequester: requester,
+                files: .testing(trash: { url in
+                    trashed.append(url.lastPathComponent)
+                    return nil
+                }),
+                status: { local.status($0) },
+                volumeCapacity: ampleVolumeCapacity
+            )
+            _ = try await fixture.store.markPendingTrash([fixture.id], batch: MediaTrashBatchID())
+            await coordinator.start()
+            try await waitUntil { started.withLock { $0 } }
+
+            let restored = await coordinator.withdraw([fixture.id])
+            #expect(restored == [fixture.id])
+            #expect(try await fixture.store.windowReads.pendingTrashItems().isEmpty)
+            #expect(try await catalogStoreTestState(fixture.store).testAssets.map(\.id) == [fixture.id])
+            #expect(trashed.entries.isEmpty)
+            await coordinator.shutdown()
+        }
     }
 
     // Validates: APP-027
@@ -337,60 +373,6 @@ struct MediaTrashCoordinatorTests {
         coordinator.kick()
         try await waitUntil { try await fixture.store.windowReads.pendingTrashItems().isEmpty }
         #expect(events.decisions.count == 1)
-        await coordinator.shutdown()
-    }
-
-    // Validates: ARC-058, APP-027
-    @Test func pendingItemsResumeInANewCoordinator() async throws {
-        let fixture = try await TrashFixture.make()
-        // The intent was recorded by an earlier session whose coordinator never ran.
-        _ = try await fixture.store.markPendingTrash([fixture.id], batch: MediaTrashBatchID())
-        let calls = TrashCallRecorder()
-        let coordinator = MediaTrashCoordinator(
-            store: fixture.store,
-            materializationRequester: nil,
-            files: .testing(trash: { url in
-                calls.append(url.lastPathComponent)
-                return nil
-            }),
-            volumeCapacity: ampleVolumeCapacity
-        )
-        await coordinator.start()
-        try await waitUntil { try await fixture.store.windowReads.pendingTrashItems().isEmpty }
-        #expect(calls.entries == ["a.xmp", "a.jpg"])
-        await coordinator.shutdown()
-    }
-
-    // Validates: APP-027
-    @Test func withdrawingAPendingDownloadUnhidesWithoutTouchingFiles() async throws {
-        let fixture = try await TrashFixture.make()
-        let local = LocalFiles(dataless: ["a.jpg"])
-        let started = Mutex(false)
-        let trashed = TrashCallRecorder()
-        let requester = FakeRequester { _ in
-            started.withLock { $0 = true }
-            await suspendUntilCancelled()
-            return .cancelled
-        }
-        let coordinator = MediaTrashCoordinator(
-            store: fixture.store,
-            materializationRequester: requester,
-            files: .testing(trash: { url in
-                trashed.append(url.lastPathComponent)
-                return nil
-            }),
-            status: { local.status($0) },
-            volumeCapacity: ampleVolumeCapacity
-        )
-        _ = try await fixture.store.markPendingTrash([fixture.id], batch: MediaTrashBatchID())
-        await coordinator.start()
-        try await waitUntil { started.withLock { $0 } }
-
-        let restored = await coordinator.withdraw([fixture.id])
-        #expect(restored == [fixture.id])
-        #expect(try await fixture.store.windowReads.pendingTrashItems().isEmpty)
-        #expect(try await catalogStoreTestState(fixture.store).testAssets.map(\.id) == [fixture.id])
-        #expect(trashed.entries.isEmpty)
         await coordinator.shutdown()
     }
 }

@@ -70,9 +70,10 @@ struct FreeSpaceLedgerTests {
     }
 
     // Validates: ENR-008
-    /// Space freed while writes are in flight: a figure that rises above the last one is
-    /// live, and the projection is re-based on it less what is still in flight.
-    @Test func freedSpaceIsAdmittedBeforeTheStretchEnds() {
+    /// Only a figure that rises above the last one is live: space freed while writes are in
+    /// flight is admitted, with the projection re-based on the new figure less what is still
+    /// in flight, while a figure that holds still is never re-based, however many writes land.
+    @Test func onlyARisingFigureRebasesTheProjection() {
         var ledger = FreeSpaceLedger()
         let first = ledger.admit(1000, reported: floor + 1500)
         #expect(first)
@@ -82,16 +83,12 @@ struct FreeSpaceLedgerTests {
         let freed = ledger.admit(1000, reported: floor + 10500)
         #expect(freed)
         #expect(ledger.available(reported: floor + 10500) == floor + 10500 - 2000)
-    }
 
-    // Validates: ENR-008
-    /// A figure that holds still is not live, however many writes land: no re-base.
-    @Test func aFigureThatHoldsStillNeverRebases() {
-        var ledger = FreeSpaceLedger()
-        let first = ledger.admit(1000, reported: floor + 1500)
-        #expect(first)
-        ledger.settle(committed: 1000, landed: 1000)
-        let second = ledger.admit(1000, reported: floor + 1500)
+        var still = FreeSpaceLedger()
+        let landing = still.admit(1000, reported: floor + 1500)
+        #expect(landing)
+        still.settle(committed: 1000, landed: 1000)
+        let second = still.admit(1000, reported: floor + 1500)
         #expect(!second)
     }
 

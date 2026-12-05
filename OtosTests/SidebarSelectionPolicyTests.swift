@@ -33,7 +33,9 @@ struct SidebarSelectionPolicyTests {
     }
 
     // Validates: ARC-005, APP-002
-    @Test func defaultSelectionPrefersConnectedRemovable() {
+    /// The default selection is the most recently seen connected removable source; without one
+    /// it is the single library, and with several libraries it is All Media.
+    @Test func defaultSelectionPrefersConnectedRemovableThenTheOneLibraryThenAllMedia() {
         let older = removableSource(
             path: "/Volumes/OLD",
             identity: .volume(uuid: "old"),
@@ -44,27 +46,18 @@ struct SidebarSelectionPolicyTests {
             identity: .volume(uuid: "new"),
             lastSeenAt: Date(timeIntervalSince1970: 2)
         )
-        let selection = SidebarSelectionPolicy.defaultSelection(
+        #expect(SidebarSelectionPolicy.defaultSelection(
             libraries: [pictures, archive],
             removableSources: [older, newer]
-        )
-        #expect(selection == .library(newer.path))
-    }
-
-    @Test func defaultSelectionUsesSingleLibraryWhenNoRemovable() {
-        let selection = SidebarSelectionPolicy.defaultSelection(
+        ) == .library(newer.path))
+        #expect(SidebarSelectionPolicy.defaultSelection(
             libraries: [pictures],
             removableSources: []
-        )
-        #expect(selection == .library(pictures.path))
-    }
-
-    @Test func defaultSelectionUsesAllMediaWithMultipleLibrariesAndNoRemovable() {
-        let selection = SidebarSelectionPolicy.defaultSelection(
+        ) == .library(pictures.path))
+        #expect(SidebarSelectionPolicy.defaultSelection(
             libraries: [pictures, archive],
             removableSources: []
-        )
-        #expect(selection == .allMedia)
+        ) == .allMedia)
     }
 
     // Validates: ARC-005
@@ -96,43 +89,20 @@ struct SidebarSelectionPolicyTests {
 
     // MARK: - Selection on attach (APP-002)
 
-    // Validates: ARC-005
-    @Test func selectionOnAttachSelectsANewlyAttachedCard() {
+    // Validates: ARC-005, APP-002
+    /// An attach selects the attached card: a newly attached one, a reinserted one again, and of
+    /// several the most recently attached.
+    @Test func selectionOnAttachSelectsTheMostRecentlyAttachedCard() {
         let card = removableSource(path: "/Volumes/CARD", identity: .volume(uuid: "card"), attachmentGeneration: 1)
         #expect(SidebarSelectionPolicy.selectionOnAttach(previous: [], next: [card]) == .library(card.path))
-    }
 
-    // Validates: APP-002
-    @Test func selectionOnAttachSelectsAReinsertedCardAgain() {
         let detached = removableSource(
             path: "/Volumes/CARD", identity: .volume(uuid: "card"), availability: .unavailable, attachmentGeneration: 1
         )
         let reinserted = removableSource(path: "/Volumes/CARD", identity: .volume(uuid: "card"), attachmentGeneration: 2)
-        let selection = SidebarSelectionPolicy.selectionOnAttach(previous: [detached], next: [reinserted])
-        #expect(selection == .library(reinserted.path))
-    }
+        #expect(SidebarSelectionPolicy.selectionOnAttach(previous: [detached], next: [reinserted])
+            == .library(reinserted.path))
 
-    // Validates: APP-002
-    /// An availability or activity change is not an attach: the generation is the
-    /// Store's proof that a mount happened, so a flap never moves the user again.
-    @Test func selectionOnAttachIgnoresASourceWhoseAttachmentIsUnchanged() {
-        let flapped = removableSource(
-            path: "/Volumes/CARD", identity: .volume(uuid: "card"), availability: .unavailable, attachmentGeneration: 1
-        )
-        let card = removableSource(path: "/Volumes/CARD", identity: .volume(uuid: "card"), attachmentGeneration: 1)
-        #expect(SidebarSelectionPolicy.selectionOnAttach(previous: [card], next: [card]) == nil)
-        #expect(SidebarSelectionPolicy.selectionOnAttach(previous: [flapped], next: [card]) == nil)
-    }
-
-    @Test func selectionOnAttachIgnoresSourcesThatAreNotConnectedOrNeverAttached() {
-        let unattached = removableSource(path: "/Volumes/OLD", identity: .volume(uuid: "old"))
-        let unavailable = removableSource(
-            path: "/Volumes/GONE", identity: .volume(uuid: "gone"), availability: .unavailable, attachmentGeneration: 3
-        )
-        #expect(SidebarSelectionPolicy.selectionOnAttach(previous: [], next: [unattached, unavailable]) == nil)
-    }
-
-    @Test func selectionOnAttachPrefersTheMostRecentlyAttached() {
         let older = removableSource(
             path: "/Volumes/OLD", identity: .volume(uuid: "old"), lastSeenAt: Date(timeIntervalSince1970: 1),
             attachmentGeneration: 1
@@ -142,6 +112,25 @@ struct SidebarSelectionPolicyTests {
             attachmentGeneration: 1
         )
         #expect(SidebarSelectionPolicy.selectionOnAttach(previous: [], next: [older, newer]) == .library(newer.path))
+    }
+
+    // Validates: APP-002
+    /// An availability or activity change is not an attach: the generation is the Store's proof
+    /// that a mount happened, so a flap never moves the user again. A source that is not
+    /// connected, or was never attached, selects nothing either.
+    @Test func selectionOnAttachIgnoresAnUnchangedUnconnectedOrNeverAttachedSource() {
+        let flapped = removableSource(
+            path: "/Volumes/CARD", identity: .volume(uuid: "card"), availability: .unavailable, attachmentGeneration: 1
+        )
+        let card = removableSource(path: "/Volumes/CARD", identity: .volume(uuid: "card"), attachmentGeneration: 1)
+        #expect(SidebarSelectionPolicy.selectionOnAttach(previous: [card], next: [card]) == nil)
+        #expect(SidebarSelectionPolicy.selectionOnAttach(previous: [flapped], next: [card]) == nil)
+
+        let unattached = removableSource(path: "/Volumes/OLD", identity: .volume(uuid: "old"))
+        let unavailable = removableSource(
+            path: "/Volumes/GONE", identity: .volume(uuid: "gone"), availability: .unavailable, attachmentGeneration: 3
+        )
+        #expect(SidebarSelectionPolicy.selectionOnAttach(previous: [], next: [unattached, unavailable]) == nil)
     }
 
     private func removableSource(
@@ -215,31 +204,22 @@ struct SidebarSelectionPolicyTests {
         #expect(!SidebarSelectionPolicy.barOwnsStatus(sidebarSelection: .allMedia, presentation: pres))
     }
 
-    @Test func removableIndicatorShowsIndeterminateBeforeBatchExists() {
-        let pres = Self.presentation(state: .inventory)
-        #expect(SidebarSelectionPolicy.removableIndicator(presentation: pres, sidebarSelection: .allMedia)
-            == .indeterminate)
-    }
-
-    @Test func removableIndicatorShowsDeterminateCountWhilePreparing() {
-        let pres = Self.presentation(state: .waitingForMetadata(done: 3, total: 10))
-        #expect(SidebarSelectionPolicy.removableIndicator(presentation: pres, sidebarSelection: .allMedia)
-            == .determinate(completed: 3, total: 10))
-    }
-
     // Validates: APP-002
-    @Test func removableIndicatorHidesWhenBarOwnsStatus() {
-        let pres = Self.presentation(state: .inventory)
+    /// The removable row's indicator is indeterminate before a batch exists and a determinate
+    /// count while preparing; it is hidden where the bar owns the status, and while a run
+    /// executes, whose progress is the batch row's indicator even when the user looks elsewhere.
+    @Test func removableIndicatorShowsPreparationOnlyWhereTheBarIsNotDrawn() {
+        let inventory = Self.presentation(state: .inventory)
+        #expect(SidebarSelectionPolicy.removableIndicator(presentation: inventory, sidebarSelection: .allMedia)
+            == .indeterminate)
+        let preparing = Self.presentation(state: .waitingForMetadata(done: 3, total: 10))
+        #expect(SidebarSelectionPolicy.removableIndicator(presentation: preparing, sidebarSelection: .allMedia)
+            == .determinate(completed: 3, total: 10))
         #expect(SidebarSelectionPolicy.removableIndicator(
-            presentation: pres,
+            presentation: inventory,
             sidebarSelection: .library(Self.cardPath)
         ) == .none)
-    }
-
-    @Test func removableIndicatorHidesWhileExecuting() {
-        // A run's progress is the batch row's indicator — the removable row
-        // shows nothing even though the user is looking elsewhere.
-        let pres = Self.presentation(
+        let executing = Self.presentation(
             state: .executing(progress: MediaOperationProgress(
                 completedCount: 1,
                 totalCount: 2,
@@ -249,11 +229,14 @@ struct SidebarSelectionPolicyTests {
             )),
             batchID: Self.batchID
         )
-        #expect(SidebarSelectionPolicy.removableIndicator(presentation: pres, sidebarSelection: .allMedia) == .none)
+        #expect(SidebarSelectionPolicy.removableIndicator(presentation: executing, sidebarSelection: .allMedia)
+            == .none)
     }
 
     // Validates: APP-002
-    @Test func batchIndicatorHidesWhereverTheBarIsDrawn() {
+    /// A run's batch row carries its progress only where the bar is off screen: on the batch row
+    /// itself and on the card's row the bar does, and a run that ended shows none anywhere.
+    @Test func batchIndicatorShowsARunsProgressOnlyWhereTheBarIsNotDrawn() {
         let pres = Self.presentation(
             state: .executing(progress: MediaOperationProgress(
                 completedCount: 4,
@@ -264,8 +247,6 @@ struct SidebarSelectionPolicyTests {
             )),
             batchID: Self.batchID
         )
-        // Elsewhere the bar is off screen, so the batch row carries the progress;
-        // on the batch row itself and on the card's row the bar does.
         let indicator = SidebarSelectionPolicy.batchIndicator(
             batchID: Self.batchID,
             presentations: [pres],
@@ -284,10 +265,8 @@ struct SidebarSelectionPolicyTests {
             sidebarSelection: .library(Self.cardPath)
         )
         #expect(indicatorFromLibraryRow == .none)
-    }
 
-    @Test func batchIndicatorHidesForTerminalStates() {
-        let pres = Self.presentation(
+        let completed = Self.presentation(
             state: .completed(summary: MediaOperationPlanTotals(
                 copyCount: 5,
                 skipCount: 0,
@@ -297,11 +276,10 @@ struct SidebarSelectionPolicyTests {
             )),
             batchID: Self.batchID
         )
-        let indicator = SidebarSelectionPolicy.batchIndicator(
+        #expect(SidebarSelectionPolicy.batchIndicator(
             batchID: Self.batchID,
-            presentations: [pres],
+            presentations: [completed],
             sidebarSelection: .allMedia
-        )
-        #expect(indicator == .none)
+        ) == .none)
     }
 }

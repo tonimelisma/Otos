@@ -8,7 +8,11 @@ import Testing
 @Suite(.testScope)
 struct EditGeometryTests {
     // Validates: APP-048
-    @Test func fourQuarterTurnsAndTwoFlipsComeBackToTheStart() {
+    /// Turns and flips compose as rotations and mirrors: four quarter turns and two flips come
+    /// back to the start, crop included; a mirror reverses a rotation's sense (turning a
+    /// once-flipped photo right is a left turn of what lies under the flip), and flipping
+    /// reverses the straighten angle.
+    @Test func turnsAndFlipsComposeAsRotationsAndMirrors() {
         let crop = EditCrop(left: 0.1, top: 0.2, width: 0.3, height: 0.4)
         var recipe = EditRecipe(straighten: 5, crop: crop)
         for _ in 0 ..< 4 {
@@ -19,12 +23,7 @@ struct EditGeometryTests {
         let flippedTwice = recipe.flipped(horizontally: true).flipped(horizontally: true)
         #expect(flippedTwice.flipHorizontal == false && flippedTwice.straighten == 5)
         #expect(abs((flippedTwice.crop?.left ?? 0) - 0.1) < 1e-9)
-    }
 
-    // Validates: APP-048
-    /// A mirror reverses a rotation's sense: turning a once-flipped photo right is a left
-    /// turn of what lies under the flip, and flipping reverses the straighten angle.
-    @Test func aTurnOverOneFlipMovesTheOtherWayAndAFlipReversesStraighten() {
         let flipped = EditRecipe(straighten: 4).flipped(horizontally: true)
         #expect(flipped.straighten == -4)
         #expect(flipped.turned(clockwise: true).quarterTurns == 3)

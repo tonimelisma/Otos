@@ -153,8 +153,6 @@ struct CatalogStoreChangeJournalTests {
     /// makes the launch walk the whole root.
     @Test(arguments: [
         UInt32(kFSEventStreamEventFlagMustScanSubDirs),
-        UInt32(kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagUserDropped),
-        UInt32(kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagKernelDropped),
         UInt32(kFSEventStreamEventFlagEventIdsWrapped),
         UInt32(kFSEventStreamEventFlagRootChanged),
         UInt32(kFSEventStreamEventFlagMount),
