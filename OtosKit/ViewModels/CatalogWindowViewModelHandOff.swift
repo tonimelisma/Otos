@@ -80,6 +80,8 @@ nonisolated struct HandOffRequest: Sendable {
     /// For a Copy, the pasteboard's change count after ⌘C claimed it: the files are written
     /// only while it is still the pasteboard's.
     let clipboardClaim: Int?
+    /// When it was submitted: its completion logs how long the command took (`elapsedMs`).
+    let submitted: ContinuousClock.Instant
 }
 
 /// The hand-off the lane is working on.
@@ -152,7 +154,7 @@ extension CatalogWindowViewModel {
         }
         submittedHandOffCount += 1
         handOffContinuation.yield(HandOffRequest(
-            ids: ids, action: action, generation: handOffRequested, clipboardClaim: claim
+            ids: ids, action: action, generation: handOffRequested, clipboardClaim: claim, submitted: .now
         ))
         OtosLog.ui.noticeOperation("handOff.submit", phase: "submitted", fields: [
             "count": "\(ids.count)", "action": action.verb, "generation": "\(handOffRequested)",
@@ -272,7 +274,10 @@ extension CatalogWindowViewModel {
             OtosLog.ui.noticeOperation(
                 superseded ? "handOff.complete" : "handOff.cancel",
                 phase: superseded ? "superseded" : "applied",
-                fields: ["generation": "\(request.generation)"]
+                fields: [
+                    "generation": "\(request.generation)",
+                    "elapsedMs": "\(DiagnosticsTiming.milliseconds(since: request.submitted))",
+                ]
             )
         case let .failed(failure):
             handOffAlertMessage = failure.alertMessage(for: request.action)
@@ -281,6 +286,7 @@ extension CatalogWindowViewModel {
                 "count": "\(request.ids.count)",
                 "action": request.action.verb,
                 "generation": "\(request.generation)",
+                "elapsedMs": "\(DiagnosticsTiming.milliseconds(since: request.submitted))",
             ])
         case let .ready(urls, prepared):
             completeHandOff(request, urls: urls, prepared: prepared)
@@ -364,9 +370,11 @@ extension CatalogWindowViewModel {
             workspace.revealInFinder(urls)
             OtosLog.ui.notice("op=ui.revealInFinder count=\(urls.count, privacy: .public)")
         }
+        // From the command to the files handed over: what the person waited for.
         OtosLog.ui.noticeOperation("handOff.complete", phase: "handedOver", fields: [
             "count": "\(urls.count)", "prepared": "\(prepared)", "action": request.action.verb,
             "generation": "\(request.generation)",
+            "elapsedMs": "\(DiagnosticsTiming.milliseconds(since: request.submitted))",
         ])
     }
 

@@ -80,7 +80,9 @@ here.
 - Suites that have failed only sometimes, repeated every week by the Repeat A Suite workflow:
   `StallReproductionTests`, `RemovableVolumeMonitorLiveDiskImageTests`,
   `MediaOperationCoordinatorTests`, `CatalogProjectionShownFirstTests`, `EditedVideoExportTests`
-  (a 4:2:2 export once decoded 5 of 30 RPUs on a loaded shard, [issue #43](https://github.com/tonimelisma/Otos/issues/43)). A suite leaves the list
+  (a 4:2:2 export once decoded 5 of 30 RPUs on a loaded shard, [issue #43](https://github.com/tonimelisma/Otos/issues/43)),
+  `DevelopCensusTests` (it compared the process-wide develop count with one read earlier,
+  which another suite's develop had raised; it now asserts only its own develop). A suite leaves the list
   once its cause is fixed and a weekly repeat has passed since.
 - The rest of the blank-slate architecture review (the fix-table recount, Duplicates waiting
   behind People, an HEVC frame-seek failure seen only on real files) is tracked in
