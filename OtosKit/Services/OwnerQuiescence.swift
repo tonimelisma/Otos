@@ -555,6 +555,12 @@ nonisolated enum WorkProgress: Equatable, Sendable {
 
     /// Logs a count that failed under `owner`: the owner then reports no progress, never 0
     /// (ADR 0032 rule 4).
+    /// An owner's one count, the answer for each of `kinds` it serves: none when it has none.
+    static func each(of kinds: Set<ActivityKind>, _ progress: WorkProgress?) -> [ActivityKind: WorkProgress] {
+        guard let progress else { return [:] }
+        return Dictionary(uniqueKeysWithValues: kinds.map { ($0, progress) })
+    }
+
     static func logFailure(owner: String, _ error: any Error) {
         OtosLog.performance.errorOperation("activity.progress", phase: "failed", fields: [
             "owner": owner, "error": String(describing: error),
@@ -614,11 +620,12 @@ nonisolated protocol QuiescentOwner: Actor {
     /// Whether a pass that succeeded has answered every request in `mark`, and nothing the
     /// owner holds beyond what its mark counts is in flight.
     func covers(_ mark: OwnerMark) -> Bool
-    /// What its work for `kind` has left, read only while it works or something stops it: nil
-    /// for an owner whose kind another owner counts (`ActivityKind`'s owners), or when the count
-    /// fails. One owner can serve two kinds (enrichment: the photos still to show, and the
-    /// details still to read), each counted apart.
-    func progress(for kind: ActivityKind) async -> WorkProgress?
+    /// What its work for each of `kinds` has left, read only while it works or something stops
+    /// it, once a round for every kind the board asks (`ActivityBoard`): none for an owner
+    /// whose kind another owner counts (`ActivityKind`'s owners), or when the count fails. One
+    /// owner can serve several kinds (enrichment: the photos still to show, the details still
+    /// to read, a video's faces, the digests), each counted apart from one read.
+    func progress(for kinds: Set<ActivityKind>) async -> [ActivityKind: WorkProgress]
 }
 
 extension QuiescentOwner {
@@ -626,8 +633,8 @@ extension QuiescentOwner {
         false
     }
 
-    func progress(for _: ActivityKind) async -> WorkProgress? {
-        nil
+    func progress(for _: Set<ActivityKind>) async -> [ActivityKind: WorkProgress] {
+        [:]
     }
 
     var worksBacklog: Bool {

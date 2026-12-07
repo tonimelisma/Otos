@@ -160,8 +160,13 @@ How far a row has come:
 ### The stretch's own tally: finished since it began, and an exact count of what is left (chosen)
 
 - Good: needs only the walk's count; says how much of what is under way is done.
-- Bad: each count is one COUNT over a partial index, read when its owner's work moved.
-- Failure modes: a failed count publishes nothing new (ADR 0032 rule 4).
+- Bad: each count is one COUNT over a partial index, which reads every owed row: on a
+  backlog of 160,000 items, counted whenever its owner's work moved, the counts read 4 GB of
+  the disk in one tour and raised a click's return from 239 to 402 ms (2026-12-06). It is read
+  once a round per owner, whatever kinds it serves, and a working owner's again only once nine
+  times what the last round's counts took has passed.
+- Failure modes: a failed count publishes nothing new (ADR 0032 rule 4); a bar that lags its
+  owner's writes by up to nine counts' time.
 
 ### Only the counts Otos already held (People's tally, the items a trouble stops)
 
@@ -286,7 +291,19 @@ How far a row has come:
    walk reads, through the same partial index — enrichment's claims per root, by outcome; the
    stills not yet checked for faces; unnamed place cells; owed search embeddings; owed
    descriptions; owed render signatures — and how many of those are parked. The board asks again only when that owner's work has moved (`OwnerWork`),
-   so a round woken by anything else reads no count. A stretch of work keeps its start: `done`
+   so a round woken by anything else reads no count. A count reads every item left, so its
+   cost grows with the backlog, and the board bounds it by what it measures: it asks each
+   owner once a round, for all the kinds it serves (enrichment's one count answers four), and
+   asks working owners again only once nine times what the last round's counts took together
+   has passed since they ended — counting then takes at most a tenth of the time, whatever the
+   backlog and however many owners count (paced per owner, seven owners' counts still read
+   the catalog 11,014 times in one tour). The count is a measurement, not a fact time stands in for (ADR
+   0033): no row waits on it, and the board asks at once for an owner's first count and for
+   an owner that settled, so a row that stops working or starts waiting says so with its
+   count; a kind that starts or finishes while its owner works on another says so at that
+   owner's next count. Each owner's last count stands when a stretch ends: dropping it made
+   every round's count due at once while any kind of the owner was up to date, and the
+   first paced build read enrichment's backlog 299 times in one idle minute. Each count logs `op=activity.count` with its owner, kinds and duration. A stretch of work keeps its start: `done`
    is what the owner finished since then and `total` is that plus what is left, which the bar
    draws; the row says what is left (`39,902 photos and videos left`), the number a user reads
    at a glance, where `19,659 of 20,715` named a total from when the stretch began that matched

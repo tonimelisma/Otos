@@ -9,9 +9,14 @@ struct ActivityBoardTests {
     /// An owner whose requests, passes and hold the test sets, settling as a real owner does.
     private actor ScriptedOwner: QuiescentOwner {
         let activity: OwnerActivity
+        /// The clock a count takes `cost` of, when the test measures what counts cost.
+        private let clock: TestClock?
+        private let cost: Duration
 
-        init(_ name: String) {
+        init(_ name: String, countsOn clock: TestClock? = nil, costing cost: Duration = .zero) {
             activity = OwnerActivity(owner: name)
+            self.clock = clock
+            self.cost = cost
         }
 
         @discardableResult
@@ -66,22 +71,53 @@ struct ActivityBoardTests {
             activity.finished(finished)
         }
 
-        func progress(for _: ActivityKind) async -> WorkProgress? {
-            left.map { activity.progress(left: $0, parked: parked) }
+        /// How many times the board has read its count.
+        private(set) var reads = 0
+
+        /// The kinds it serves that have nothing left, whatever the others have.
+        private var finishedKinds: Set<ActivityKind> = []
+
+        func finishAll(of kind: ActivityKind) {
+            finishedKinds.insert(kind)
+        }
+
+        func progress(for kinds: Set<ActivityKind>) async -> [ActivityKind: WorkProgress] {
+            reads += 1
+            clock?.advance(cost)
+            var answers = WorkProgress.each(of: kinds.subtracting(finishedKinds), left.map { activity.progress(left: $0, parked: parked) })
+            for kind in kinds.intersection(finishedKinds) {
+                answers[kind] = activity.progress(left: 0)
+            }
+            return answers
         }
     }
 
-    /// The board's clock, which the test moves.
+    /// The board's clock, which the test moves: the moment a stretch of work starts at, and
+    /// the instant a count's cost is measured on.
     private final class TestClock: Sendable {
-        private let moment = Mutex(Date(timeIntervalSince1970: 1_000_000))
+        private let start = ContinuousClock.now
+        private let elapsed = Mutex(Duration.zero)
 
         var now: Date {
-            moment.withLock { $0 }
+            Date(timeIntervalSince1970: 1_000_000).addingTimeInterval(elapsed.withLock { DiagnosticsTiming.seconds($0) })
+        }
+
+        var instant: ContinuousClock.Instant {
+            start.advanced(by: elapsed.withLock { $0 })
         }
 
         func advance(_ seconds: TimeInterval) {
-            moment.withLock { $0 = $0.addingTimeInterval(seconds) }
+            advance(.seconds(seconds))
         }
+
+        func advance(_ duration: Duration) {
+            elapsed.withLock { $0 += duration }
+        }
+    }
+
+    /// A board on `clock`, whose instant moves only when the test moves it.
+    private func makeBoard(on clock: TestClock) -> ActivityBoard {
+        ActivityBoard(now: { clock.now }, instant: { clock.instant })
     }
 
     /// Every snapshot the board publishes, recorded as it arrives.
@@ -110,7 +146,7 @@ struct ActivityBoardTests {
     // Validates: APP-096
     @Test func aKindWorksFromItsFirstRequestAndIsUpToDateWhenItsOwnerSettles() async {
         let clock = TestClock()
-        let board = ActivityBoard(now: { clock.now })
+        let board = makeBoard(on: clock)
         let faces = ScriptedOwner("previewFaces")
         let places = ScriptedOwner("placeNames")
         let published = Published(board)
@@ -138,7 +174,7 @@ struct ActivityBoardTests {
     // Validates: APP-096
     @Test func aKindServedByTwoOwnersWorksWhileEitherDoesAndIsPausedOnlyWhenBothAre() async {
         let clock = TestClock()
-        let board = ActivityBoard(now: { clock.now })
+        let board = makeBoard(on: clock)
         let groups = ScriptedOwner("duplicates")
         let signatures = ScriptedOwner("renderSignatures")
         let published = Published(board)
@@ -176,7 +212,8 @@ struct ActivityBoardTests {
 
     // Validates: APP-096
     @Test func theRoomChangingRingsTheBoardForAHoldReadAsOfTheRound() async {
-        let board = ActivityBoard()
+        let clock = TestClock()
+        let board = makeBoard(on: clock)
         let room = BackgroundRoom(conditions: MachineConditions(memory: .normal, thermal: .nominal, lowPower: false))
         let descriptions = ScriptedOwner("descriptions")
         let published = Published(board)
@@ -196,7 +233,8 @@ struct ActivityBoardTests {
     /// An owner at rest that says what stops its work waits on it; a backoff wake alone is no
     /// trouble; once nothing stops it, it is up to date.
     @Test func anOwnerWaitsOnWhatItSaysStopsItAndIsUpToDateWithoutIt() async {
-        let board = ActivityBoard()
+        let clock = TestClock()
+        let board = makeBoard(on: clock)
         let enrichment = ScriptedOwner("enrichment")
         let places = ScriptedOwner("placeNames")
         let published = Published(board)
@@ -229,7 +267,7 @@ struct ActivityBoardTests {
     /// finishes and work it can move is left. A working kind's troubles ride along.
     @Test func aRetryThatMovesNothingKeepsAKindWaitingUntilAnItemFinishes() async {
         let clock = TestClock()
-        let board = ActivityBoard(now: { clock.now })
+        let board = makeBoard(on: clock)
         let enrichment = ScriptedOwner("enrichment")
         let published = Published(board)
         await board.watch([.init(kind: .makingThumbnails, owner: enrichment)], room: nil)
@@ -275,7 +313,8 @@ struct ActivityBoardTests {
     /// A kind moved only by its grouping owner groups; once an owner of its items moves it
     /// too, it works on its items again.
     @Test func aKindMovedOnlyByItsGroupingOwnerGroups() async {
-        let board = ActivityBoard()
+        let clock = TestClock()
+        let board = makeBoard(on: clock)
         let faces = ScriptedOwner("previewFaces")
         let people = ScriptedOwner("peopleAssignment")
         let published = Published(board)
@@ -310,7 +349,8 @@ struct ActivityBoardTests {
     /// never makes the kind work; its run is the working kind's line while the run is
     /// background work.
     @Test func aDetailOwnerSaysHowTheWorkGoesButNeverWhetherItWorks() async {
-        let board = ActivityBoard()
+        let clock = TestClock()
+        let board = makeBoard(on: clock)
         let enrichment = ScriptedOwner("enrichment")
         let downloads = ScriptedOwner("materialization")
         let published = Published(board)
@@ -339,7 +379,8 @@ extension ActivityBoardTests {
     /// item that leaves the owed set by no work of the owner's is never counted as done; the
     /// tally ends with the stretch.
     @Test func aStretchCountsOnlyWhatItsOwnerFinished() async {
-        let board = ActivityBoard()
+        let clock = TestClock()
+        let board = makeBoard(on: clock)
         let enrichment = ScriptedOwner("enrichment")
         let published = Published(board)
         await board.watch([.init(kind: .makingThumbnails, owner: enrichment)], room: nil)
@@ -380,10 +421,151 @@ extension ActivityBoardTests {
 
 extension ActivityBoardTests {
     // Validates: APP-096
+    /// One owner serving two kinds (enrichment: the photos still to show and the details still
+    /// to read) is asked for its count once a round, for both kinds at once: its count reads
+    /// its whole backlog, whatever the kind.
+    @Test func anOwnerServingTwoKindsIsCountedOnceARound() async {
+        let clock = TestClock()
+        let board = makeBoard(on: clock)
+        let enrichment = ScriptedOwner("enrichment")
+        let published = Published(board)
+        await board.watch(
+            [.init(kind: .makingThumbnails, owner: enrichment), .init(kind: .readingPhotoInfo, owner: enrichment)], room: nil
+        )
+        _ = await published.newest { $0.watching }
+
+        await enrichment.count(10)
+        let request = await enrichment.begin()
+        let counted = await published.newest { $0.entries.count == 2 && $0.entries.allSatisfy { $0.progress != nil } }
+        #expect(counted.entries.map(\.progress) == [ActivityProgress(done: 0, total: 10), ActivityProgress(done: 0, total: 10)])
+        #expect(await enrichment.reads == 1, "one round, one count")
+        await enrichment.end(covering: request)
+        await board.shutdown()
+    }
+
+    // Validates: APP-096
+    /// A count reads the owner's whole backlog, so while the owner works it is read again only
+    /// once nine times what the last counts took has passed since they ended: counting
+    /// takes at most a tenth of the time, whatever the backlog. An owner's first count, and
+    /// the count of an owner that settled, are read at once.
+    @Test func aWorkingOwnerIsCountedAgainOnlyOnceNineTimesWhatTheLastCountsTookHasPassed() async {
+        let clock = TestClock()
+        let board = makeBoard(on: clock)
+        let enrichment = ScriptedOwner("enrichment", countsOn: clock, costing: .seconds(1))
+        let places = ScriptedOwner("placeNames")
+        let published = Published(board)
+        await board.watch(
+            [.init(kind: .makingThumbnails, owner: enrichment), .init(kind: .lookingUpPlaces, owner: places)], room: nil
+        )
+        _ = await published.newest { $0.watching }
+
+        await enrichment.count(10)
+        let request = await enrichment.begin()
+        let first = await published.newest { $0.entries.first?.progress != nil }
+        #expect(first.entries.first?.progress == ActivityProgress(done: 0, total: 10), "an owner's first count is read at once")
+
+        await enrichment.count(9, finished: 1)
+        let lookup = await places.begin()
+        let soon = await published.newest { $0.isWorking(.lookingUpPlaces) }
+        #expect(soon.entries.first?.progress == ActivityProgress(done: 0, total: 10), "not yet nine times its cost")
+        #expect(await enrichment.reads == 1)
+
+        clock.advance(.seconds(9))
+        await places.end(covering: lookup)
+        let later = await published.newest { !$0.isWorking(.lookingUpPlaces) }
+        #expect(later.entries.first?.progress == ActivityProgress(done: 1, total: 10))
+        #expect(await enrichment.reads == 2)
+
+        let provider = OwnerTrouble(.providerNotAnswering)
+        await enrichment.stop([provider])
+        await enrichment.count(9, parked: 9)
+        await enrichment.end(covering: request)
+        let settled = await published.newest { $0.entries.first?.state == .waiting }
+        #expect(settled.entries.first?.progress == ActivityProgress(done: 1, total: 10, parked: 9), "an owner that settled is read at once")
+        await board.shutdown()
+    }
+
+    // Validates: APP-096
+    /// The pace is the board's, not each owner's: a round's counts together are read again only
+    /// once nine times what they took has passed, so however many owners count, counting takes
+    /// at most a tenth of the time.
+    @Test func everyWorkingOwnersCountsTogetherTakeAtMostATenthOfTheTime() async {
+        let clock = TestClock()
+        let board = makeBoard(on: clock)
+        let faces = ScriptedOwner("previewFaces", countsOn: clock, costing: .seconds(1))
+        let search = ScriptedOwner("searchIndex", countsOn: clock, costing: .seconds(1))
+        let places = ScriptedOwner("placeNames")
+        let published = Published(board)
+        await board.watch([
+            .init(kind: .scanningFaces, owner: faces), .init(kind: .lookingUpPlaces, owner: places),
+            .init(kind: .indexingForSearch, owner: search),
+        ], room: nil)
+        _ = await published.newest { $0.watching }
+
+        await faces.count(10)
+        await search.count(10)
+        let scan = await faces.begin()
+        let index = await search.begin()
+        _ = await published.newest { $0.entries.first?.progress != nil && $0.entries.last?.progress != nil }
+
+        await faces.count(9, finished: 1)
+        await search.count(9, finished: 1)
+        clock.advance(.seconds(9))
+        let lookup = await places.begin()
+        let soon = await published.newest { $0.isWorking(.lookingUpPlaces) }
+        #expect(soon.entries.first?.progress == ActivityProgress(done: 0, total: 10), "two counts took 2 s: not yet 18 s since")
+        #expect(await faces.reads + search.reads == 2)
+
+        clock.advance(.seconds(9))
+        await places.end(covering: lookup)
+        let later = await published.newest { !$0.isWorking(.lookingUpPlaces) }
+        #expect(later.entries.first?.progress == ActivityProgress(done: 1, total: 10))
+        #expect(later.entries.last?.progress == ActivityProgress(done: 1, total: 10))
+
+        await faces.end(covering: scan)
+        await search.end(covering: index)
+        await board.shutdown()
+    }
+
+    // Validates: APP-096
+    /// A kind its owner has finished is up to date while the owner works on another, and
+    /// stays so between counts: its stretch ending never makes the owner's next count due at
+    /// once, nor shows the kind working with no count.
+    @Test func aFinishedKindOfAWorkingOwnerStaysUpToDateBetweenCounts() async {
+        let clock = TestClock()
+        let board = makeBoard(on: clock)
+        let enrichment = ScriptedOwner("enrichment", countsOn: clock, costing: .seconds(1))
+        let places = ScriptedOwner("placeNames")
+        let published = Published(board)
+        await board.watch([
+            .init(kind: .makingThumbnails, owner: enrichment), .init(kind: .lookingUpPlaces, owner: places),
+            .init(kind: .findingDuplicates, owner: enrichment),
+        ], room: nil)
+        _ = await published.newest { $0.watching }
+
+        await enrichment.finishAll(of: .findingDuplicates)
+        await enrichment.count(10)
+        let request = await enrichment.begin()
+        let first = await published.newest { $0.entries.first?.progress != nil }
+        #expect(first.entries.last?.state == .upToDate)
+
+        await enrichment.count(9, finished: 1)
+        let lookup = await places.begin()
+        let soon = await published.newest { $0.isWorking(.lookingUpPlaces) }
+        #expect(soon.entries.last?.state == .upToDate, "a finished kind does not work between counts")
+        #expect(await enrichment.reads == 1, "a finished kind's stretch ending owes no count at once")
+
+        await places.end(covering: lookup)
+        await enrichment.end(covering: request)
+        await board.shutdown()
+    }
+
+    // Validates: APP-096
     /// Two owners counting one kind — a still's faces and a video's — sum: what each finished
     /// since the stretch began, of that and what each has left.
     @Test func aKindCountedByTwoOwnersSumsWhatEachFinishedAndHasLeft() async {
-        let board = ActivityBoard()
+        let clock = TestClock()
+        let board = makeBoard(on: clock)
         let stills = ScriptedOwner("previewFaces")
         let videos = ScriptedOwner("enrichment")
         let published = Published(board)

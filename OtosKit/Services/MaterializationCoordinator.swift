@@ -654,8 +654,12 @@ actor MaterializationCoordinator: MaterializationRequesting, QuiescentOwner {
 
     /// The current run of downloads: how many finished of how many asked, their bytes, and
     /// what the most pressing of them is for: the line `Making thumbnails` says of the
-    /// downloads it waits on (ADR 0058); nil while nothing is pending or in flight.
-    func progress(for _: ActivityKind) async -> WorkProgress? {
+    /// downloads it waits on (ADR 0058); none while nothing is pending or in flight.
+    func progress(for kinds: Set<ActivityKind>) async -> [ActivityKind: WorkProgress] {
+        WorkProgress.each(of: kinds, transferRun())
+    }
+
+    private func transferRun() -> WorkProgress? {
         let asked = pendingByID.values.map { ($0.request, $0.effectivePriority) }
             + inFlightByID.values.map { ($0.request, $0.effectivePriority) }
         guard !asked.isEmpty else { return nil }

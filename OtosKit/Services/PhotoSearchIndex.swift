@@ -458,12 +458,12 @@ actor PhotoSearchIndex: QuiescentOwner {
     }
 
     /// The items owed a search embedding: the count behind `Indexing for search` (ADR 0058).
-    func progress(for _: ActivityKind) async -> WorkProgress? {
+    func progress(for kinds: Set<ActivityKind>) async -> [ActivityKind: WorkProgress] {
         do {
-            return try await activity.progress(left: store.backgroundReads.searchEmbeddingsLeft())
+            return try await WorkProgress.each(of: kinds, activity.progress(left: store.backgroundReads.searchEmbeddingsLeft()))
         } catch {
             WorkProgress.logFailure(owner: "searchIndex", error)
-            return nil
+            return [:]
         }
     }
 

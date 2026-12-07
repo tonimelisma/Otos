@@ -673,24 +673,29 @@ extension EnrichmentCoordinator {
     }
 
     /// The rows its walk still owes, under the claims it claims them under now, of the
-    /// outcome `kind` is (ADR 0058, `EnrichmentPurpose`): thumbnails, a video's faces, the
-    /// photo info, the digests duplicates are told by. Rows only the user's work can read are
-    /// no work left (`OwnerTrouble.Standing.userWorkOnly`); rows that wait out a failure are
-    /// parked.
-    func progress(for kind: ActivityKind) async -> WorkProgress? {
-        guard let purpose = Self.purpose(of: kind) else { return nil }
+    /// outcome each of `kinds` is (ADR 0058, `EnrichmentPurpose`): thumbnails, a video's faces,
+    /// the photo info, the digests duplicates are told by, all from one read. Rows only the
+    /// user's work can read are no work left (`OwnerTrouble.Standing.userWorkOnly`); rows that
+    /// wait out a failure are parked.
+    func progress(for kinds: Set<ActivityKind>) async -> [ActivityKind: WorkProgress] {
+        let purposes = kinds.compactMap { kind in Self.purpose(of: kind).map { (kind, $0) } }
+        guard !purposes.isEmpty else { return [:] }
         let videoFaces = schedule.videoFaces(at: ContinuousClock.now)
         let left: EnrichmentLeft
         do {
             left = try await store.backgroundReads.enrichmentLeft(videoFaces: videoFaces)
         } catch {
             WorkProgress.logFailure(owner: "enrichment", error)
-            return nil
+            return [:]
         }
         let parked = schedule.parkedRows(at: ContinuousClock.now) { readyClaims[$0] != nil }
-        let counts = parked[purpose]
-        let workLeft = max(left[purpose] - counts.userWorkOnly, 0)
-        return .counted(completed: finishedByPurpose[purpose] ?? 0, left: workLeft, parked: min(counts.parked, workLeft))
+        var answers: [ActivityKind: WorkProgress] = [:]
+        for (kind, purpose) in purposes {
+            let counts = parked[purpose]
+            let workLeft = max(left[purpose] - counts.userWorkOnly, 0)
+            answers[kind] = .counted(completed: finishedByPurpose[purpose] ?? 0, left: workLeft, parked: min(counts.parked, workLeft))
+        }
+        return answers
     }
 
     /// What stops the work of `kind`'s outcome now (`EnrichmentSchedule.troubles`).
