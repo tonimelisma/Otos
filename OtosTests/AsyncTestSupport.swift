@@ -56,6 +56,19 @@ func offThePool<Value: Sendable>(_ work: @escaping @Sendable () throws -> Value)
     }
 }
 
+/// Runs `work` on a serial queue labelled as the cooperative pool's queues are
+/// (`….cooperative`) and returns that label, so a blocking call's pool report (`CooperativePool`)
+/// is seen without holding a pool thread. The label is this call's own: its report names only it.
+func onAQueueLabelledAsThePool(_ work: @escaping @Sendable () throws -> Void) async throws -> String {
+    let label = "net.melisma.Otos.tests.\(UUID().uuidString).cooperative"
+    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+        DispatchQueue(label: label).async {
+            continuation.resume(with: Result { try work() })
+        }
+    }
+    return label
+}
+
 /// Waits until `condition` holds, re-checking it every `interval`.
 ///
 /// There is deliberately no deadline. A wall-clock limit on a wait for progress

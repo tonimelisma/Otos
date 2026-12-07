@@ -78,6 +78,13 @@ here.
   work for them waited for one. Tests that block run their work on an owner's own queue (a
   render lane, `LiveEditRenderer`'s) or run `.serialized`: a queue made per call is a thread per
   concurrent test (`docs/research/2026-11-25-ci-runner-cooperative-pool-deadlock.md`).
+- Moving every test that blocked on the pool to `offThePool` once did not keep new ones off it:
+  two later tests read Apple's Auto and opened a RAW from their own bodies, and with the Open
+  With menu's LaunchServices query, held by its test, they held all three pool threads of a
+  runner (PR 85's CI). Each blocking wait now reports itself on the pool (`CooperativePool`,
+  `op=… phase=onCooperativePool`): Apple's Auto, the RAW support wait and the encodes; the Open
+  With build runs on a queue of its own. A test that runs one of them reads them through
+  `offThePool`.
 - A test that waits on a condition with no deadline turns a missing behavior into a hang, not a
   failure: with Auto-by-default adoption taken out, `DefaultAutoTests`' pane test parked in
   `waitUntil` and `check.sh` reported `DEADLOCKED` after seven minutes. When proving a test red,

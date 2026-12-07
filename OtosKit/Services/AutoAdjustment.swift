@@ -61,8 +61,12 @@ nonisolated struct AppleAuto: Equatable, Sendable {
 
     /// Apple's Auto for `image`, which should be a rendered bitmap: Apple renders what it is
     /// given, and a RAW filter's output would be developed again (seconds, measured).
+    /// It blocks its thread until Vision's face detection comes back, so it runs on a queue of
+    /// its own (a render lane, `LiveEditRenderer`'s, `VideoAutoAdjustment.read`'s), and one found
+    /// on the cooperative pool is reported (`CooperativePool`).
     init(reading image: CIImage) {
         self.init()
+        CooperativePool.reportIfOnPool(OtosLog.rendering, "auto.apple")
         for filter in image.autoAdjustmentFilters(options: [.redEye: false]) {
             func number(_ key: String) -> Double? {
                 (filter.value(forKey: key) as? NSNumber)?.doubleValue
