@@ -12,12 +12,14 @@ import Foundation
 /// - `SearchImageModel` (`SigLIP2Image.mlpackage`, 94 MB; the positional embedding at full
 ///   precision): one 256 × 256 RGB image, resized by `SearchImageResampler` and with the
 ///   model's normalisation folded into the image input, to a unit-length embedding.
-/// - `SearchTextModel` (`SigLIP2Text.mlpackage`, 87 MB, and the token table): 64 token ids
-///   (`SearchTextTokenizer`) to a unit-length embedding. The token lookup happens here, not in
-///   Core ML: the 256,000 × 768 table is 197M of the tower's 282M weights. It ships as four
-///   int8 files of 64,000 rows of 768 bytes, then one Float32 scale per row
-///   (`value = int8 × scale`), so no file reaches GitHub's 100 MB limit;
-///   they are memory-mapped, and a query touches only its own rows.
+/// - `SearchTextModel` (`SigLIP2Text.mlpackage`, 86 MB, computed in Float16, and the token
+///   table): 64 token ids (`SearchTextTokenizer`) to a unit-length embedding. Float16 compute
+///   halves the program Core ML maps for it (172 MB, not 343), which a first search reads back
+///   when macOS has dropped it. The token lookup happens here, not in Core ML: the
+///   256,000 × 768 table is 197M of the tower's 282M weights. It ships as four int8 files of
+///   64,000 rows of 768 bytes, then one Float32 scale per row (`value = int8 × scale`), so no
+///   file reaches GitHub's 100 MB limit; they are memory-mapped, and a query touches only its
+///   own rows.
 ///
 /// Chosen and measured on the reference library
 /// (`docs/research/2026-11-09-keyword-search.md`). CPU only, as every Otos model runs

@@ -6,10 +6,11 @@ SigLIP 2: Multilingual Vision-Language Encoders with Improved Semantic Understan
 Localization, and Dense Features. Michael Tschannen et al., 2025. arXiv:2502.14786.
 
 Converted to Core ML with 8-bit linear per-channel weights (SigLIP2Image.mlpackage,
-SigLIP2Text.mlpackage); the text tower's token embedding table is stored separately as
-int8 rows with one Float32 scale per row (SigLIP2TokenEmbeddings-0...3.bin), and its Gemma
-tokenizer as a binary vocabulary and merge list (SigLIP2Tokenizer.bin). These changes of
-form and precision are modifications under the licence below.
+SigLIP2Text.mlpackage), the text tower computing in Float16; the text tower's token
+embedding table is stored separately as int8 rows with one Float32 scale per row
+(SigLIP2TokenEmbeddings-0...3.bin), and its Gemma tokenizer as a binary vocabulary and merge
+list (SigLIP2Tokenizer.bin). These changes of form and precision are modifications under the
+licence below.
 
                                  Apache License
                            Version 2.0, January 2004
