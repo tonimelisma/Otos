@@ -11,7 +11,8 @@ import UniformTypeIdentifiers
 /// Trash use: the grid's ordered selection, the loupe's focused asset, compare's
 /// active pane.
 ///
-/// The menu model is recomputed by a `@concurrent` function, off the MainActor, whenever a target writer changes
+/// The menu model is recomputed by a `@concurrent` function on a queue of its own, off the
+/// MainActor and the cooperative pool, whenever a target writer changes
 /// (`gridSelection`, `focusedAssetID`, `viewMode`, `comparePair`, `activeComparePane`
 /// each call `refreshOpenWithMenu()` from `didSet`), newest-value coalesced: a newer
 /// target set cancels the previous build, and a finished build is applied only if the
@@ -76,12 +77,19 @@ extension CatalogWindowViewModel {
         openWithApplicationIcons = icons
     }
 
+    static let openWithQueueLabel = "net.melisma.Otos.openWith"
+
+    /// LaunchServices answers its queries synchronously, blocking the thread until it has, so the
+    /// menu is built on a queue of its own, never the cooperative pool (`CooperativePool`). Each
+    /// build has its own: a query LaunchServices is slow to answer never holds a newer build.
     @concurrent
     nonisolated static func buildOpenWithMenu(
         targets: [URL],
         workspace: any WorkspaceOpening
     ) async -> OpenWithMenuModel {
-        OpenWithMenuModel.make(targets: targets, workspace: workspace)
+        await withTaskExecutorPreference(DispatchQueue(label: openWithQueueLabel)) {
+            OpenWithMenuModel.make(targets: targets, workspace: workspace)
+        }
     }
 
     /// ⌘E. Every target opens in its own default app; one launch-services call per app.
