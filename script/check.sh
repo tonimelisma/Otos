@@ -26,7 +26,12 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --only)
       [[ -n "${2:-}" ]] || { echo "usage: script/check.sh [--only <TestSuite>]..." >&2; exit 2; }
-      OTOS_ONLY_TESTING="${OTOS_ONLY_TESTING:+$OTOS_ONLY_TESTING }OtosTests/${2#OtosTests/}"
+      # A suite is OtosTests' unless named with its bundle, as MediaMetadataTests/<Suite> is.
+      case "$2" in
+        */*) only_suite="$2" ;;
+        *) only_suite="OtosTests/$2" ;;
+      esac
+      OTOS_ONLY_TESTING="${OTOS_ONLY_TESTING:+$OTOS_ONLY_TESTING }$only_suite"
       shift 2
       ;;
     *)
@@ -216,6 +221,12 @@ fi
 if ! "$ROOT_DIR/script/guard-app-folder.sh" check \
   || ! "$ROOT_DIR/script/guard-app-folder.sh" self-test; then
   echo "op=check.stage phase=fail stage=fast-gates reason=appFolder" >&2
+  fast_failed=1
+fi
+# MediaMetadata imports Foundation alone, so it builds and tests on Linux (ADR 0079).
+if ! "$ROOT_DIR/script/guard-mediametadata-foundation-only.sh" check \
+  || ! "$ROOT_DIR/script/guard-mediametadata-foundation-only.sh" self-test; then
+  echo "op=check.stage phase=fail stage=fast-gates reason=mediametadataImports" >&2
   fast_failed=1
 fi
 # Every CI job's checks run here too, so a passing check is a passing CI.

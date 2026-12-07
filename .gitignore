@@ -28,3 +28,6 @@ lldb.log
 
 # Local git worktrees
 .worktrees/
+
+# SwiftPM, for MediaMetadata/ run on its own (swift test --package-path MediaMetadata)
+.build/

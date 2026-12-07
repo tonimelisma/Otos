@@ -32,12 +32,12 @@ nonisolated struct AssetMetadata: Codable, Equatable {
     var videoCodec: String?
     /// Apple's content identifier, shared by a Live Photo's still and motion movie (ADR 0041).
     var contentIdentifier: String?
-    /// Apple's burst identifier, shared by every frame of one burst (MediaMetadata 0.9).
+    /// Apple's burst identifier, shared by every frame of one burst (MediaMetadata).
     var burstIdentifier: String?
     /// A camera burst frame's number in its continuous-shooting sequence, 1 for the first
-    /// (MediaMetadata 0.9.5); nil for a single shot.
+    /// (MediaMetadata); nil for a single shot.
     var continuousShootingFrame: Int?
-    /// How a still was exposed, as the library reports it (MediaMetadata 0.9.4).
+    /// How a still was exposed, as MediaMetadata reports it.
     var exposure: ExposureRecord?
     /// The camera log encoding a video records, as the library reports it (MediaMetadata
     /// 0.9.10); nil for a video that records none and for every still.
@@ -269,7 +269,7 @@ nonisolated struct CaptureTimestampRecord: Codable, Equatable {
     var hour: Int?
     var minute: Int?
     var second: Int?
-    /// The fraction of `second` the file records, digits as written (MediaMetadata 0.9).
+    /// The fraction of `second` the file records, digits as written (MediaMetadata).
     var fractionalSecondDigits: String?
 }
 

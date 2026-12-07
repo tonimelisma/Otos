@@ -18,7 +18,7 @@ import sys
 
 root = sys.argv[1]
 requirements = os.path.join(root, "docs/requirements.md")
-ID = r"(?:ARC|APP|ENR|MED)-[0-9]{3}[A-Z]?"
+ID = r"(?:ARC|APP|ENR|MED|MM)-[0-9]{3}[A-Z]?"
 # Spelled in two parts so process-check, which reads this script for tags, finds none here.
 TAG = "Valid" + "ates:"
 
@@ -105,7 +105,7 @@ DECLARATION = re.compile(
     r"^\s*(?:(?:private|fileprivate|internal|public|static|nonisolated|final|override|mutating|async)\s+)*"
     r"(?:func|struct|final\s+class|class|enum|extension|actor)\s+([A-Za-z_][\w.]*)"
 )
-ASSERTION_TOKENS = ("#expect(", "#require(", "Issue.record(")
+ASSERTION_TOKENS = ("#expect(", "#require(", "Issue.record(", "XCTAssert", "XCTFail(", "XCTUnwrap(")
 
 
 def strip_attributes(line):
@@ -140,10 +140,11 @@ def can_fail(body):
     ) is not None
 
 
-tests_dir = os.path.join(root, "OtosTests")
+# The app's Swift Testing suites, and MediaMetadata's XCTest cases (ADR 0079).
 swift_files = []
-for directory, _, names in os.walk(tests_dir):
-    swift_files += [os.path.join(directory, n) for n in names if n.endswith(".swift")]
+for tests_dir in (os.path.join(root, "OtosTests"), os.path.join(root, "MediaMetadata", "Tests")):
+    for directory, _, names in os.walk(tests_dir):
+        swift_files += [os.path.join(directory, n) for n in names if n.endswith(".swift")]
 tag_line = re.compile(r"^\s*//\s*" + TAG)
 tags = 0
 for path in sorted(swift_files):
@@ -179,9 +180,10 @@ for path in sorted(swift_files):
         if declaration is None:
             fail(f"{where}: a {TAG} tag must sit directly above a test's attributes or declaration")
         attributes.append(source_lines[following].strip())
+        # A test is an @Test or @MainActor function, or an XCTestCase's `test…` method.
         if re.search(r"\bfunc\s", strip_attributes(source_lines[following])) and not any(
             re.match(r"@(?:Test|MainActor)\b", a) for a in attributes
-        ):
+        ) and not re.search(r"\bfunc\s+test[A-Z0-9_]", source_lines[following]):
             fail(f"{where}: the tagged function {declaration.group(1)} is not a test")
         body = body_of(source, offsets[following])
         if body is None:
@@ -246,6 +248,14 @@ DOC
       echo '    @Test func documented() { #expect(2 == 2) }'
       echo '}'
     } > "$t/OtosTests/FooTests.swift"
+    mkdir -p "$t/MediaMetadata/Tests/FooTests"
+    {
+      echo 'import XCTest'
+      echo 'final class ReaderTests: XCTestCase {'
+      echo "    $tag"
+      echo '    func testReadsOneRow() { XCTAssertEqual(1, 1) }'
+      echo '}'
+    } > "$t/MediaMetadata/Tests/FooTests/ReaderTests.swift"
   }
 
   expect_fail() {
@@ -326,6 +336,18 @@ DOC
   t=$(fixture)
   { echo "$tag"; echo 'let notATest = 1'; } >> "$t/OtosTests/FooTests.swift"
   expect_fail "tag not above a test" "$t"
+
+  t=$(fixture)
+  printf 'extension ReaderTests {\n    %s\n    func helper() { XCTAssertTrue(true) }\n}\n' "$tag" >> "$t/MediaMetadata/Tests/FooTests/ReaderTests.swift"
+  expect_fail "XCTest tag above a method that is not a test" "$t"
+
+  t=$(fixture)
+  printf 'extension ReaderTests {\n    %s\n    func testNothing() { _ = 1 }\n}\n' "$tag" >> "$t/MediaMetadata/Tests/FooTests/ReaderTests.swift"
+  expect_fail "XCTest test with no assertion" "$t"
+
+  t=$(fixture)
+  printf '\n- **MM-999** The reader shall read.\n  Example: Given bytes, it reads.\n  Implemented in: `OtosKit/Foo.swift`\n  unverified: none yet\n' >> "$t/docs/requirements.md"
+  expect_pass "an MM requirement" "$t"
 
   t=$(fixture)
   { echo "$tag"; echo '@Test func neverFails() { let x = 1; _ = x }'; } >> "$t/OtosTests/FooTests.swift"

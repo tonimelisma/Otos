@@ -26,13 +26,18 @@ Otos.xcodeproj
 │                                         and Sparkle
 └── OtosTests     (unhosted bundle)    — OtosTests/: links OtosKit directly, no
                                           TEST_HOST
+MediaMetadata/    (local Swift package) — the byte parser OtosKit links: Sources/MediaMetadata
+                                          (Foundation only), Tests/MediaMetadataTests (XCTest,
+                                          by swift test on macOS and Linux), Tests/Fixtures
 ```
 
 Each target compiles exactly one folder, through its own synchronized group, so a file's
 folder is its target: a file added under `OtosKit/` is the framework's, and nothing else
 compiles it (ADR 0023). `script/guard-app-folder.sh` fails when anything but `main.swift`,
 `Assets.xcassets/` and `Otos.icon/` is under `Otos/`. "Where to make a change" below still
-answers in terms of what a type does.
+answers in terms of what a type does. Every fact read from a file's bytes is MediaMetadata's,
+a package of its own in this repository ([mediametadata.md](mediametadata.md), ADR 0079): a
+new fact is taught to its reader in the same change that stores it.
 
 ## One-directional dataflow
 

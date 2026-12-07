@@ -134,7 +134,7 @@ enum StallReproduction {
     ///   product's stamp differs from the asset's own, a comparison of two tables no index holds
     ///   (a trigger-kept ledger of owed rows was rejected, ADR 0009); a change that names
     ///   its rows is read by key (`CatalogChangedRows`);
-    /// - a metadata record is stale by its family's revision, which a MediaMetadata release
+    /// - a metadata record is stale by its family's revision, which a MediaMetadata change
     ///   moves, so no index can hold the stale ones without a migration per release (ADR 0039);
     /// - the unnamed place cells: a cell is unnamed when no `place_cell` row of the language
     ///   holds it, a join of every located cell;

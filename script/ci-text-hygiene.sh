@@ -159,7 +159,7 @@ pattern = re.compile(
     r"([A-Za-z_]\w*)\s*\(([^{}()]*)\)\s*\}\s*$"
 )
 
-for directory in (root / "OtosKit", root / "OtosTests"):
+for directory in (root / "OtosKit", root / "OtosTests", root / "MediaMetadata"):
     for path in directory.rglob("*.swift"):
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             match = pattern.match(line)

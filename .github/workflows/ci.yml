@@ -60,6 +60,8 @@ jobs:
           set -euo pipefail
           script/guard-app-folder.sh check
           script/guard-app-folder.sh self-test
+          script/guard-mediametadata-foundation-only.sh check
+          script/guard-mediametadata-foundation-only.sh self-test
           /usr/bin/python3 -I script/lib/scorecard_test.py
           script/perf.sh self-test
           /usr/bin/python3 -I script/lib/test-shards.py self-test
@@ -267,12 +269,30 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  # MediaMetadata on Linux (ADR 0079): the byte parser imports Foundation alone, so its own
+  # package builds and tests in a Swift container in about a minute, apart from the Xcode
+  # shards, whose last runs the same tests on macOS (script/test.sh).
+  mediametadata-linux:
+    name: MediaMetadata (Linux)
+    needs: [tested]
+    if: ${{ needs.tested.outputs.tested != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    container: swift:6.0.3
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and test
+        run: swift test --package-path MediaMetadata
+
   # The one required status check. It needs every other job and passes only when each of them
   # succeeded or was skipped, so a cancelled or failed job can never be merged around.
   gate:
     name: CI gate
     if: always()
-    needs: [checkout-sanity, repo-shape, text-hygiene, process, lint, tested, build-and-test]
+    needs: [checkout-sanity, repo-shape, text-hygiene, process, lint, tested, build-and-test, mediametadata-linux]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

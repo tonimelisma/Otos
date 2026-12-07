@@ -83,6 +83,20 @@ here.
   brace inside a string counts: a raw-string JSON fixture in a tagged test's body ended the body
   early ("no failing assertion"). Keep such fixtures in a helper outside the body.
 
+- MediaMetadata: measure a parse's read pattern on real files before tuning I/O: on a 991-file
+  corpus HEIF made 138 reads for 1,533 bytes inside one 100 KB region, and TIFF 21 reads for
+  1,155 bytes inside 44 KB. That is why the reader buffers internally and reports both read
+  counts.
+- MediaMetadata: don't verify a preview's bytes before reporting it: over MTP it cost two extra
+  round trips per RAW file, about 130 s across a 991-item card, to prove what the decode proves
+  free.
+- MediaMetadata: don't follow a RAW's SubIFD to classify it: real ARWs keep it just past the
+  first 128 KB, so following it costs a transport round trip per file. IFD0 evidence is enough.
+- MediaMetadata: don't require a preview's declared dimensions: Sony's ARW omits them in exactly
+  the directories that carry previews. Order previews by byte length.
+- MediaMetadata: keep the extraction revision per family: a single global number made every JPEG
+  look stale for a HEIF fix, and for a cloud library a re-read is a download.
+
 ## Open problems
 
 - Suites that have failed only sometimes, repeated every week by the Repeat A Suite workflow:

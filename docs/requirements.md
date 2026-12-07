@@ -527,7 +527,7 @@ Validates tag sits on a test that can fail.
   - A scope that names its rows by a key (ARC-022) shall read its rows first, then only the candidates their stacks can be built from — their folders that can hold a pair, the stills of the bursts they and those folders' stills carry, and those stills' folders that can hold a pair, never walking another folder — and shall keep the stacks that hold one of its rows (`PhotoStackSQL.Span.rows`), the same stacks a read of every candidate gives those rows; held stacks of every candidate answer it too, and its own are never held.
   - A stack's key shall be the member the user made it most recently (`media_asset.stack_key_chosen_at_unix_ms`, schema v32, carried by moves and purged with its row), else the processed file.
   - An iPhone burst shall be a stack too: two or more frames in one root whose stills carry one burst identifier (`media_asset.burst_identifier`, schema v37, written with each metadata record and filled from the stored records); a pair whose file carries it is one frame, shown as the pair's key.
-  - A camera's continuous-shooting frames shall never stack: the frame number MediaMetadata 0.9.5 reads from a Sony MakerNote (kept in the stored metadata record) says where a frame stands in its sequence, not which sequence, so once the user deletes a burst's leading frames nothing tells them from the burst before (ADR 0052).
+  - A camera's continuous-shooting frames shall never stack: the frame number MediaMetadata reads from a Sony MakerNote (kept in the stored metadata record) says where a frame stands in its sequence, not which sequence, so once the user deletes a burst's leading frames nothing tells them from the burst before (ADR 0052).
   - Schema v46 drops v42's `continuous_shooting_frame` column and `idx_media_asset_burst_or_frame`, and iPhone bursts shall be read through `idx_media_asset_burst` again.
   - A burst's key shall be the frame the user made it most recently (`media_asset.burst_key_chosen_at_unix_ms`, apart from a pair's choice), else its first Liked frame, else its first frame in capture order.
   Example: Given a RAW and its JPEG beside a JPEG alone and a same-stem JPEG in another folder, one pair whose key is the JPEG; given a filter showing only RAWs, the RAW is still read as one of a pair; given Make Key Photo on the RAW and then its undo, the RAW is the key and then the JPEG again; given three stills with one burst identifier, one burst in capture order keyed by its first frame, or its first Liked frame, or the frame chosen last; given a pair whose JPEG carries the identifier, the pair is one frame; given a camera's frame 2 of one burst and frames 3 and 5 of a burst another day in another folder, and an intact burst numbered 1, 2, no burst at all; given the stacks read through the candidate index, no arm scans `media_asset` and none sorts the candidates; given the owner's shape, the read leaves out every RAW alone in its folder and builds exactly the stacks a read of every RAW folder's stills builds; given an import batch holding a JPEG whose RAW is not in it and a frame whose burst's other frame is in another folder, the batch reads five candidates and exactly the whole library's pair and burst for its rows, and no stack without a batch row; given a narrow scope's candidates, every step seeks by index.
@@ -1996,9 +1996,9 @@ Validates tag sits on a test that can fail.
 - **ENR-005** Parsed metadata shall be persisted in queryable asset_metadata scalar columns plus metadata detail JSON, decoded on demand and never resident in the grid publication path. [verified]
   - If a stored record does not decode, then it shall be an error to its reader, never an asset without metadata (a detail read fails, import overlay reuse misses and logs, the capture-wall backfill skips and logs).
   - Visible tile details shall use MediaTileDetail rows containing only thumbnail path, best kind, duration, and (size, mtime) stamps.
-  - A HEIF or AVIF shall take its orientation from its `irot`/`imir` transform properties when it has them (MediaMetadata 0.6.1), so its upright size is right; library HEIF rows cataloged with no orientation before that re-enrich once (migration `v5_heif_orientation_reread`, ADR 0009).
+  - A HEIF or AVIF shall take its orientation from its `irot`/`imir` transform properties when it has them (MediaMetadata), so its upright size is right; library HEIF rows cataloged with no orientation before that re-enrich once (migration `v5_heif_orientation_reread`, ADR 0009).
   - Each record shall store what MediaMetadata reports as reported — orientation and stored size from `geometry`, the codec by `VideoCodec.identifier`, timestamps and locations under the library's own role and source names — and its family's `extractionRevision(for:)` at the read (`asset_metadata.extraction_revision`); kind is the library's (bytes, then the extension's type) and the upright size its `PixelGeometry`.
-  - Once per launch, `MetadataRefresher` shall re-read library rows whose record is older than its family's current reading (an absent revision counts as 0) and whose enrichment is otherwise current, from originals already local only (never downloading), writing only the metadata and the columns derived from it while the row's file signature is unchanged and its stored record is still older than its own family's current reading — never compared with the new record's revision, as a re-read can change family (MediaMetadata 0.8.0 reads a PNG, WebP or GIF, which 0.7.1 called `unknown`, as its own family).
+  - Once per launch, `MetadataRefresher` shall re-read library rows whose record is older than its family's current reading (an absent revision counts as 0) and whose enrichment is otherwise current, from originals already local only (never downloading), writing only the metadata and the columns derived from it while the row's file signature is unchanged and its stored record is still older than its own family's current reading — never compared with the new record's revision, as a re-read can change family (a PNG, WebP or GIF that an older reader called `unknown` is now read as its own family).
   - Card and camera rows shall never be refreshed (ADR 0039).
   Example: Given launch, `fetchCatalog` loads roots and counts without decoding metadata; given visible tile details are fetched, `mediaTileDetails(for:)` reads no filename, best capture date, best format, full metadata, or metadata JSON; given video enrichment includes a duration, `mediaTileDetails(for:)` returns that nullable scalar for the visible tile; given metadata is round-tripped, scalar columns and `metadata_extra_json` preserve `AssetMetadata` values; given a HEIC whose rotation is only in `irot`, enrichment records orientation 6; given a catalog at v4 with library HEIF rows with and without orientation, a JPEG and a card HEIF, only the library HEIF without orientation loses its enrichment stamps.
   Implemented in: `OtosKit/Models/AssetMetadata.swift`, `OtosKit/Models/CatalogModels.swift`, `OtosKit/Stores/CatalogStorePersistence.swift`, `OtosKit/Stores/CatalogSchema.swift`, `OtosKit/Services/MediaEnricher.swift`, `OtosKit/Services/MetadataRefresher.swift`, `OtosKit/Stores/CatalogStore.swift`, `OtosKit/Stores/CatalogQueryGateway.swift`
@@ -2393,3 +2393,330 @@ Validates tag sits on a test that can fail.
   - Each video read shall log `op=metadata.videoExposure` with the read path and, for `phase=read`, the values and the read's transport reads; `phase=none` for a video that records none.
   Example: Given a generated clip recording 400, 800 and 600 lux, ISO 800 at 1/50 s and an F1.80 iris, its record holds 600 lux, ISO 800, F1.8, EV100 log2(1.8² × 50) − 3 and 3 samples; read as a camera item, it holds F1.8 and 0 samples; a record read before the library read exposure gains it when refreshed.
   Implemented in: `OtosKit/Models/AssetMetadata.swift`, `OtosKit/Services/MediaEnricher.swift`, `OtosKit/Services/CameraMetadataReader.swift`, `OtosKit/Services/MetadataRefresher.swift`
+
+## Media Metadata
+
+MediaMetadata is the byte parser under `MediaMetadata/` (ADR 0079). "The reader" is
+`MediaMetadataReader`; "a result" is the `MediaMetadataResult` it returns. Its tests are
+`MediaMetadata/Tests/MediaMetadataTests/`, run by `swift test --package-path MediaMetadata` on Linux
+and, through `script/test.sh`, on macOS.
+
+### Platform and boundary
+
+- **MM-001** `MediaMetadata/Sources/MediaMetadata` shall import `Foundation` and no other
+  module, as `script/guard-mediametadata-foundation-only.sh` checks in `script/check.sh` and CI.
+  ([ADR 0080](adr/0080-foundation-only-core.md)) [verified]
+  Example: Given `import ImageIO` added to a parser file, the guard fails; given only `import Foundation`, it passes.
+  Implemented in: `MediaMetadata/Package.swift`, `script/guard-mediametadata-foundation-only.sh`
+
+- **MM-048** The package shall build and pass its tests on macOS and on Linux, in Swift 6
+  language mode.
+  unverified: a property of the build, not a test; CI's MediaMetadata (Linux) job and the Xcode shards build and test it on
+  every pull request, and `Package.swift` sets the language mode.
+  Example: Given a pull request, CI's MediaMetadata (Linux) job and the Xcode shards build and test the package.
+  Implemented in: `MediaMetadata/Package.swift`
+
+- **MM-049** A byte source passed to `read(source:filenameHint:)` shall be used only during that
+  call and on the calling thread.
+  unverified: a contract the library keeps by construction (synchronous parsing, no stored
+  source); no test can observe a source escaping.
+  Example: Given a source passed to a read, the reader holds no reference to it once the call returns.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/MediaByteSource.swift`, `MediaMetadata/Sources/MediaMetadata/MediaMetadata.swift`
+
+### Outcomes and failure handling
+
+- **MM-002** If a source throws while a file is being read, or the file cannot be opened, then
+  the reader shall return `.readFailure` (`shouldRetry == true`), never `.parsed` with empty
+  fields. ([ADR 0083](adr/0083-definitive-versus-transient-outcomes.md)) [verified]
+  Example: Given a source that throws on its second read, the result is `.readFailure` with `shouldRetry` true and no fields.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/MediaMetadata.swift`, `MediaMetadata/Sources/MediaMetadata/MediaByteSource.swift`, `MediaMetadata/Sources/MediaMetadata/FileByteSource.swift`
+
+- **MM-003** If a source delivers fewer bytes than asked for a range inside its size, then the
+  reader shall treat the read as a transport failure; a range past the size returns `nil` (the
+  file ends), and a zero-length read is satisfied. [verified]
+  Example: Given a source that returns 10 bytes for a 64-byte range inside the file, the read is a transport failure; given a range past the end, the parser sees the file end.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/MeteredByteSource.swift`, `MediaMetadata/Sources/MediaMetadata/MediaByteSource.swift`
+
+- **MM-004** When the bytes carry no recognised signature, including an empty file, the reader
+  shall return `.unsupported`, which is definitive. [verified]
+  Example: Given an empty file or random bytes, the outcome is `.unsupported` and `shouldRetry` is false.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/MediaMetadata.swift`
+
+- **MM-005** The reader shall return byte-identical results whatever read granularity a source
+  uses, and its internal buffering shall not change any result. [verified]
+  Example: Given the same JPEG read one byte at a time and in 64 KB chunks, the two results are equal.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/MeteredByteSource.swift`, `MediaMetadata/Sources/MediaMetadata/CachingByteSource.swift`
+
+- **MM-006** If a file is malformed, truncated, nested too deep or random, then the parsers shall
+  return what they could read plus diagnostics, without crashing. [verified]
+  Example: Given a HEIF whose boxes nest past the depth cap, the reader returns its family and a diagnostic, and does not crash.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/TIFFMetadataParser.swift`, `MediaMetadata/Sources/MediaMetadata/ISOBMFFMetadataParser.swift`, `MediaMetadata/Sources/MediaMetadata/RIFFMetadataParser.swift`
+
+- **MM-007** When given a byte source, the reader shall return the same result as for the same
+  bytes read from a file URL; the filename hint shall set only the reported extension. [verified]
+  Example: Given a file read by URL and the same bytes read from memory with hint `a.jpg`, the results are equal but for the reported extension.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/MediaMetadata.swift`, `MediaMetadata/Sources/MediaMetadata/FileByteSource.swift`
+
+### Read cost
+
+- **MM-008** The reader shall report each read's cost: timing, the parsers' read count, the
+  source's transport read count and the unique bytes read. [verified]
+  Example: Given any read, `readCost` names its duration, parser reads, transport reads and unique bytes.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/MediaMetadataResult.swift`, `MediaMetadata/Sources/MediaMetadata/MeteredByteSource.swift`, `MediaMetadata/Sources/MediaMetadata/TransportCountingByteSource.swift`
+
+- **MM-009** The reader shall collapse a parse's many small reads into few transport reads, and
+  batch contiguous metadata tables such as TIFF IFD entries. [verified]
+  Example: Given a TIFF whose IFD holds 40 entries, the parser reads the table in one transport read.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/MeteredByteSource.swift`, `MediaMetadata/Sources/MediaMetadata/TIFFMetadataParser.swift`
+
+- **MM-010** Where a consumer wraps a source in `CachingByteSource`, the reader shall fetch
+  through it in the consumer's chunk size. ([ADR 0084](adr/0084-mechanism-here-policy-in-the-consumer.md)) [verified]
+  Example: Given a `CachingByteSource` with a 256 KB chunk, every transport read is a whole chunk.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/CachingByteSource.swift`
+
+- **MM-011** The parsers shall skip media payloads and metadata they do not report (AVI `movi`
+  lists, unused INFO and ID3 frames, unused QuickTime `mdta` values), and stop once the decisive
+  evidence is found. [verified]
+  Example: Given an AVI with a large `movi` list, the reader never reads its payload.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/RIFFMetadataParser.swift`, `MediaMetadata/Sources/MediaMetadata/ID3MetadataParser.swift`, `MediaMetadata/Sources/MediaMetadata/ISOBMFFMetadataParser.swift`
+
+### Format identity
+
+- **MM-012** When asked to identify a file, the reader shall read at most 12 bytes and report
+  only what they prove, agreeing with a full parse. [verified]
+  Example: Given `identify`, the reader reads at most 12 bytes and names the same family a full parse does.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/MediaMetadata.swift`
+
+- **MM-013** The reader shall decide a RIFF file's family from its form type: `AVI ` is AVI,
+  `WAVE` is WAV, `WEBP` is WebP, any other is unknown. [verified]
+  Example: Given a RIFF with form type `RMID`, the family is unknown; given `WEBP`, WebP.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/MediaMetadata.swift`, `MediaMetadata/Sources/MediaMetadata/RIFFMetadataParser.swift`
+
+- **MM-014** The reader shall name the file type from the bytes (an ISO brand, a signature),
+  never from the extension. [verified]
+  Example: Given a HEIC named `a.jpg`, the file type is HEIC.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/MediaMetadata.swift`, `MediaMetadata/Sources/MediaMetadata/MediaMetadataResult.swift`
+
+- **MM-015** The reader shall recognise DNG, CR2, ARW, NEF, PEF and SRW from IFD0 evidence alone,
+  never following a SubIFD, and never classify a TIFF embedded in Exif as RAW. [verified]
+  Example: Given an ARW whose SubIFD lies past the first 128 KB, it is RAW from IFD0 alone; given a JPEG whose Exif holds a TIFF, it is not RAW.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/TIFFMetadataParser.swift`
+
+- **MM-016** The reader shall report CR3 as a still, and recognise RAF, ORF and RW2 as stills
+  that stay `.unsupported`. [verified]
+  Example: Given a CR3, the kind is still; given a RAF, the outcome is `.unsupported` with the RAF type named.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/ISOBMFFMetadataParser.swift`, `MediaMetadata/Sources/MediaMetadata/MediaMetadata.swift`
+
+- **MM-017** `MediaFileType(fileExtension:)` shall fold each format's extension spellings into
+  one type with stable display names and raw values. [verified]
+  Example: Given `jpeg`, `JPG` and `jpe`, `MediaFileType(fileExtension:)` gives one type.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/MediaMetadataResult.swift`
+
+- **MM-018** The reader shall decide a file's kind from its structure: a video track makes a
+  movie, a primary image item or image-sequence track a still, a sound-only file audio.
+  [verified]
+  Example: Given an MP4 with a video track, the kind is movie; given an AVIF image sequence, still.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/ISOBMFFMetadataParser.swift`, `MediaMetadata/Sources/MediaMetadata/MediaMetadataResult.swift`
+
+### Timestamps
+
+- **MM-019** When a TIFF, JPEG or RAW file has Exif `DateTimeOriginal` with `OffsetTimeOriginal`,
+  the reader shall report it as `timestamps.original` with complete local components, the UTC
+  offset and the absolute instant. ([ADR 0082](adr/0082-timestamp-expression-apart-from-instants.md)) [verified]
+  Example: Given `DateTimeOriginal` 2023:03:24 14:20:04 with `OffsetTimeOriginal` -07:00, `timestamps.original` is that local time, offset -25200 s and its instant.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/TIFFMetadataParser.swift`, `MediaMetadata/Sources/MediaMetadata/MediaMetadataResult.swift`
+
+- **MM-020** When a timestamp has no UTC offset, the reader shall report it as `localFloating`,
+  with local components and no instant. [verified]
+  Example: Given `DateTimeOriginal` with no offset, the precision is `localFloating` and the instant is nil.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/TIFFMetadataParser.swift`, `MediaMetadata/Sources/MediaMetadata/MediaMetadataResult.swift`
+
+- **MM-021** The reader shall report GPS and QuickTime UTC epoch times as `absolute`, whose
+  `captureLocalComponents` is `nil`, and keep an explicit `+00:00` offset as `localWithOffset`.
+  [verified]
+  Example: Given a QuickTime `mvhd` creation time, it is `absolute` and its local components are nil.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/ISOBMFFMetadataParser.swift`, `MediaMetadata/Sources/MediaMetadata/MediaMetadataResult.swift`
+
+- **MM-022** Within one timestamp role, the reader shall prefer a capture-local candidate over a
+  UTC-anchored one. [verified]
+  Example: Given a role with an Exif local time and a GPS UTC time, the local one is reported.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/MediaMetadataResult.swift`
+
+- **MM-023** When a GoPro GPMF record carries a UTC epoch and a time zone, the reader shall derive
+  a `localWithOffset` time; an epoch alone stays `absolute`. [verified]
+  Example: Given a GoPro GPMF epoch with time zone +02:00, the time is `localWithOffset` at +7200 s.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/ISOBMFFMetadataParser.swift`
+
+- **MM-024** The reader shall offer two purpose-named selections, `captureWallClock` (naming,
+  days, timeline order) and `captureInstant` (comparison across zones), each with the role it
+  chose and a published precedence; absolute-only times never become a wall clock, and container
+  creation or TIFF modification time is never a capture time. ([ADR 0081](adr/0081-evidence-first-model-typed-public-projection.md)) [verified]
+  Example: Given only absolute times, `captureWallClock` is nil and `captureInstant` names its role.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/MediaMetadataResult.swift`
+
+- **MM-025** Timestamp roles shall round-trip through their raw values, and `CaptureTimestamps`
+  rebuilt from stored entries shall make the same selections. [verified]
+  Example: Given stored timestamp entries rebuilt into `CaptureTimestamps`, `captureWallClock` picks the same role it picked at the read.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/MediaMetadataResult.swift`
+
+- **MM-026** When Exif carries `SubSecTime*` digits, the reader shall report them on their own
+  role as written (padding dropped), for JPEG, TIFF, HEIF and PNG. [verified]
+  Example: Given `SubSecTimeOriginal` `461 `, the original's fraction digits are `461`.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/TIFFMetadataParser.swift`, `MediaMetadata/Sources/MediaMetadata/PNGMetadataParser.swift`
+
+- **MM-027** The reader shall report AVI `LIST.INFO` `ICRD`/`IDIT` dates (also nested in the
+  header list) and WAV `LIST.INFO` dates, moving past malformed ones. [verified]
+  Example: Given an AVI whose `ICRD` is malformed and `IDIT` valid, the `IDIT` date is reported.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/RIFFMetadataParser.swift`
+
+- **MM-028** The reader shall report ID3v2 `TDRC`, then `TDOR`, then legacy `TYER`/`TDAT`/`TIME`
+  dates, moving past malformed ones. [verified]
+  Example: Given an MP3 with `TDRC` and `TYER`, the `TDRC` date is reported.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/ID3MetadataParser.swift`
+
+- **MM-050** When a WAV file has a Broadcast Wave `bext` chunk, the reader shall report its
+  origination date and time as `timestamps.waveOrigination`. [verified]
+  Example: Given a WAV whose `bext` records 2024-05-01 10:00:00, `timestamps.waveOrigination` is that time.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/RIFFMetadataParser.swift`
+
+- **MM-029** The reader shall report QuickTime metadata dates and locations in MP4/MOV files,
+  whatever `skip`, `uuid` or unknown boxes precede them. [verified]
+  Example: Given an MP4 whose `moov` follows a `uuid` box, its QuickTime creation date and location are reported.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/ISOBMFFMetadataParser.swift`
+
+### Location, camera, geometry
+
+- **MM-030** The reader shall report each capture location as its own field by source (Exif GPS,
+  QuickTime, Sony NRTM), with no order and no single pick. [verified]
+  Example: Given a file with Exif GPS and a QuickTime location, both are reported, each with its source.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/MediaMetadataResult.swift`, `MediaMetadata/Sources/MediaMetadata/TIFFMetadataParser.swift`, `MediaMetadata/Sources/MediaMetadata/ISOBMFFMetadataParser.swift`
+
+- **MM-031** The reader shall report camera identity (make, model, lens, serial) from Exif,
+  QuickTime keys and Sony NRTM, and `nil` when the file names no device. [verified]
+  Example: Given Exif make Apple and model iPhone 12 Pro, the camera names them; given no device tags, the camera is nil.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/TIFFMetadataParser.swift`, `MediaMetadata/Sources/MediaMetadata/ISOBMFFMetadataParser.swift`
+
+- **MM-032** The reader shall report a movie's orientation from its track matrix, translating only
+  exact rotations and mirrors; a scaled or skewed matrix reports `nil`. [verified]
+  Example: Given a track matrix rotating 90°, the orientation is a quarter turn; given a scaled matrix, nil.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/ISOBMFFMetadataParser.swift`
+
+- **MM-033** The reader shall report a HEIF or AVIF primary item's orientation from `irot`/`imir`,
+  which wins over Exif orientation; transforms on other items are ignored. [verified]
+  Example: Given a HEIF primary item with `irot` 1 and Exif orientation 1, the `irot` turn is reported.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/ISOBMFFMetadataParser.swift`
+
+- **MM-034** The reader shall report the stored pixel size (Exif, HEIF `ispe`, track header) and a
+  display size with quarter turns applied. [verified]
+  Example: Given a 4032×3024 still turned a quarter, the display size is 3024×4032.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/MediaMetadataResult.swift`
+
+### Still-image containers
+
+- **MM-035** The reader shall identify and read PNG, GIF and WebP from their bytes, taking the
+  stored size from the container header (`IHDR`, `VP8X`/`VP8 `/`VP8L`, the logical screen) over
+  Exif dimensions. [verified]
+  Example: Given a PNG whose `IHDR` says 64×48 and Exif says 100×100, the stored size is 64×48.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/PNGMetadataParser.swift`, `MediaMetadata/Sources/MediaMetadata/GIFMetadataParser.swift`, `MediaMetadata/Sources/MediaMetadata/WebPMetadataParser.swift`
+
+- **MM-036** The reader shall read the Exif of a PNG `eXIf` chunk before `IDAT` and of a WebP
+  `EXIF` chunk, and read neither past the image data nor when the canvas says there is none.
+  [verified]
+  Example: Given a PNG with `eXIf` after `IDAT`, its Exif is not read.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/PNGMetadataParser.swift`, `MediaMetadata/Sources/MediaMetadata/WebPMetadataParser.swift`
+
+- **MM-037** If a still is truncated or its Exif is broken, then the reader shall keep the
+  container's family and whatever size it read. [verified]
+  Example: Given a PNG cut inside `IHDR`, the family stays PNG with no size and a diagnostic.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/StillImageResult.swift`, `MediaMetadata/Sources/MediaMetadata/PNGMetadataParser.swift`, `MediaMetadata/Sources/MediaMetadata/WebPMetadataParser.swift`
+
+### Video, exposure and maker notes
+
+- **MM-038** The reader shall report an AVI's duration, frame rate and codec from `avih`/`strh`.
+  [verified]
+  Example: Given an AVI whose `avih` gives 33,333 µs per frame, the frame rate is 30.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/RIFFMetadataParser.swift`
+
+- **MM-039** Video codec identifiers shall be stable strings that round-trip through
+  `VideoCodec(identifier:)`. [verified]
+  Example: Given `VideoCodec.hevc.identifier`, `VideoCodec(identifier:)` returns `.hevc`.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/MediaMetadataResult.swift`
+
+- **MM-040** The reader shall report a still's Exif exposure (shutter as written, f-number, ISO,
+  bias, focal length, flash, program, metering, white balance) for JPEG, TIFF, RAW, HEIF, PNG and
+  WebP, omitting unknown values. [verified]
+  Example: Given Exif 1/695 s at f/2, ISO 32, these are reported as written; given no flash tag, flash is nil.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/TIFFMetadataParser.swift`, `MediaMetadata/Sources/MediaMetadata/MediaMetadataResult.swift`
+
+- **MM-041** The reader shall report Apple's content identifier from a still's MakerNote and a
+  movie's QuickTime key, and none for other vendors or a truncated MakerNote. [verified]
+  Example: Given an Apple MakerNote with tag `0x0011`, the content identifier is reported; given a truncated MakerNote, none.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/TIFFMetadataParser.swift`, `MediaMetadata/Sources/MediaMetadata/ISOBMFFMetadataParser.swift`
+
+- **MM-042** The reader shall report Apple's burst identifier for a burst frame, and none
+  outside a burst. [verified]
+  Example: Given an Apple MakerNote with tag `0x000B`, the burst identifier is reported; given a single shot, none.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/TIFFMetadataParser.swift`
+
+- **MM-043** The reader shall report the levelling turn of an iPhone back-camera picture from its
+  gravity reading, and none for front-camera pictures, unknown cameras or a near-vertical camera.
+  [verified]
+  Example: Given an iPhone back-camera gravity reading tilted 3°, the levelling turn is reported; given a front-camera picture, none.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/TIFFMetadataParser.swift`, `MediaMetadata/Sources/MediaMetadata/MediaMetadataResult.swift`
+
+- **MM-044** The reader shall report a Sony continuous-drive frame's sequence number, and none for
+  a single shot, a bracket or another maker's file. [verified]
+  Example: Given a Sony frame 3 of a continuous burst, the frame number is 3; given a single shot, none.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/TIFFMetadataParser.swift`
+
+- **MM-045** The reader shall report a RAW file's embedded previews as byte ranges, largest
+  first, bounds-checked but never read. ([ADR 0084](adr/0084-mechanism-here-policy-in-the-consumer.md)) [verified]
+  Example: Given an ARW with two JPEG previews, both byte ranges are reported, largest first, and neither is read.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/TIFFMetadataParser.swift`, `MediaMetadata/Sources/MediaMetadata/StillImageResult.swift`
+
+- **MM-051** The reader shall report a video's log encoding — curve and, when the file names it,
+  gamut — from Apple's `logs` box in the first video track's sample entry and from Sony's NRTM
+  XML (`CaptureGammaEquation`, `CaptureColorPrimaries`), the sample entry's winning, and none for
+  HLG, standard gammas, an unknown identifier or another maker's file. [verified]
+  Example: Given an iPhone Apple Log clip, the curve is Apple Log; given HLG, none.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/LogEncoding.swift`, `MediaMetadata/Sources/MediaMetadata/ISOBMFFMetadataParser.swift`
+
+- **MM-052** Log curve and gamut identifiers shall be stable strings that round-trip through
+  `LogCurve(identifier:)` and `LogGamut(identifier:)`. [verified]
+  Example: Given `LogCurve.appleLog.identifier`, `LogCurve(identifier:)` returns `.appleLog`.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/LogEncoding.swift`
+
+- **MM-053** The reader shall report a video's exposure from SMPTE RDD 18 acquisition metadata in
+  its first `rtmd` track — the Lens Unit set's iris (none for a closed iris), the Camera Unit
+  set's ND, shutter (angle at the capture frame rate over time), master gain and ISO — as the
+  median over at most 64 samples (MM-055) spread evenly through the track, with EV100 computed per
+  frame.
+  [verified]
+  Example: Given a Sony clip whose `rtmd` samples record ISO 800 and a 180° shutter, the median of at most 64 samples is reported.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/VideoExposure.swift`, `MediaMetadata/Sources/MediaMetadata/ISOBMFFMetadataParser.swift`
+
+- **MM-054** The reader shall report Apple's per-frame scene illuminance (only with the milli-lux
+  data type) and the QuickTime camera keys for ISO, shutter time and iris from `mebx` timed
+  metadata, the clip-level keys filling what a frame does not record. [verified]
+  Example: Given an iPhone clip's `mebx` scene illuminance in milli-lux, the per-frame values are reported.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/TimedExposureMetadata.swift`, `MediaMetadata/Sources/MediaMetadata/VideoExposure.swift`
+
+- **MM-055** When a read is given an `exposureSampleLimit`, the reader shall read at most that many
+  timed-metadata samples per track (none for 0 or below), still reporting the clip-level keys.
+  ([ADR 0084](adr/0084-mechanism-here-policy-in-the-consumer.md)) [verified]
+  Example: Given `exposureSampleLimit` 0, no timed sample is read and the clip-level keys are still reported.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/VideoExposure.swift`, `MediaMetadata/Sources/MediaMetadata/MediaMetadata.swift`
+
+### Persistence and the real-media corpus
+
+- **MM-046** `extractionRevision(for:)` shall rise per container family whenever re-reading the
+  same bytes would report anything different, including a newly reported field.
+  ([ADR 0084](adr/0084-mechanism-here-policy-in-the-consumer.md)) [verified]
+  Example: Given a parser change that reports a new HEIF field, HEIF's revision rises and JPEG's does not.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/MediaMetadata.swift`
+
+- **MM-047** The reader's output for every real fixture present shall match the reviewed goldens
+  in `MediaMetadata/Tests/Fixtures/metadata-golden.json`; an absent downloadable fixture is skipped and an
+  absent committed one fails. [verified]
+  Example: Given every committed fixture, the reader matches `MediaMetadata/Tests/Fixtures/metadata-golden.json`; given an absent DJI download, it is skipped.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/MediaMetadata.swift`

@@ -46,4 +46,9 @@ for tool in swiftformat swiftlint; do
     echo "op=cloud.setup phase=toolFailed tool=$tool" >&2
   fi
 done
+# Swift for MediaMetadata's tests (ADR 0079): an ~800 MB download, so it runs in the
+# background and the session starts at once; `swift` is on PATH when the log says ready.
+mkdir -p "$ROOT_DIR/logs"
+nohup "$ROOT_DIR/script/cloud-swift.sh" > "$ROOT_DIR/logs/cloud-swift.log" 2>&1 &
+echo "op=cloud.setup phase=started tool=swift log=logs/cloud-swift.log"
 exit 0

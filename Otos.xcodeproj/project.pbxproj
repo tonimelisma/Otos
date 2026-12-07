@@ -257,7 +257,7 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				3BCB10052FEAFB0000010001 /* XCRemoteSwiftPackageReference "GRDB.swift" */,
-				3BCB10082FEAFB0000010001 /* XCRemoteSwiftPackageReference "MediaMetadata" */,
+				3BCB10082FEAFB0000010001 /* XCLocalSwiftPackageReference "MediaMetadata" */,
 				5A1E00000000000000000001 /* XCRemoteSwiftPackageReference "Sparkle" */,
 			);
 			preferredProjectObjectVersion = 77;
@@ -681,6 +681,13 @@
 		};
 /* End XCConfigurationList section */
 
+/* Begin XCLocalSwiftPackageReference section */
+		3BCB10082FEAFB0000010001 /* XCLocalSwiftPackageReference "MediaMetadata" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = MediaMetadata;
+		};
+/* End XCLocalSwiftPackageReference section */
+
 /* Begin XCRemoteSwiftPackageReference section */
 		3BCB10052FEAFB0000010001 /* XCRemoteSwiftPackageReference "GRDB.swift" */ = {
 			isa = XCRemoteSwiftPackageReference;
@@ -688,14 +695,6 @@
 			requirement = {
 				kind = upToNextMajorVersion;
 				minimumVersion = 7.11.0;
-			};
-		};
-		3BCB10082FEAFB0000010001 /* XCRemoteSwiftPackageReference "MediaMetadata" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/tonimelisma/MediaMetadata.git";
-			requirement = {
-				kind = upToNextMajorVersion;
-				minimumVersion = 0.9.12;
 			};
 		};
 		5A1E00000000000000000001 /* XCRemoteSwiftPackageReference "Sparkle" */ = {
@@ -711,7 +710,7 @@
 /* Begin XCSwiftPackageProductDependency section */
 		1C8F7A15A3DB3475BAFE398A /* MediaMetadata */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = 3BCB10082FEAFB0000010001 /* XCRemoteSwiftPackageReference "MediaMetadata" */;
+			package = 3BCB10082FEAFB0000010001 /* XCLocalSwiftPackageReference "MediaMetadata" */;
 			productName = MediaMetadata;
 		};
 		C818A507037575021CBE8CAA /* GRDB */ = {

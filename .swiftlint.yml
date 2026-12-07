@@ -1,12 +1,14 @@
 included:
   - Otos
   - OtosKit
+  - MediaMetadata
   - OtosTests
   - OtosUITests
 
 excluded:
   - build
   - DerivedData
+  - MediaMetadata/.build
   - OtosTests/Fixtures
 
 line_length:

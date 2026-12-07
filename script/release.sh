@@ -9,7 +9,8 @@
 # It publishes to GitHub, so it is never run on a Mac of its own.
 #
 # A release is made only when the app changed since the newest release: something under Otos/,
-# OtosKit/, Otos.xcodeproj/ or Config/. It is `v<x.y.z>`, the next version of the project's
+# OtosKit/, Otos.xcodeproj/ or Config/, or MediaMetadata's sources or manifest, which the app
+# compiles (its tests and fixtures are not in the app). It is `v<x.y.z>`, the next version of the project's
 # MARKETING_VERSION series (script/release-version.sh), with CFBundleVersion the commit count,
 # the number Sparkle compares. It holds the disk image a person installs from (`Otos.dmg`), the
 # app's Sparkle archive, its symbols and the feed that names it (`script/appcast.sh`). It is
@@ -48,7 +49,7 @@ if [[ -n "$(git -C "$ROOT_DIR" status --porcelain)" ]]; then
 fi
 SHA="$(git -C "$ROOT_DIR" rev-parse HEAD)"
 BUILD="$(git -C "$ROOT_DIR" rev-list --count HEAD)"
-APP_PATHS=(Otos OtosKit Otos.xcodeproj Config)
+APP_PATHS=(Otos OtosKit Otos.xcodeproj Config MediaMetadata/Sources MediaMetadata/Package.swift)
 
 # The newest release, and whether this commit changes the app it holds. The release workflow
 # runs one at a time, so no other release is made while this one decides.
