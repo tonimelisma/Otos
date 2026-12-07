@@ -126,8 +126,8 @@ for image in plistlib.loads(sys.stdin.buffer.read()).get("images", []):
 # Whether a volume's server is refused: <server uid> <server path> <account uid>. A volume
 # lives only as long as the process serving its image. A sparse image (`-type SPARSE`) is
 # served by a `diskimages-helper` of the account's own user, outside launchd; when it ends,
-# the volume vanishes with it, ejected by nobody (issue #5,
-# docs/research/2026-12-07-the-sandbox-volume-and-its-server.md). A sparse bundle attached by
+# the volume vanishes with it, ejected by nobody
+# (docs/research/2026-12-07-the-sandbox-volume-and-its-server.md). A sparse bundle attached by
 # `diskutil image attach` is served by launchd's `diskimagesiod` daemon. Prints the refusal
 # and returns 0 when refused.
 server_refusal() {
