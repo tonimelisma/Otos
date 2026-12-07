@@ -1,4 +1,6 @@
 import CoreGraphics
+import CoreML
+import Darwin
 import Foundation
 import ImageIO
 @testable import OtosKit
@@ -51,6 +53,68 @@ struct SearchModelTests {
             let embedding = try model.embedding(of: tokenizer.tokenIDs(for: text))
             #expect(embedding.count == SearchEmbedding.dimensions)
             #expect(Self.cosine(embedding, expected) > 0.99, "\(text)")
+        }
+    }
+
+    // Validates: ENR-027
+    /// The text tower computes in 16 bits, so the program Core ML's CPU path maps for it is half
+    /// what a 32-bit one would be: that is what macOS drops under pressure and a first search
+    /// reads back (`docs/research/2026-12-06-the-first-search-on-a-new-library.md`).
+    @Test(.testScope) func theTextTowersProgramIsMappedAtSixteenBits() throws {
+        // A copy at a path of its own: Core ML maps one program per compiled model and process,
+        // shared by every instance, so no other test's tower shares this one's.
+        let source = try #require(BundledModel.url(named: "SigLIP2Text", in: Self.bundle))
+        let copy = try makeTestDirectory().appending(path: "SigLIP2Text.mlmodelc", directoryHint: .isDirectory)
+        try FileManager.default.copyItem(at: source, to: copy)
+        // The bundle's files are read-only; the copy is made writable so the test directory can
+        // be removed.
+        for item in try FileManager.default.subpathsOfDirectory(atPath: copy.path) + [""] {
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: copy.appending(path: item).path)
+        }
+        let configuration = MLModelConfiguration()
+        configuration.computeUnits = SearchEmbedding.computeUnits
+        let shape = [1, SearchTextTokenizer.contextLength, SearchEmbedding.dimensions].map { NSNumber(value: $0) }
+        let tokens = try MLMultiArray(shape: shape, dataType: .float32)
+        let input = try MLDictionaryFeatureProvider(dictionary: ["tokens": MLFeatureValue(multiArray: tokens)])
+        let before = Self.mappedPrograms()
+        var model: MLModel? = try MLModel(contentsOf: copy, configuration: configuration)
+        _ = try model?.prediction(from: input)
+        let loaded = Self.mappedPrograms()
+        model = nil
+        let released = Self.mappedPrograms()
+        // The copy's own regions: mapped by its load and gone with it.
+        let tower = loaded.filter { before[$0.key] == nil && released[$0.key] == nil }
+        let bytes = tower.values.reduce(0, +)
+        #expect(!tower.isEmpty, "no compiled program was mapped for the text tower")
+        #expect(bytes <= Self.textTowerProgramBoundBytes, "the text tower maps \(bytes / 1_000_000) MB")
+    }
+
+    /// The text tower's program at 16 bits maps 171.5 MB; at 32 bits, 342.9 MB (measured).
+    static let textTowerProgramBoundBytes: UInt64 = 180_000_000
+
+    /// This process's regions mapped from a compiled Core ML CPU program (`.bnnsir`), by
+    /// start address, with their sizes.
+    static func mappedPrograms() -> [mach_vm_address_t: UInt64] {
+        var regions: [mach_vm_address_t: UInt64] = [:]
+        var address: mach_vm_address_t = 0
+        var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        while true {
+            var size: mach_vm_size_t = 0
+            var info = vm_region_basic_info_data_64_t()
+            var count = mach_msg_type_number_t(MemoryLayout<vm_region_basic_info_data_64_t>.size / MemoryLayout<Int32>.size)
+            var object: mach_port_t = 0
+            let result = withUnsafeMutablePointer(to: &info) {
+                $0.withMemoryRebound(to: Int32.self, capacity: Int(count)) {
+                    mach_vm_region(mach_task_self_, &address, &size, VM_REGION_BASIC_INFO_64, $0, &count, &object)
+                }
+            }
+            guard result == KERN_SUCCESS else { return regions }
+            if proc_regionfilename(getpid(), address, &path, UInt32(path.count)) > 0,
+               String(decoding: path.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self).hasSuffix(".bnnsir")
+            {
+                regions[address] = size
+            }
+            address += size
         }
     }
 

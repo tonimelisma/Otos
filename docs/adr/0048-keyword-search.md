@@ -69,8 +69,12 @@ languages, every result judged.
   The positional embedding stays at full precision: it is one (1, 256, 768) tensor, so
   "per channel" gives it a single scale, and quantized it alone moved embeddings to cosine
   0.91 against full precision. Kept, the tower matches at 0.9994.
-- **Text tower:** `SigLIP2Text.mlpackage`, 8-bit weights, 87 MB, from the token embeddings
-  on. The 256,000 × 768 token table is 197M of the tower's 282M weights. It ships as four
+- **Text tower:** `SigLIP2Text.mlpackage`, 8-bit weights computed in Float16, 86 MB, from
+  the token embeddings on. Core ML's CPU path compiles it to a program of 172 MB; computed in
+  Float32 it was 343 MB, which macOS drops under pressure and a first search on a new library
+  reads back (`docs/research/2026-12-06-the-first-search-on-a-new-library.md`). Over the 2,682
+  tokenizer strings, Float16 compute moved embeddings to a minimum cosine of 0.998 against
+  Float32. The 256,000 × 768 token table is 197M of the tower's 282M weights. It ships as four
   int8 files of 64,000 rows with per-row scales, so no file reaches GitHub's 100 MB limit.
   They are memory-mapped, and a query reads only its own rows.
 - **Tokenizer:** Gemma's BPE, in Swift (`SearchTextTokenizer`). It matches open_clip's ids
@@ -440,9 +444,10 @@ against 77.3, 85 in English for both), and every asset has one.
       types it, still pays the page-in inside its first search; only a person who types
       slower than the warm-up gains. The tour reports both
       (`script/scorecard.sh --search-after-warm`). On a brand-new library, whose words
-      answer has nothing to match yet, that page-in is the first search's whole wait: Core
-      ML's CPU program for the tower maps 327 MB from its 87 MB of 8-bit weights, and reading
-      it back took 1,317 ms on the reference library
+      answer has nothing to match yet, that page-in is the first search's whole wait: computed
+      in Float32, Core ML's CPU program for the tower mapped 343 MB from its 87 MB of 8-bit
+      weights, and reading it back took 1,317 ms on the reference library. The tower computes
+      in Float16, so the program is 172 MB
       (`docs/research/2026-12-06-the-first-search-on-a-new-library.md`).
   - A blur cancels nothing, and a query with no intent before it is answered as before.
   - **The same preparation runs without the intent**, so the first query is quick even when

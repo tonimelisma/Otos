@@ -36,14 +36,35 @@ A probe (a command-line tool, not committed) loaded the shipped `SigLIP2Text.mlp
 | `.cpuOnly`, `specializationStrategy = .fastPrediction` | 9 ms (compiled earlier) | 40 ms |
 | `.cpuAndNeuralEngine` | 0.72 s | 37 ms |
 
-Each one maps the same compiled program, `com.apple.e5rt.e5bundlecache/…/main_bnns/bnns_program.bnnsir`, at 327 MB. Core ML's CPU path expands the 87 MB of int8 weights into a program almost four times larger. Its pages are clean and file-backed, so macOS evicts them under pressure, and nothing in the process keeps them (wiring them was rejected in ADR 0048).
+Each one maps the same compiled program, `com.apple.e5rt.e5bundlecache/…/main_bnns/bnns_program.bnnsir`, at 343 MB (`vmmap`'s 327M). Core ML's CPU path expands the 87 MB of int8 weights into a program almost four times larger. Its pages are clean and file-backed, so macOS evicts them under pressure, and nothing in the process keeps them (wiring them was rejected in ADR 0048).
 
 ## Conclusion
 
 - **The miss is the tower's runtime size.** The first search waits for 343 MB to be read back whenever macOS has dropped the tower and the words answer has nothing yet. On a 16 GB Mac doing a new library's enrichment, that is every time.
-- **The candidate fix is a smaller runtime form of the same tower.** For example, weights that the CPU program keeps at 16 bits rather than expanding them, so less is read back. It needs the tower converted again (coremltools) and checked against the search evaluation (ADR 0048) before it ships.
+- **The fix is a smaller runtime form of the same tower** (below): the same 8-bit weights, computed in Float16.
 - **Nothing in Otos's own scheduling closes it.** Preparing the tower later or warming it again on a cadence would put time in place of a fact (ADR 0033), and keeping its pages wired was rejected.
 - Not settled here: why one reading of the text reader's first session ended its session (`e5rtError … 13`) in this tour, a new process on a fresh sandbox home. Its next session read normally.
+
+## The fix: the same tower, computed in Float16
+
+The shipped package was converted again with coremltools 9.0, offline, from its own program: the same 8-bit weights, with `compute_precision=FLOAT16` (and macOS 15 as the minimum target, as before). A second variant, the weights decompressed to Float16, was also converted and lost: its package doubled to 172 MB and its program mapped the same 171.5 MB.
+
+| tower | package | program mapped | prediction (warm) |
+| --- | --- | --- | --- |
+| shipped: 8-bit weights, Float32 compute | 86.4 MB | 342.9 MB | 12.5 ms |
+| 8-bit weights, Float16 compute | 86.0 MB | 171.5 MB | 7.2 ms |
+
+The program sizes are what the test process maps for the tower (`SearchModelTests/theTextTowersProgramIsMappedAtSixteenBits`, which holds the bound at 180 MB).
+
+Its embeddings against the shipped tower's, through the shipped tokenizer and token table:
+
+- over the 2,682 strings of `tokenizer-reference.tsv` (17 languages): cosine minimum 0.998062, 1st percentile 0.999696, mean 0.999936;
+- against the full-precision reference embeddings (`text-embeddings.json`): `golden gate bridge` 0.99951 shipped, 0.99943 Float16; `koira` 0.99955 and 0.99951. All four reference strings stay above `SearchModelTests/theTextPathReproducesFullPrecision`'s 0.99;
+- each string's ten nearest neighbours among the 2,682: 97.7% the same on average, and the nearest the same for 94.5%.
+
+The image tower is unchanged, so no stored embedding goes stale (`SearchEmbedding.revision` stays 3).
+
+One tour of this change on the reference library (`script/scorecard.sh --tour --dev --optimized --seed 160000 --seed-media small`, scorecard `20261207T075159Z`): the first search's results came in 336 ms (`search.firstResultsMs`, target 1,000), against 1,383–1,813 ms on the five tours before it. In this tour macOS kept the program: the focus warm-up read 0 MB in 14 ms (`op=search.tower phase=warmed diskReadMB=0`), where the tour above read back 343 MB in 1,317 ms. One tour does not say how often macOS drops the smaller program; when it does, half as much is read back. The weekly run measures it again.
 
 ## Sources
 
