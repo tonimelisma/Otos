@@ -26,7 +26,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MARKER=".otos-sandbox-library"
 FILES=".otos-sandbox-library-files"
-IMAGE=".otos-sandbox-library.sparseimage"
+IMAGE=".otos-sandbox-library.sparsebundle"
 MOUNT_NAME="TourLibrary"
 LIBRARY_NAME="Photos"
 
@@ -34,8 +34,9 @@ usage() {
   cat <<'EOF'
 usage:
   script/sandbox-library.sh create --home <dir> --count <photos> [--videos <n>] [--media camera|small]
-      Makes <dir> (it must not exist), a sparse APFS image inside it mounted at
-      <dir>/TourLibrary without Finder seeing it, and <photos> generated photos (some with
+      Makes <dir> (it must not exist), a sparse APFS bundle inside it mounted at
+      <dir>/TourLibrary without Finder seeing it and served by the system's disk image
+      daemon (a volume served by a process of the account's own user is refused), and <photos> generated photos (some with
       words, some skies, a few near-duplicates, some with GPS) and <n> short videos,
       landscape and portrait 9:16 in turn (default 2), in <dir>/TourLibrary/Photos. Prints
       the environment the dev build needs.
@@ -52,7 +53,8 @@ usage:
       reported and left mounted.
   script/sandbox-library.sh self-test
       Checks what a refused volume reports (the tool, its exit status and its stderr)
-      against a stand-in for the tool; runs anywhere, without hdiutil or a disk image.
+      against a stand-in for the tool, and which volume servers are refused; runs anywhere,
+      without hdiutil or a disk image.
 EOF
 }
 
@@ -107,6 +109,37 @@ mounted() {
   /sbin/mount | /usr/bin/grep -qF " on $1 ("
 }
 
+# The process that serves an attached image, as "<uid> <path>", read from `hdiutil info`
+# (`hdid-pid`); nothing when no attached image has that path.
+volume_server() {
+  local pid
+  pid="$(/usr/bin/hdiutil info -plist | /usr/bin/python3 -I -c '
+import plistlib, sys
+for image in plistlib.loads(sys.stdin.buffer.read()).get("images", []):
+    if image.get("image-path") == sys.argv[1] and "hdid-pid" in image:
+        print(image["hdid-pid"])
+        break
+' "$1")"
+  [[ -n "$pid" ]] && /bin/ps -o uid=,comm= -p "$pid"
+}
+
+# Whether a volume's server is refused: <server uid> <server path> <account uid>. A volume
+# lives only as long as the process serving its image. A sparse image (`-type SPARSE`) is
+# served by a `diskimages-helper` of the account's own user, outside launchd; when it ends,
+# the volume vanishes with it, ejected by nobody (issue #5,
+# docs/research/2026-12-07-the-sandbox-volume-and-its-server.md). A sparse bundle attached by
+# `diskutil image attach` is served by launchd's `diskimagesiod` daemon. Prints the refusal
+# and returns 0 when refused.
+server_refusal() {
+  if [[ -z "$1" ]]; then
+    echo "reason=volumeServerUnknown"
+  elif [[ "$1" == "$3" ]]; then
+    echo "reason=volumeServedByAccountProcess server=$(basename "$2") serverUid=$1"
+  else
+    return 1
+  fi
+}
+
 create() {
   require_home
   [[ "$COUNT" =~ ^[0-9]+$ && "$COUNT" -gt 0 ]] || { echo "--count <photos> is required" >&2; exit 2; }
@@ -139,18 +172,25 @@ create() {
   } > "$HOME_DIR/$MARKER"
   : > "$HOME_DIR/$FILES"
   # Room for every file (two megabytes a camera photo; a small one fills one 4 KB block, a
-  # sign with words a few, plus its folder's share); a sparse image takes only what is written.
+  # sign with words a few, plus its folder's share); a sparse bundle takes only what is written.
   local size_mb=$(( COUNT * 2 + VIDEOS * 4 + 256 ))
   [[ "$MEDIA" == small ]] && size_mb=$(( COUNT / 50 + VIDEOS * 4 + 256 ))
   mkdir -p "$mount"
   # Not `-quiet`: it silences hdiutil's error too, and the refusal reports what it said.
-  if ! volume_step hdiutil /usr/bin/hdiutil create -type SPARSE -fs APFS -volname OtosTourLibrary -size "${size_mb}m" "$image" >/dev/null \
+  if ! volume_step hdiutil /usr/bin/hdiutil create -type SPARSEBUNDLE -fs APFS -volname OtosTourLibrary -size "${size_mb}m" "$image" >/dev/null \
     || ! volume_step diskutil /usr/sbin/diskutil image attach --mountOptions nobrowse --mountPoint "$mount" "$image" >/dev/null; then
     echo "op=sandboxLibrary.create phase=refused reason=noVolume $VOLUME_FAILURE — hdiutil or diskutil could not make the library's volume (the agent sandbox cannot run them: run unsandboxed or as a person). Without a volume of its own no act step can keep its files out of the account's Trash." >&2
     destroy_quietly
     exit 1
   fi
   mounted "$mount" || { echo "op=sandboxLibrary.create phase=refused reason=notMounted mount=$mount" >&2; destroy_quietly; exit 1; }
+  local server_uid="" server_path="" refusal
+  read -r server_uid server_path <<< "$(volume_server "$image")" || true
+  if refusal="$(server_refusal "$server_uid" "$server_path" "$(/usr/bin/id -u)")"; then
+    echo "op=sandboxLibrary.create phase=refused $refusal image=$image — the volume would last only as long as that process" >&2
+    destroy_quietly
+    exit 1
+  fi
   mkdir -p "$library"
   local generator="$HOME_DIR/.otos-sandbox-library-media"
   /usr/bin/xcrun swiftc -O -suppress-warnings "$ROOT_DIR/script/sandbox-library-media.swift" -o "$generator"
@@ -161,7 +201,7 @@ create() {
   local made library_kb
   made="$(/usr/bin/wc -l < "$HOME_DIR/$FILES" | tr -d ' ')"
   library_kb="$(/usr/bin/du -sk "$library" | /usr/bin/awk '{print $1}')"
-  echo "op=sandboxLibrary.create phase=finish home=$HOME_DIR library=$library files=$made media=$MEDIA seconds=$((SECONDS - started)) libraryMB=$((library_kb / 1024)) prefix=$prefix"
+  echo "op=sandboxLibrary.create phase=finish home=$HOME_DIR library=$library files=$made media=$MEDIA seconds=$((SECONDS - started)) libraryMB=$((library_kb / 1024)) prefix=$prefix server=$(basename "$server_path") serverUid=$server_uid"
   echo "env CFFIXED_USER_HOME=$HOME_DIR HOME=$HOME_DIR OTOS_SANDBOX_LIBRARY=$library"
 }
 
@@ -206,7 +246,7 @@ destroy() {
   local trash_status=0
   check_trash || trash_status=$?
   detach_volume
-  rm -f "$IMAGE_PATH"
+  rm -rf "$IMAGE_PATH"
   rm -rf "$HOME_DIR"
   if [[ -e "$HOME_DIR" ]]; then
     echo "op=sandboxLibrary.destroy phase=failed reason=homeRemains home=$HOME_DIR" >&2
@@ -234,7 +274,23 @@ self_test() {
     echo "op=sandboxLibrary.selfTest phase=fail reason=successReported got=$VOLUME_FAILURE" >&2
     exit 1
   fi
-  echo "op=sandboxLibrary.selfTest phase=pass cases=2"
+  # The volume's server: a process of the account's own user is refused and named; the system's
+  # disk image daemon is not.
+  local refusal
+  if ! refusal="$(server_refusal 501 /System/Library/PrivateFrameworks/DiskImages.framework/Resources/diskimages-helper 501)" \
+    || [[ "$refusal" != "reason=volumeServedByAccountProcess server=diskimages-helper serverUid=501" ]]; then
+    echo "op=sandboxLibrary.selfTest phase=fail reason=accountServerAccepted got=$refusal" >&2
+    exit 1
+  fi
+  if refusal="$(server_refusal 245 /usr/libexec/diskimagesiod 501)"; then
+    echo "op=sandboxLibrary.selfTest phase=fail reason=daemonRefused got=$refusal" >&2
+    exit 1
+  fi
+  if ! refusal="$(server_refusal "" "" 501)" || [[ "$refusal" != "reason=volumeServerUnknown" ]]; then
+    echo "op=sandboxLibrary.selfTest phase=fail reason=unknownServerAccepted got=$refusal" >&2
+    exit 1
+  fi
+  echo "op=sandboxLibrary.selfTest phase=pass cases=5"
 }
 
 case "$COMMAND" in
