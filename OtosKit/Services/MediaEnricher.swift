@@ -974,6 +974,7 @@ nonisolated struct MediaEnricher {
             videoCodec: result.video?.codec?.identifier,
             contentIdentifier: result.contentIdentifier,
             burstIdentifier: result.burstIdentifier,
+            captureRequestIdentifier: result.captureRequestIdentifier,
             continuousShootingFrame: result.continuousShootingFrame,
             exposure: result.exposure.map(ExposureRecord.init),
             logEncoding: result.video?.logEncoding.map(LogEncodingRecord.init),

@@ -206,13 +206,13 @@ final class RawAndFileTypeTests: XCTestCase {
 
     // Validates: MM-046
     func testRevisionsMoveOnlyForTheFamiliesThatChanged() {
-        XCTAssertEqual(MediaMetadataReader.extractionRevision(for: .tiff), 3, "Continuous-shooting frame (0.9.5)")
-        XCTAssertEqual(MediaMetadataReader.extractionRevision(for: .jpeg), 3, "Continuous-shooting frame (0.9.5)")
-        XCTAssertEqual(MediaMetadataReader.extractionRevision(for: .heif), 4, "Continuous-shooting frame (0.9.5)")
+        XCTAssertEqual(MediaMetadataReader.extractionRevision(for: .tiff), 4, "Capture request identifier")
+        XCTAssertEqual(MediaMetadataReader.extractionRevision(for: .jpeg), 4, "Capture request identifier")
+        XCTAssertEqual(MediaMetadataReader.extractionRevision(for: .heif), 5, "Capture request identifier")
         XCTAssertEqual(MediaMetadataReader.extractionRevision(for: .isoBMFF), 5, "Video exposure (0.9.12)")
         XCTAssertEqual(MediaMetadataReader.extractionRevision(for: .unknown), 2, "PNG, WebP and GIF left it (0.8.0)")
-        XCTAssertEqual(MediaMetadataReader.extractionRevision(for: .png), 3, "Continuous-shooting frame (0.9.5)")
-        XCTAssertEqual(MediaMetadataReader.extractionRevision(for: .webp), 3, "Continuous-shooting frame (0.9.5)")
+        XCTAssertEqual(MediaMetadataReader.extractionRevision(for: .png), 4, "Capture request identifier")
+        XCTAssertEqual(MediaMetadataReader.extractionRevision(for: .webp), 4, "Capture request identifier")
         XCTAssertEqual(MediaMetadataReader.extractionRevision(for: .gif), 0)
         XCTAssertEqual(MediaMetadataReader.extractionRevision(for: .riffAVI), 0)
         XCTAssertEqual(

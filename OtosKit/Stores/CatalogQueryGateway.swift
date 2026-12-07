@@ -64,7 +64,7 @@ nonisolated enum CatalogQueryGateway {
         // reaches it, so no copy of every row is made first, and the order is built in mapped
         // regions (`MappedArrayBuilder`).
         let likedColumn = scope.requiresLocation ? 5 : 3
-        let burstColumn: Int? = clause.seek != nil ? likedColumn + (scope.isAnniversary ? 1 : 0) : nil
+        let seedsColumn: Int? = clause.seek != nil ? likedColumn + (scope.isAnniversary ? 1 : 0) : nil
         return try MappedArrayBuilder.collect(Row.fetchCursor(
             db,
             sql: query.sql,
@@ -84,7 +84,7 @@ nonisolated enum CatalogQueryGateway {
                 captureLocalTime: (row[2] as Double?).map(CaptureLocalTime.init(seconds:)),
                 coordinate: coordinate,
                 isLiked: scope.isAnniversary ? row[likedColumn] : false,
-                burstIdentifier: burstColumn.flatMap { row[$0] }
+                seeds: seedsColumn.map { PhotoStackSQL.Seeds(row, at: $0) } ?? PhotoStackSQL.Seeds()
             )
         }
     }
@@ -133,9 +133,9 @@ nonisolated enum CatalogQueryGateway {
         let coordinate: PlaceCoordinate?
         /// Read only for On This Day, which puts a day's Liked photos first.
         var isLiked = false
-        /// The burst a still carries, read only for a narrow scope, whose stacks are built from
-        /// its rows (`PhotoStackSQL.build(rootPaths:holding:pairing:db:)`).
-        var burstIdentifier: String?
+        /// The burst and capture request a still carries, read only for a narrow scope, whose
+        /// stacks are built from its rows (`PhotoStackSQL.build(rootPaths:holding:pairing:db:)`).
+        var seeds = PhotoStackSQL.Seeds()
     }
 
     /// `db` is the read's own transaction: a scope with a date dimension decides its
@@ -187,17 +187,15 @@ nonisolated enum CatalogQueryGateway {
         let captureColumn = descriptor.effectiveSort.field == .bestDate ? "media_asset.best_capture_local" : "NULL"
         // Read by position in `fetchOrderedAssetIDRows`: keep this column order.
         let likedColumn = scope.isAnniversary ? ", media_asset.media_choice = 'liked' AS is_liked" : ""
-        // A sought scope's stacks are built from its rows, so its rows carry their stills' bursts.
-        let burstColumn = scopeClause.seek != nil
-            ? ", CASE WHEN media_asset.best_kind IN ('raw', 'image') THEN media_asset.burst_identifier END"
-            : ""
+        // A sought scope's stacks are built from its rows, so its rows carry their stills' seeds.
+        let seedsColumns = scopeClause.seek != nil ? ", \(PhotoStackSQL.Seeds.columns(of: "media_asset"))" : ""
         // A wide scope walks the order's index, which hands its rows over in order. A narrow
         // scope seeks its own rows and sorts the few it finds: walking the order index for them
         // reads every row of the catalog (`ScopeClause.Seek`). So does a wide scope filtered to
         // chosen rows (`ChosenRowsSQL`).
         return SQLQuery(
             sql: """
-            SELECT media_asset.library_root_id, media_asset.relative_path, \(captureColumn)\(locationColumns)\(likedColumn)\(burstColumn)
+            SELECT media_asset.library_root_id, media_asset.relative_path, \(captureColumn)\(locationColumns)\(likedColumn)\(seedsColumns)
             FROM \(from)
             WHERE \(scopeClause.sql)\(filterSQL)
             ORDER BY \(order.orderBy)
@@ -637,10 +635,10 @@ nonisolated enum CatalogQueryGateway {
     """
 
     /// The rows of the batches the argument names (a JSON array of batch milliseconds), newest
-    /// batch first: the index carries the batch, the root and the path; the burst identifier,
-    /// for the batches' stacks, is the one column read from the row.
+    /// batch first: the index carries the batch, the root and the path; the stack seeds, for
+    /// the batches' stacks, are the columns read from the row.
     static let importBatchRowsSQL = """
-    SELECT import_batch_unix_ms, library_root_id, relative_path, burst_identifier
+    SELECT import_batch_unix_ms, library_root_id, relative_path, \(PhotoStackSQL.Seeds.columns(of: "media_asset"))
     FROM media_asset INDEXED BY idx_media_asset_import_batch
     WHERE import_batch_unix_ms IN (SELECT value FROM json_each(?))
       AND \(importBatchRowTest)
@@ -673,7 +671,7 @@ nonisolated enum CatalogQueryGateway {
                 captureLocalTime: nil,
                 coordinate: nil
             )
-            assetRow.burstIdentifier = row[3]
+            assetRow.seeds = PhotoStackSQL.Seeds(row, at: 3)
             rowsByBatch[ImportBatchID(unixMilliseconds: row[0]), default: []].append(assetRow)
         }
         var held: [OrderedAssetIDRow] = []
@@ -913,10 +911,10 @@ nonisolated enum PersonPhotoSQL {
         }
         let captureColumn = sort.field == .bestDate ? "media_asset.best_capture_local" : "NULL"
         // Read by position in `fetchOrderedAssetIDRows`, as the other order reads are: the key,
-        // the capture time, the still's burst; the order's keys follow.
+        // the capture time, the still's stack seeds; the order's keys follow.
         let columns = """
         media_asset.library_root_id AS library_root_id, media_asset.relative_path AS relative_path, \(captureColumn), \
-        CASE WHEN media_asset.best_kind IN ('raw', 'image') THEN media_asset.burst_identifier END, \(keys.columns)
+        \(PhotoStackSQL.Seeds.columns(of: "media_asset")), \(keys.columns)
         """
         var arguments = keys.arguments + clause.arguments + filter.arguments + [person.rawValue]
         arguments += keys.arguments + [person.rawValue, person.rawValue] + clause.arguments + filter.arguments
@@ -1179,6 +1177,38 @@ nonisolated enum PhotoStackSQL {
     /// (`CatalogQueryGateway.filterOptionRowsQuery`).
     static let candidateIndexName = "idx_media_asset_stack_candidate"
 
+    /// The rows carrying a capture request identifier, by root and identifier, with the kind
+    /// and presence a candidate read tests (v91).
+    static let captureRequestIndexName = "idx_media_asset_capture_request"
+
+    /// What joins a row's still to a stack beyond its folder (ADR 0052): the burst and the
+    /// capture request it carries; a video carries neither. A narrow read's stacks are built
+    /// from its rows (`build(rootPaths:holding:pairing:db:)`), so every read of rows that are
+    /// judged by their stacks selects `columns(of:)` and reads them with `init(_:at:)`.
+    struct Seeds: Equatable, Sendable {
+        var burst: String?
+        var request: String?
+
+        init(burst: String? = nil, request: String? = nil) {
+            self.burst = burst
+            self.request = request
+        }
+
+        /// The row's two columns from `row`'s position `index` on.
+        init(_ row: Row, at index: Int) {
+            burst = row[index]
+            request = row[index + 1]
+        }
+
+        /// The two columns, in `init(_:at:)`'s order, of the row `table` names.
+        static func columns(of table: String) -> String {
+            """
+            CASE WHEN \(table).best_kind IN ('raw', 'image') THEN \(table).burst_identifier END, \
+            CASE WHEN \(table).best_kind IN ('raw', 'image') THEN \(table).capture_request_identifier END
+            """
+        }
+    }
+
     /// The most rows a sought order builds only its own rows' stacks for. Past it, the rows'
     /// folders hold about every candidate of the roots and their build costs more than every
     /// stack's: on a generated catalog of the reference shape, warm, 174 ms against 177 for a
@@ -1231,11 +1261,12 @@ nonisolated enum PhotoStackSQL {
     }
 
     /// The stacks that hold one of `rows` (`Span.rows`), in the caller's read, after the rows.
-    /// A pair is two files of one folder and a burst is its frames' identifier within a root,
-    /// so every such stack is built whole from the candidates of the rows' folders that hold
-    /// a RAW, the stills of the bursts the rows and those candidates carry, and the candidates
-    /// of those stills' folders that hold a RAW; a stack the rule builds there that holds none
-    /// of the rows may be partial, so it is left out. Every candidate of every root was 25,700
+    /// A pair is two files of one folder, and a shutter press and a burst are their files'
+    /// identifier within a root, so every such stack is built whole from the candidates of
+    /// the rows' folders that hold a RAW, the stills of the requests and bursts the rows and
+    /// those stills carry, and the candidates of those stills' folders that hold a RAW
+    /// (`scopedCandidateQuery`); a stack the rule builds there that holds none of the rows may
+    /// be partial, so it is left out. Every candidate of every root was 25,700
     /// rows for a batch of two, read in 2–7 s on the loaded test Mac
     /// (`docs/research/2026-11-15-small-scope-reads-and-tile-waits.md`).
     static func build(
@@ -1247,6 +1278,7 @@ nonisolated enum PhotoStackSQL {
         let start = ContinuousClock.now
         var folders = Set<RootedName>()
         var bursts = Set<RootedName>()
+        var requests = Set<RootedName>()
         // A root's and a folder's rows mostly come together in the order, so a row of the root
         // and folder before it costs two comparisons, not a lookup and an insertion: this loop
         // was most of a day's stack read when the day holds 15,000 photos.
@@ -1267,14 +1299,21 @@ nonisolated enum PhotoStackSQL {
                 folders.insert(RootedName(rootID: row.libraryRootID, name: rowFolder))
                 lastFolder = rowFolder
             }
-            if let burst = row.burstIdentifier {
+            if let burst = row.seeds.burst {
                 bursts.insert(RootedName(rootID: row.libraryRootID, name: burst))
+            }
+            if let request = row.seeds.request {
+                requests.insert(RootedName(rootID: row.libraryRootID, name: request))
             }
         }
         let candidates = try folders.isEmpty
             ? Candidates(byRoot: [:], count: 0, readDuration: ContinuousClock.now - start)
             : fetchCandidates(
-                query: scopedCandidateQuery(folders: RootedName.json(folders), bursts: RootedName.json(bursts)),
+                query: scopedCandidateQuery(
+                    folders: RootedName.json(folders),
+                    requests: RootedName.json(requests),
+                    bursts: RootedName.json(bursts)
+                ),
                 start: start,
                 db: db
             )
@@ -1299,7 +1338,7 @@ nonisolated enum PhotoStackSQL {
         )
     }
 
-    /// A folder or a burst identifier within one root: `[rootID, name]` in the scoped
+    /// A folder, a capture request or a burst identifier within one root: `[rootID, name]` in the scoped
     /// candidates' arguments.
     private struct RootedName: Hashable, Encodable {
         let rootID: Int64
@@ -1367,7 +1406,7 @@ nonisolated enum PhotoStackSQL {
     /// The columns `candidateQuery` selects, in order: each row is read by position.
     private enum Column: Int {
         case libraryRootID, relativePath, bestKind, nameKey, keyChosenAt
-        case burstIdentifier, captureLocal, choice, burstKeyChosenAt
+        case burstIdentifier, captureLocal, choice, burstKeyChosenAt, captureRequestIdentifier
     }
 
     static func fetchCandidates(rootIDs: [Int64], db: Database) throws -> Candidates {
@@ -1397,6 +1436,7 @@ nonisolated enum PhotoStackSQL {
                 kind: kind,
                 nameKey: FilesystemNameKey(rawValue: row[Column.nameKey.rawValue]),
                 burstIdentifier: row[Column.burstIdentifier.rawValue],
+                captureRequestIdentifier: row[Column.captureRequestIdentifier.rawValue],
                 captureLocal: row[Column.captureLocal.rawValue],
                 // The column's CHECK admits only the three choices.
                 choice: MediaChoice(rawValue: choice) ?? .default,
@@ -1427,7 +1467,8 @@ nonisolated enum PhotoStackSQL {
     private static let candidateColumns = """
     still.library_root_id, still.relative_path, still.best_kind, still.relative_path_key,
                still.stack_key_chosen_at_unix_ms, still.burst_identifier,
-               still.best_capture_local, still.media_choice, still.burst_key_chosen_at_unix_ms
+               still.best_capture_local, still.media_choice, still.burst_key_chosen_at_unix_ms,
+               still.capture_request_identifier
     """
 
     /// Whether the folder `folder` names (an alias with `library_root_id` and `parent_path`)
@@ -1469,13 +1510,29 @@ nonisolated enum PhotoStackSQL {
         "\(holdsRaw(folder)) AND \(holdsTwoStills(folder))"
     }
 
+    /// The present stills carrying the capture request `request` names (an alias with
+    /// `library_root_id` and `capture_request_identifier`), through
+    /// `idx_media_asset_capture_request`.
+    private static func requestStills(of request: String) -> String {
+        """
+        CROSS JOIN media_asset AS still INDEXED BY idx_media_asset_capture_request
+              ON still.library_root_id = \(request).library_root_id
+              AND still.capture_request_identifier = \(request).capture_request_identifier
+            WHERE still.capture_request_identifier IS NOT NULL AND still.best_kind IN ('raw', 'image')
+              AND \(CatalogVisibilitySQL.isPresent("still"))
+        """
+    }
+
     /// The candidates' read: the folders that can hold a pair (`canHoldPair`) — the distinct
     /// folders holding a present RAW, each kept when it holds another present still — then
     /// each such folder's present stills, all through `idx_media_asset_stack_candidate` (root,
-    /// kind, folder); and every present still carrying a burst identifier in any other
-    /// folder, through `idx_media_asset_burst` by name: the planner otherwise picks the
-    /// primary key and walks every row of a root. The two arms hold no row in common, so
-    /// they are joined without the temporary B-tree a `UNION` sorts every candidate through.
+    /// kind, folder); every present still carrying a burst identifier in any other folder,
+    /// through `idx_media_asset_burst` by name: the planner otherwise picks the primary key
+    /// and walks every row of a root; and every present still of a capture request two present
+    /// stills of its root share, in no burst and no such folder, through
+    /// `idx_media_asset_capture_request`, which holds exactly the stills carrying one, grouped
+    /// in its own order. The three arms hold no row in common, so they are joined without the
+    /// temporary B-tree a `UNION` sorts every candidate through.
     static func candidateQuery(rootIDs: [Int64]) -> SQLQuery? {
         guard !rootIDs.isEmpty else {
             return nil
@@ -1491,6 +1548,14 @@ nonisolated enum PhotoStackSQL {
             pairing_folder AS MATERIALIZED (
                 SELECT library_root_id, parent_path FROM raw_folder
                 WHERE \(holdsTwoStills("raw_folder"))
+            ),
+            shared_request AS MATERIALIZED (
+                SELECT library_root_id, capture_request_identifier
+                FROM media_asset INDEXED BY idx_media_asset_capture_request
+                WHERE library_root_id IN (\(placeholders)) AND capture_request_identifier IS NOT NULL
+                  AND best_kind IN ('raw', 'image') AND \(CatalogVisibilitySQL.isPresent("media_asset"))
+                GROUP BY library_root_id, capture_request_identifier
+                HAVING count(*) >= 2
             )
             SELECT \(candidateColumns)
             FROM pairing_folder
@@ -1506,22 +1571,34 @@ nonisolated enum PhotoStackSQL {
               AND still.best_kind IN ('raw', 'image')
               AND \(CatalogVisibilitySQL.isPresent("still"))
               AND NOT (\(canHoldPair("still")))
+            UNION ALL
+            SELECT \(candidateColumns)
+            FROM shared_request
+            \(requestStills(of: "shared_request"))
+              AND still.burst_identifier IS NULL
+              AND NOT (\(canHoldPair("still")))
             """,
-            arguments: StatementArguments(rootIDs + rootIDs)
+            arguments: StatementArguments(rootIDs + rootIDs + rootIDs)
         )
     }
 
     /// The candidates of the stacks that can hold some rows, from `folders` (`[[rootID,
-    /// folder], …]`: the rows' folders) and `bursts` (`[[rootID, identifier], …]`: the bursts
-    /// the rows' stills carry): the present RAWs and processed images of each folder that can
-    /// hold a pair (`canHoldPair`); every still of those bursts and of the bursts those
-    /// folders' stills carry, through `idx_media_asset_burst`; and the RAWs and processed
-    /// images of those stills' folders that can hold a pair. Folders are read through
-    /// `idx_media_asset_stack_candidate` (root, kind, folder), and a folder that cannot hold a
-    /// pair is never walked: the rows in it name their own bursts. The candidates
-    /// `candidateQuery` reads for these folders and bursts, and no others. The join order is
-    /// fixed (`CROSS JOIN`): each step starts from the few rows the step before found.
-    static func scopedCandidateQuery(folders: String, bursts: String) -> SQLQuery {
+    /// folder], …]`: the rows' folders), `requests` and `bursts` (`[[rootID, identifier], …]`:
+    /// the capture requests and bursts the rows' stills carry):
+    /// - the present RAWs and processed images of each folder that can hold a pair
+    ///   (`canHoldPair`);
+    /// - every still of the rows' requests, through `idx_media_asset_capture_request`;
+    /// - every still of the rows' bursts, of the bursts those folders' stills carry and of the
+    ///   bursts the requests' stills carry, through `idx_media_asset_burst`;
+    /// - every still of the requests those bursts' stills carry: a shutter press is one frame
+    ///   of a burst, and its files need not all carry the burst;
+    /// - and the RAWs and processed images of those stills' folders that can hold a pair, so
+    ///   the rule sees which of them a pair holds.
+    /// Folders are read through `idx_media_asset_stack_candidate` (root, kind, folder), and a
+    /// folder that cannot hold a pair is never walked: the rows in it name their own requests
+    /// and bursts. The join order is fixed (`CROSS JOIN`): each step starts from the few rows
+    /// the step before found.
+    static func scopedCandidateQuery(folders: String, requests: String, bursts: String) -> SQLQuery {
         let columns = candidateColumns
         return SQLQuery(
             sql: """
@@ -1533,6 +1610,16 @@ nonisolated enum PhotoStackSQL {
             seed_raw_folder AS (
                 SELECT seed_folder.library_root_id, seed_folder.parent_path FROM seed_folder
                 WHERE \(canHoldPair("seed_folder"))
+            ),
+            seed_request AS (
+                SELECT json_extract(seed.value, '$[0]') AS library_root_id,
+                       json_extract(seed.value, '$[1]') AS capture_request_identifier
+                FROM json_each(?) AS seed
+            ),
+            seed_request_still AS (
+                SELECT still.library_root_id, still.burst_identifier
+                FROM seed_request
+                \(requestStills(of: "seed_request"))
             ),
             seed_burst AS (
                 SELECT json_extract(seed.value, '$[0]') AS library_root_id,
@@ -1547,9 +1634,13 @@ nonisolated enum PhotoStackSQL {
                   AND still.parent_path = seed_raw_folder.parent_path
                 WHERE still.burst_identifier IS NOT NULL
                   AND \(CatalogVisibilitySQL.isPresent("still"))
+                UNION
+                SELECT library_root_id, burst_identifier FROM seed_request_still
+                WHERE burst_identifier IS NOT NULL
             ),
             burst_still AS (
-                SELECT still.rowid AS still_rowid, still.library_root_id, still.parent_path
+                SELECT still.rowid AS still_rowid, still.library_root_id, still.parent_path,
+                       still.capture_request_identifier
                 FROM seed_burst
                 CROSS JOIN media_asset AS still INDEXED BY idx_media_asset_burst
                   ON still.library_root_id = seed_burst.library_root_id
@@ -1557,11 +1648,25 @@ nonisolated enum PhotoStackSQL {
                 WHERE still.best_kind IN ('raw', 'image')
                   AND \(CatalogVisibilitySQL.isPresent("still"))
             ),
+            request AS (
+                SELECT library_root_id, capture_request_identifier FROM seed_request
+                UNION
+                SELECT library_root_id, capture_request_identifier FROM burst_still
+                WHERE capture_request_identifier IS NOT NULL
+            ),
+            request_still AS (
+                SELECT still.rowid AS still_rowid, still.library_root_id, still.parent_path
+                FROM request
+                \(requestStills(of: "request"))
+            ),
             raw_folder AS (
                 SELECT library_root_id, parent_path FROM seed_raw_folder
                 UNION
                 SELECT burst_still.library_root_id, burst_still.parent_path FROM burst_still
                 WHERE \(canHoldPair("burst_still"))
+                UNION
+                SELECT request_still.library_root_id, request_still.parent_path FROM request_still
+                WHERE \(canHoldPair("request_still"))
             )
             SELECT \(columns)
             FROM raw_folder
@@ -1574,8 +1679,12 @@ nonisolated enum PhotoStackSQL {
             SELECT \(columns)
             FROM burst_still
             CROSS JOIN media_asset AS still ON still.rowid = burst_still.still_rowid
+            UNION
+            SELECT \(columns)
+            FROM request_still
+            CROSS JOIN media_asset AS still ON still.rowid = request_still.still_rowid
             """,
-            arguments: [folders, bursts]
+            arguments: [folders, requests, bursts]
         )
     }
 }
@@ -1923,13 +2032,10 @@ nonisolated enum AnniversaryStacks {
 }
 
 /// Rows read to be judged by their stacks, with what builds the stacks that hold them
-/// (`PhotoStackSQL.build(rootPaths:holding:pairing:db:)`): each row's key and its still's burst.
+/// (`PhotoStackSQL.build(rootPaths:holding:pairing:db:)`): each row's key and its still's seeds.
 private nonisolated enum StackJudgedRows {
     /// The columns `fetch` reads, in its order.
-    static let columns = """
-    media_asset.library_root_id, media_asset.relative_path, \
-    CASE WHEN media_asset.best_kind IN ('raw', 'image') THEN media_asset.burst_identifier END
-    """
+    static let columns = "media_asset.library_root_id, media_asset.relative_path, \(PhotoStackSQL.Seeds.columns(of: "media_asset"))"
 
     static func fetch(_ query: SQLQuery, db: Database) throws -> [CatalogQueryGateway.OrderedAssetIDRow] {
         try Array(cursor(query, db: db))
@@ -1942,7 +2048,7 @@ private nonisolated enum StackJudgedRows {
                 relativePath: MediaRelativePath(rawValue: row[1]),
                 captureLocalTime: nil,
                 coordinate: nil,
-                burstIdentifier: row[2]
+                seeds: PhotoStackSQL.Seeds(row, at: 2)
             )
         }
     }

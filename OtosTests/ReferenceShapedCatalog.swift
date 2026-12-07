@@ -210,6 +210,7 @@ struct ReferenceShapedCatalog {
             }
             shape.assets = offset
             try writeBursts(db)
+            try writeCaptureRequests(db, scale: scale)
             shape.unhashable = try Int.fetchOne(db, sql: "SELECT count(*) FROM media_asset WHERE content_sha1 IS NULL") ?? 0
             try writeMirrorPairs(db, scale: scale, shape: &shape)
             try writeBacklog(db, scale: scale, shape: &shape)
@@ -271,6 +272,35 @@ struct ReferenceShapedCatalog {
                                 ORDER BY rowid LIMIT ? OFFSET ?)
                 """,
                 arguments: [burst.identifier, burst.root, burst.frames, burst.skip]
+            )
+        }
+    }
+
+    /// The reference shutter presses (MM-056): Apple's HEIF and JPEG stills per root — 10 on a
+    /// camera, 1,226 in library 7, 827 on a camera, 30,518 on the account — each carry a capture
+    /// request, as every iPhone still records one; of the account's, 577 pairs share one: the
+    /// stills with one name but for a copy's ` 1` and one capture time, read read-only from the
+    /// reference catalog, whose records predate the identifier, so that is the measure there is.
+    /// Each pair is two of the account's consecutive images, each alone in its asset's folder.
+    static let sharedRequestPairs = 577
+
+    private static func writeCaptureRequests(_ db: Database, scale: Double) throws {
+        let carriers: [(root: Int64, count: Int, pairs: Int)] = [
+            (5, 10, 0), (7, 1226, 0), (14, 827, 0), (15, 30518, sharedRequestPairs),
+        ]
+        for carrier in carriers {
+            let pairs = carrier.pairs == 0 ? 0 : scaled(carrier.pairs, scale)
+            try db.execute(
+                sql: """
+                UPDATE media_asset SET capture_request_identifier = 'generated-request-' || media_asset.library_root_id || '-'
+                    || CASE WHEN ranked.n < 2 * ? THEN ranked.n / 2 ELSE ranked.n END
+                FROM (
+                    SELECT rowid AS id, row_number() OVER (ORDER BY rowid) - 1 AS n FROM media_asset
+                    WHERE library_root_id = ? AND kind = 'image' ORDER BY rowid LIMIT ?
+                ) AS ranked
+                WHERE media_asset.rowid = ranked.id
+                """,
+                arguments: [pairs, carrier.root, scaled(carrier.count, scale)]
             )
         }
     }

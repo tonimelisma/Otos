@@ -4,21 +4,23 @@ import GRDB
 import Testing
 
 /// The stack candidates (ADR 0052) are the stills that can be in a stack and no others: the
-/// stills of each folder that holds a present RAW and another present still, and every still
-/// carrying a burst identifier. On a catalog of the reference shape (`ReferenceShapedCatalog`) the
+/// stills of each folder that holds a present RAW and another present still, every still
+/// carrying a burst identifier, and every still sharing a capture request with another. On a catalog of the reference shape (`ReferenceShapedCatalog`) the
 /// read builds exactly the stacks the read of every RAW folder's stills built, from fewer
 /// candidates, through indexes alone, with no sort of the candidates.
 @Suite(.testScope)
 struct PhotoStackCandidateTests {
     /// The candidates before folders that cannot hold a pair were left out: every present still
-    /// of every folder holding a present RAW, and every present burst still. The oracle the
+    /// of every folder holding a present RAW, every present burst still, and every present
+    /// still of a capture request two present stills of its root carry. The oracle the
     /// narrower read is judged by.
     static func everyRawFolderQuery(rootIDs: [Int64]) -> SQLQuery {
         let roots = rootIDs.map(String.init).joined(separator: ",")
         let columns = """
         still.library_root_id, still.relative_path, still.best_kind, still.relative_path_key,
         still.stack_key_chosen_at_unix_ms, still.burst_identifier,
-        still.best_capture_local, still.media_choice, still.burst_key_chosen_at_unix_ms
+        still.best_capture_local, still.media_choice, still.burst_key_chosen_at_unix_ms,
+        still.capture_request_identifier
         """
         return SQLQuery(
             sql: """
@@ -36,6 +38,18 @@ struct PhotoStackCandidateTests {
             FROM media_asset AS still
             WHERE still.library_root_id IN (\(roots)) AND still.burst_identifier IS NOT NULL
               AND still.best_kind IN ('raw', 'image') AND \(CatalogVisibilitySQL.isPresent("still"))
+            UNION
+            SELECT \(columns)
+            FROM (
+                SELECT library_root_id, capture_request_identifier FROM media_asset
+                WHERE library_root_id IN (\(roots)) AND capture_request_identifier IS NOT NULL
+                  AND best_kind IN ('raw', 'image') AND \(CatalogVisibilitySQL.isPresent("media_asset"))
+                GROUP BY library_root_id, capture_request_identifier HAVING count(*) >= 2
+            ) AS shared
+            JOIN media_asset AS still
+              ON still.library_root_id = shared.library_root_id
+              AND still.capture_request_identifier = shared.capture_request_identifier
+            WHERE still.best_kind IN ('raw', 'image') AND \(CatalogVisibilitySQL.isPresent("still"))
             """,
             arguments: []
         )
@@ -68,6 +82,7 @@ struct PhotoStackCandidateTests {
         let kinds = narrowStacks.stacks.values.map(\.id.kind)
         #expect(kinds.count { $0 == .pair } == ReferenceShapedCatalog.scaled(5384, scale) + ReferenceShapedCatalog.scaled(464, scale))
         #expect(kinds.count { $0 == .burst } == 1)
+        #expect(kinds.count { $0 == .capture } == ReferenceShapedCatalog.scaled(ReferenceShapedCatalog.sharedRequestPairs, scale))
 
         // The account's RAWs, each alone in its asset's folder, are not read.
         #expect(narrow.count < every.count)
@@ -76,7 +91,10 @@ struct PhotoStackCandidateTests {
         for (rootID, candidates) in narrow.byRoot {
             let byFolder = Dictionary(grouping: candidates) { $0.relativePath.folder }
             for (folder, stills) in byFolder where stills.count < 2 {
-                #expect(stills.allSatisfy { $0.burstIdentifier != nil }, "root \(rootID) folder \(folder) cannot hold a pair")
+                #expect(
+                    stills.allSatisfy { $0.burstIdentifier != nil || $0.captureRequestIdentifier != nil },
+                    "root \(rootID) folder \(folder) cannot hold a pair"
+                )
             }
         }
 

@@ -46,11 +46,13 @@ public enum MediaMetadataReader {
     /// | heif | 4 | Continuous-shooting frame (0.9.5) |
     /// | isoBMFF | 4 | Video log encoding (0.9.10) |
     /// | isoBMFF | 5 | Video exposure from timed metadata and QuickTime camera keys (0.9.12) |
+    /// | jpeg, tiff, png, webp | 4 | Capture request identifier |
+    /// | heif | 5 | Capture request identifier |
     public static func extractionRevision(for family: MediaFormat.Family) -> Int {
         switch family {
         case .isoBMFF: 5
-        case .heif: 4
-        case .jpeg, .tiff, .png, .webp: 3
+        case .heif: 5
+        case .jpeg, .tiff, .png, .webp: 4
         case .unknown: 2
         case .gif, .riffAVI: 0
         }
@@ -911,6 +913,23 @@ enum BurstIdentifierEvidence {
     static let key = "BurstUUID"
 
     static func value(in findings: [MetadataFinding]) -> String? {
+        AppleMakerNoteText.value(namespace: namespace, key: key, in: findings)
+    }
+}
+
+/// Where Apple's capture request identifier is read: the still's Apple MakerNote, tag `0x0020`.
+enum CaptureRequestEvidence {
+    static let namespace = "apple.makernote"
+    static let key = "ImageCaptureRequestID"
+
+    static func value(in findings: [MetadataFinding]) -> String? {
+        AppleMakerNoteText.value(namespace: namespace, key: key, in: findings)
+    }
+}
+
+/// An Apple MakerNote text value as reported: trimmed of padding, `nil` when nothing is left.
+enum AppleMakerNoteText {
+    static func value(namespace: String, key: String, in findings: [MetadataFinding]) -> String? {
         guard let finding = findings.first(where: { $0.namespace == namespace && $0.key == key }) else {
             return nil
         }

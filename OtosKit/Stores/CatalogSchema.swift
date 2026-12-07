@@ -3922,6 +3922,114 @@ nonisolated enum CatalogSchema {
         ])
     }
 
+    /// v91: the shutter press a still came from (ADR 0052, MM-056), the third thing that
+    /// makes files one photo.
+    /// - `media_asset.capture_request_identifier`: Apple's capture request identifier as
+    ///   MediaMetadata reads it, written with each metadata record. No stored record holds it:
+    ///   MediaMetadata's HEIF and JPEG revisions rose with it, so `MetadataRefresher` re-reads
+    ///   them, and the column starts empty.
+    /// - `idx_media_asset_capture_request`: the rows carrying one, by root and identifier, the
+    ///   shape of `idx_media_asset_burst`. The stack candidates' read groups the identifiers two
+    ///   present stills share in its order, without a sort. It reads each carrier's row for
+    ///   `best_kind`, a generated column SQLite never reads from an index, so key columns for
+    ///   kind and presence would make it no cheaper.
+    /// - `person_photo` carries it as it carries the burst, so a person's order seeds its
+    ///   stacks from its own rows; the triggers that copy a photo's columns into it are made
+    ///   again with it.
+    static let captureRequestMigrationIdentifier = "v91_capture_request"
+
+    private static let v91PersonPhotoColumns = """
+    person_id, library_root_id, relative_path, best_capture_local, name_sort_key, \
+    byte_size, pending_trash_batch_unix_ms, awaiting_presence, hidden_by_source, best_kind, best_format, \
+    content_identifier, burst_identifier, capture_request_identifier, copy_key, shown_copy_root_id, has_copies, \
+    media_choice
+    """
+
+    private static let v91PersonPhotoValues = """
+    m.library_root_id, m.relative_path, m.best_capture_local, m.name_sort_key, m.byte_size,
+    m.pending_trash_batch_unix_ms, m.awaiting_presence, m.hidden_by_source, m.best_kind, m.best_format,
+    m.content_identifier, m.burst_identifier, m.capture_request_identifier, m.copy_key, m.shown_copy_root_id,
+    m.has_copies, m.media_choice
+    """
+
+    /// The face's person has no photo row for the face's photo yet. Frozen with v91.
+    private static let v91NoPersonPhoto = """
+    NOT EXISTS (
+        SELECT 1 FROM person_photo AS held WHERE held.person_id = NEW.person_id
+          AND held.library_root_id = NEW.library_root_id AND held.relative_path = NEW.relative_path
+    )
+    """
+
+    static let captureRequestStatements: [String] = [
+        "ALTER TABLE media_asset ADD COLUMN capture_request_identifier TEXT",
+        """
+        CREATE INDEX idx_media_asset_capture_request
+        ON media_asset(library_root_id, capture_request_identifier)
+        WHERE capture_request_identifier IS NOT NULL
+        """,
+        "ALTER TABLE person_photo ADD COLUMN capture_request_identifier TEXT",
+        "DROP TRIGGER face_person_photo_inserted",
+        "DROP TRIGGER face_person_photo_updated",
+        "DROP TRIGGER media_asset_person_photo_updated",
+        """
+        CREATE TRIGGER face_person_photo_inserted AFTER INSERT ON face
+        WHEN NEW.person_id IS NOT NULL AND NEW.is_not_face = 0
+        BEGIN
+            INSERT INTO person_photo (\(v91PersonPhotoColumns))
+            SELECT NEW.person_id, \(v91PersonPhotoValues)
+            FROM media_asset AS m WHERE m.library_root_id = NEW.library_root_id AND m.relative_path = NEW.relative_path
+              AND \(v91NoPersonPhoto);
+        END
+        """,
+        """
+        CREATE TRIGGER face_person_photo_updated AFTER UPDATE OF person_id, is_not_face ON face
+        WHEN OLD.person_id IS NOT NEW.person_id OR OLD.is_not_face IS NOT NEW.is_not_face
+        BEGIN
+            DELETE FROM person_photo
+            WHERE OLD.person_id IS NOT NULL AND OLD.is_not_face = 0
+              AND person_id = OLD.person_id
+              AND library_root_id = OLD.library_root_id AND relative_path = OLD.relative_path
+              AND NOT EXISTS (
+                  SELECT 1 FROM face WHERE face.person_id = OLD.person_id
+                    AND face.library_root_id = OLD.library_root_id AND face.relative_path = OLD.relative_path
+                    AND face.is_not_face = 0
+              );
+            INSERT INTO person_photo (\(v91PersonPhotoColumns))
+            SELECT NEW.person_id, \(v91PersonPhotoValues)
+            FROM media_asset AS m
+            WHERE NEW.person_id IS NOT NULL AND NEW.is_not_face = 0
+              AND m.library_root_id = NEW.library_root_id AND m.relative_path = NEW.relative_path
+              AND \(v91NoPersonPhoto);
+        END
+        """,
+        """
+        CREATE TRIGGER media_asset_person_photo_updated
+        AFTER UPDATE OF capture_wall_compact, capture_instant_unix, created_at_unix, content_modified_at_unix,
+            assumed_utc_offset_seconds, name_sort_key, byte_size, pending_trash_batch_unix_ms, awaiting_presence,
+            hidden_by_source, kind, enriched_kind, format, enriched_format, content_identifier, burst_identifier,
+            capture_request_identifier, copy_key, shown_copy_root_id, has_copies, media_choice ON media_asset
+        WHEN OLD.best_capture_local IS NOT NEW.best_capture_local OR OLD.name_sort_key IS NOT NEW.name_sort_key
+          OR OLD.byte_size IS NOT NEW.byte_size OR OLD.pending_trash_batch_unix_ms IS NOT NEW.pending_trash_batch_unix_ms
+          OR OLD.awaiting_presence IS NOT NEW.awaiting_presence OR OLD.hidden_by_source IS NOT NEW.hidden_by_source
+          OR OLD.best_kind IS NOT NEW.best_kind OR OLD.best_format IS NOT NEW.best_format
+          OR OLD.content_identifier IS NOT NEW.content_identifier OR OLD.burst_identifier IS NOT NEW.burst_identifier
+          OR OLD.capture_request_identifier IS NOT NEW.capture_request_identifier
+          OR OLD.copy_key IS NOT NEW.copy_key OR OLD.shown_copy_root_id IS NOT NEW.shown_copy_root_id
+          OR OLD.has_copies IS NOT NEW.has_copies OR OLD.media_choice IS NOT NEW.media_choice
+        BEGIN
+            UPDATE person_photo SET best_capture_local = NEW.best_capture_local, name_sort_key = NEW.name_sort_key,
+                byte_size = NEW.byte_size, pending_trash_batch_unix_ms = NEW.pending_trash_batch_unix_ms,
+                awaiting_presence = NEW.awaiting_presence, hidden_by_source = NEW.hidden_by_source,
+                best_kind = NEW.best_kind, best_format = NEW.best_format, content_identifier = NEW.content_identifier,
+                burst_identifier = NEW.burst_identifier, capture_request_identifier = NEW.capture_request_identifier,
+                copy_key = NEW.copy_key, shown_copy_root_id = NEW.shown_copy_root_id, has_copies = NEW.has_copies,
+                media_choice = NEW.media_choice
+            WHERE (library_root_id = OLD.library_root_id AND relative_path = OLD.relative_path)
+               OR (library_root_id = NEW.library_root_id AND relative_path = NEW.relative_path);
+        END
+        """,
+    ]
+
     static func migrateToDefaultAuto(_ db: Database) throws {
         for statement in defaultAutoStatements {
             try db.execute(sql: statement)

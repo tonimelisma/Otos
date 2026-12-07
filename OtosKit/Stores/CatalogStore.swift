@@ -293,7 +293,7 @@ nonisolated struct CatalogChangedFacts: OptionSet, Hashable, Sendable {
         (.kindAndFormat, [.update(tableName: "media_asset", columnNames: [
             "kind", "format", "enriched_kind", "enriched_format", "best_kind", "best_format",
         ])]),
-        (.grouping, [.update(tableName: "media_asset", columnNames: ["content_identifier", "burst_identifier", "parent_path"])]),
+        (.grouping, [.update(tableName: "media_asset", columnNames: ["content_identifier", "burst_identifier", "capture_request_identifier", "parent_path"])]),
         // A record inserted or deleted carries its location with it.
         (.location, [
             .insert(tableName: "asset_metadata"), .delete(tableName: "asset_metadata"),
@@ -698,6 +698,7 @@ actor CatalogStore {
         let faceFramesPath: String?
         let contentIdentifier: String?
         let burstIdentifier: String?
+        let captureRequestIdentifier: String?
         let latitude: Double?
         let longitude: Double?
         let parentPath: String?
@@ -715,12 +716,13 @@ actor CatalogStore {
             latitude = row[9]
             longitude = row[10]
             parentPath = row[11]
+            captureRequestIdentifier = row[12]
         }
 
         /// The kinds of fact the write changed besides its detail: the sort date; the kind
         /// and format filters; through the content identifier which movies a Live Photo
-        /// hides (ADR 0041) and through the burst identifier which frames a burst collapses
-        /// (ADR 0052); the location the map and the places filter read (ADR 0040).
+        /// hides (ADR 0041) and through the burst and capture request identifiers which files
+        /// a burst or a shutter press collapses (ADR 0052); the location the map and the places filter read (ADR 0040).
         func changedFacts(to new: EnrichmentOverlayBeforeWrite) -> CatalogChangedFacts {
             var facts: CatalogChangedFacts = []
             if bestCaptureLocal != new.bestCaptureLocal {
@@ -729,7 +731,9 @@ actor CatalogStore {
             if bestKind != new.bestKind || bestFormat != new.bestFormat {
                 facts.insert(.kindAndFormat)
             }
-            if contentIdentifier != new.contentIdentifier || burstIdentifier != new.burstIdentifier {
+            if contentIdentifier != new.contentIdentifier || burstIdentifier != new.burstIdentifier
+                || captureRequestIdentifier != new.captureRequestIdentifier
+            {
                 facts.insert(.grouping)
             }
             if latitude != new.latitude || longitude != new.longitude {
@@ -740,7 +744,7 @@ actor CatalogStore {
 
         /// Whether a write that changed `facts` of this row can change a stack
         /// (`CatalogChangedFacts.stacks`): a capture date, kind or grouping of a still that
-        /// carries, or carried, a burst identifier, or that shares its folder with a present
+        /// carries, or carried, a burst or capture request identifier, or that shares its folder with a present
         /// still it could pair with — any other still for a RAW, another RAW for a processed
         /// image (`PhotoStackRule`). A still alone in its folder, as every Immich asset is in
         /// its own, is in no stack whatever its date. One probe of
@@ -762,7 +766,9 @@ actor CatalogStore {
             guard wasStill || isStill else {
                 return false
             }
-            if burstIdentifier != nil || new.burstIdentifier != nil {
+            if burstIdentifier != nil || new.burstIdentifier != nil
+                || captureRequestIdentifier != nil || new.captureRequestIdentifier != nil
+            {
                 return true
             }
             guard let folder = new.parentPath ?? parentPath else {
@@ -1814,14 +1820,12 @@ extension CatalogStore {
             let stacks: CatalogStacks
             if let asked {
                 // The stacks that hold an asked photo, from the photos' own rows.
-                let burst = try db.cachedStatement(sql: AssetRowSQL.askedPhotoBurstSQL)
+                let seeds = try db.cachedStatement(sql: AssetRowSQL.askedPhotoSeedsSQL)
                 let rows = try Array(page: asked, atMost: asked.count) { rootID, photo in
                     try allFaceRootIDs.contains(rootID) ? CatalogQueryGateway.OrderedAssetIDRow(
                         libraryRootID: rootID, relativePath: photo.relativePath, captureLocalTime: nil, coordinate: nil,
-                        burstIdentifier: String.fetchOne(
-                            burst,
-                            arguments: AssetKey(rootID: rootID, path: photo.relativePath).arguments
-                        )
+                        seeds: Row.fetchOne(seeds, arguments: AssetKey(rootID: rootID, path: photo.relativePath).arguments)
+                            .map { PhotoStackSQL.Seeds($0, at: 0) } ?? PhotoStackSQL.Seeds()
                     ) : nil
                 }
                 stacks = try PhotoStackSQL.build(rootPaths: stackRoots, holding: rows, pairing: pairing, db: db).stacks
@@ -2166,12 +2170,12 @@ extension CatalogStore {
                 let tile: FaceTile
                 let digest: Data?
                 let rootID: Int64
-                let burst: String?
+                let seeds: PhotoStackSQL.Seeds
             }
             let extra = FaceTileColumn.allCases.count
             var faces = rows.compactMap { row -> Candidate? in
                 Self.faceTile(row, at: 0, pathsByRowID: pathsByRowID).map {
-                    Candidate(tile: $0, digest: row[extra], rootID: row[FaceTileColumn.rootID.rawValue], burst: row[extra + 1])
+                    Candidate(tile: $0, digest: row[extra], rootID: row[FaceTileColumn.rootID.rawValue], seeds: PhotoStackSQL.Seeds(row, at: extra + 1))
                 }
             }
             faces.sort { FaceTile.newestFirst($0.tile, $1.tile) }
@@ -2183,7 +2187,7 @@ extension CatalogStore {
             let stackRows = byDigest.map { face in
                 CatalogQueryGateway.OrderedAssetIDRow(
                     libraryRootID: face.rootID, relativePath: face.tile.id.asset.relativePath,
-                    captureLocalTime: face.tile.captureLocalTime, coordinate: nil, burstIdentifier: face.burst
+                    captureLocalTime: face.tile.captureLocalTime, coordinate: nil, seeds: face.seeds
                 )
             }
             let stacks = try PhotoStackSQL.build(rootPaths: faceRootPaths, holding: stackRows, pairing: pairing, db: db).stacks.keyOfMember
@@ -5462,7 +5466,7 @@ extension CatalogStore {
                     ),
                     sourceSize: row["byte_size"],
                     sourceMTimeSeconds: row["metadata_source_mtime"],
-                    mayCompleteLivePhoto: row["may_complete_live_photo"] ?? false
+                    mayCompleteAPhoto: row["may_complete_a_photo"] ?? false
                 )
             }
         }

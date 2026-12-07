@@ -34,6 +34,9 @@ nonisolated struct AssetMetadata: Codable, Equatable {
     var contentIdentifier: String?
     /// Apple's burst identifier, shared by every frame of one burst (MediaMetadata).
     var burstIdentifier: String?
+    /// Apple's capture request identifier, shared by the files one shutter press made: the
+    /// original and the copies Photos rendered from it (MediaMetadata, ADR 0052).
+    var captureRequestIdentifier: String?
     /// A camera burst frame's number in its continuous-shooting sequence, 1 for the first
     /// (MediaMetadata); nil for a single shot.
     var continuousShootingFrame: Int?
@@ -68,6 +71,7 @@ nonisolated struct AssetMetadata: Codable, Equatable {
         videoCodec: String? = nil,
         contentIdentifier: String? = nil,
         burstIdentifier: String? = nil,
+        captureRequestIdentifier: String? = nil,
         continuousShootingFrame: Int? = nil,
         exposure: ExposureRecord? = nil,
         logEncoding: LogEncodingRecord? = nil,
@@ -91,6 +95,7 @@ nonisolated struct AssetMetadata: Codable, Equatable {
         self.videoCodec = videoCodec
         self.contentIdentifier = contentIdentifier
         self.burstIdentifier = burstIdentifier
+        self.captureRequestIdentifier = captureRequestIdentifier
         self.continuousShootingFrame = continuousShootingFrame
         self.exposure = exposure
         self.logEncoding = logEncoding
@@ -236,10 +241,11 @@ nonisolated struct MetadataRefreshCandidate: Equatable, Sendable {
     let id: MediaAssetID
     let sourceSize: Int64?
     let sourceMTimeSeconds: Int?
-    /// The record predates the content identifier a Live Photo pairs on and the file was
-    /// made by Apple, so it may be half of a Live Photo (ADR 0041). Such a row is worth
-    /// downloading when its bytes are not local; any other stale row is not (ADR 0039).
-    var mayCompleteLivePhoto = false
+    /// The record may be one file of a photo several files make whose other files cannot be
+    /// found without its bytes: half of a Live Photo (ADR 0041) or a file of a shutter press
+    /// (ADR 0052, `AssetEnrichmentSQL.mayCompleteAPhotoSQL`). Such a row is worth downloading
+    /// when its bytes are not local; any other stale row is not (ADR 0039).
+    var mayCompleteAPhoto = false
 }
 
 /// A metadata record re-read from a row's local bytes by the current reader, to replace the

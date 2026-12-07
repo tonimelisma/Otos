@@ -685,6 +685,11 @@ extension CatalogStore {
         register(CatalogSchema.exposureRangeMigrationIdentifier) { db in
             try CatalogSchema.migrateToExposureRange(db)
         }
+        register(CatalogSchema.captureRequestMigrationIdentifier) { db in
+            for statement in CatalogSchema.captureRequestStatements {
+                try db.execute(sql: statement)
+            }
+        }
         return migrator
     }
 
@@ -1637,6 +1642,7 @@ extension CatalogStore {
                 captureWall?.precision,
                 metadata.contentIdentifier,
                 metadata.burstIdentifier,
+                metadata.captureRequestIdentifier,
             ]
                 + AssetKey(rootID: libraryRootID, path: relativePath).arguments
         )

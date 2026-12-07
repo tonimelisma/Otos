@@ -736,8 +736,8 @@ struct InspectorColumn: View {
                 search: viewModel.searchForLabel,
                 folded: viewModel.foldedInfoSections,
                 toggleFold: viewModel.toggleInfoSectionFold,
-                pair: viewModel.pairSwitch,
-                showPairMember: { viewModel.showPairMember($0) }
+                fileSwitch: viewModel.shownFileSwitch,
+                showPhotoFile: { viewModel.showPhotoFile($0) }
             )
             .equatable()
         case .edit:
@@ -787,10 +787,10 @@ struct InspectorColumn: View {
                     revert: viewModel.editSession.revertToOriginal,
                     auto: viewModel.editSession.applyAuto
                 ),
-                pair: viewModel.shownPair.flatMap { pair in
-                    viewModel.editSession.editTarget.map { (stack: pair, shown: $0.id) }
+                fileSwitch: viewModel.shownPhoto.flatMap { photo in
+                    viewModel.editSession.editTarget.map { ShownFileSwitchTarget(photo: photo, shown: $0.id) }
                 },
-                showPairMember: { viewModel.showPairMember($0) },
+                showPhotoFile: { viewModel.showPhotoFile($0) },
                 folded: viewModel.foldedEditSections,
                 toggleFold: viewModel.toggleEditSectionFold,
                 sectionsOff: viewModel.editSession.sectionsTurnedOff,

@@ -38,10 +38,10 @@ struct EditPanelView: View {
     let setLensCorrection: @MainActor (Bool) -> Void
     let resetControl: @MainActor (EditControl) -> Void
     let headerActions: EditPanelHeaderActions
-    /// The RAW+JPEG pair being edited, for the `JPG`/`RAW` switch under the name (DES-117);
-    /// nil for any other photo.
-    var pair: (stack: PhotoStack, shown: MediaAssetID)?
-    var showPairMember: @MainActor (MediaAssetID) -> Void = { _ in }
+    /// The photo of several files being edited, for the shown-file switch under the name
+    /// (DES-117); nil for any other photo.
+    var fileSwitch: ShownFileSwitchTarget?
+    var showPhotoFile: @MainActor (MediaAssetID) -> Void = { _ in }
     /// The sections the person folded, and the intent that folds or opens one.
     let folded: Set<EditSection>
     let toggleFold: @MainActor (EditSection) -> Void
@@ -67,8 +67,8 @@ struct EditPanelView: View {
                             .lineLimit(1)
                             .truncationMode(.middle)
                             .accessibilityAddTraits(.isHeader)
-                        if let pair {
-                            PairSwitch(pair: pair.stack, shown: pair.shown, onSelect: showPairMember)
+                        if let fileSwitch {
+                            ShownFileSwitch(photo: fileSwitch.photo, shown: fileSwitch.shown, onSelect: showPhotoFile)
                         }
                         EditHistogramView(histogram: histogram, isOriginalUnreadable: isOriginalUnreadable)
                         headerRow

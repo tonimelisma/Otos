@@ -487,17 +487,27 @@ struct CatalogStoreQueryPlanTests {
         // The burst stills are found through their own partial index, and no arm — the RAW
         // folders' CTE included, whatever alias it reads under — scans the table.
         #expect(plan.contains("SEARCH still USING INDEX idx_media_asset_burst"))
+        // A shutter press's stills too, and the requests two stills share are grouped in the
+        // index's own order, so no candidate is sorted.
+        #expect(plan.contains("SEARCH still USING INDEX idx_media_asset_capture_request"), "\(plan)")
+        #expect(plan.contains("SEARCH media_asset USING INDEX idx_media_asset_capture_request"), "\(plan)")
+        #expect(!plan.contains("TEMP B-TREE"), "\(plan)")
         #expect(plan.contains("SEARCH media_asset USING"))
         #expect(!plan.contains("SCAN media_asset"))
         #expect(!plan.contains("SCAN still"))
 
-        // A narrow scope's candidates start from its rows' folders and bursts, and
+        // A narrow scope's candidates start from its rows' folders, requests and bursts, and
         // seek every step by index; no step walks a root (`docs/research/2026-11-15-small-scope-reads-and-tile-waits.md`).
-        let scoped = PhotoStackSQL.scopedCandidateQuery(folders: #"[[\#(rootID1),"a/"]]"#, bursts: #"[[\#(rootID1),"B1"]]"#)
+        let scoped = PhotoStackSQL.scopedCandidateQuery(
+            folders: #"[[\#(rootID1),"a/"]]"#,
+            requests: #"[[\#(rootID1),"R1"]]"#,
+            bursts: #"[[\#(rootID1),"B1"]]"#
+        )
         let scopedPlan = try await dbQueue.read { db in try explainPlan(db, query: scoped) }
         #expect(scopedPlan.contains("SCAN seed"), "\(scopedPlan)")
         #expect(scopedPlan.contains("SEARCH still USING INDEX idx_media_asset_stack_candidate"), "\(scopedPlan)")
         #expect(scopedPlan.contains("SEARCH still USING INDEX idx_media_asset_burst"), "\(scopedPlan)")
+        #expect(scopedPlan.contains("SEARCH still USING INDEX idx_media_asset_capture_request"), "\(scopedPlan)")
         #expect(scopedPlan.contains("SEARCH raw EXISTS USING INDEX idx_media_asset_stack_candidate"), "\(scopedPlan)")
         // The CTEs are scanned by design (`SCAN raw_folder`); no table is.
         let scans = scopedPlan.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
@@ -1540,7 +1550,7 @@ extension CatalogStoreQueryPlanTests {
             ("SearchTextStorage.photoInfoLinesSQL", SearchTextStorage.photoInfoLinesSQL),
             ("PeopleSQL.photoFaceBoxesSQL", PeopleSQL.photoFaceBoxesSQL),
             ("PeopleSQL.peopleFacesOfPhotoSQL", PeopleSQL.peopleFacesOfPhotoSQL),
-            ("AssetRowSQL.askedPhotoBurstSQL", AssetRowSQL.askedPhotoBurstSQL),
+            ("AssetRowSQL.askedPhotoSeedsSQL", AssetRowSQL.askedPhotoSeedsSQL),
             ("PeopleSQL.writePersonSummarySQL", PeopleSQL.writePersonSummarySQL),
             ("AssetEnrichmentSQL.oweFacesAgainSQL", AssetEnrichmentSQL.oweFacesAgainSQL),
             ("PeopleSQL.photoFacesOfPhotoSQL", PeopleSQL.photoFacesOfPhotoSQL),

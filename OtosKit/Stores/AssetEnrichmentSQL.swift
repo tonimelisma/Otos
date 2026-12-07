@@ -62,7 +62,7 @@ nonisolated enum AssetEnrichmentSQL {
     /// named, so the walk never reaches an account's rows to discard them.
     static let metadataRefreshCandidatesSQL = """
     SELECT a.library_root_id, a.relative_path, a.byte_size, a.metadata_source_mtime,
-        (\(predatesContentIdentifierSQL) AND m.camera_make = 'Apple') AS may_complete_live_photo
+        \(mayCompleteAPhotoSQL(asset: "a")) AS may_complete_a_photo
     FROM media_asset a INDEXED BY sqlite_autoindex_media_asset_1
     CROSS JOIN asset_metadata m ON m.library_root_id = a.library_root_id AND m.relative_path = a.relative_path
     WHERE a.library_root_id = ? AND a.relative_path > ?
@@ -78,6 +78,36 @@ nonisolated enum AssetEnrichmentSQL {
     /// is exactly a record the identifier was never read for.
     static let predatesContentIdentifierSQL =
         "(m.family IN ('heif', 'jpeg', 'isoBMFF') AND m.extraction_revision IS NULL)"
+
+    /// A record (`m`, of the row `asset` names) of one file of a photo several files make,
+    /// whose other files cannot be found without its bytes: an Apple record that predates the
+    /// content identifier may be half of a Live Photo (ADR 0041), and an Apple HEIF or JPEG
+    /// still read before MediaMetadata reported the capture request identifier may be one file
+    /// of a shutter press (ADR 0052) when another such still of its root was taken at its
+    /// capture time. Only the identifier says which files one press made; every file of one
+    /// carries its capture time, so the shared time picks the stills whose bytes can tell, a
+    /// fifth of an account's iPhone stills on the reference catalog rather than all of them
+    /// (`docs/research/2026-12-06-shutter-press-stacks.md`). The revisions are those that first
+    /// read the identifier, HEIF 5 and JPEG 4, frozen here as the content identifier's are.
+    static func mayCompleteAPhotoSQL(asset: String) -> String {
+        """
+        (m.camera_make = 'Apple' AND (\(predatesContentIdentifierSQL)
+            OR (((m.family = 'heif' AND COALESCE(m.extraction_revision, 0) < 5)
+                    OR (m.family = 'jpeg' AND COALESCE(m.extraction_revision, 0) < 4))
+                AND \(asset).best_kind IN ('raw', 'image') AND \(asset).best_capture_local IS NOT NULL
+                AND EXISTS (
+                    SELECT 1 FROM media_asset AS twin INDEXED BY idx_media_asset_best_capture_root_desc
+                    CROSS JOIN asset_metadata AS twin_metadata
+                      ON twin_metadata.library_root_id = twin.library_root_id
+                      AND twin_metadata.relative_path = twin.relative_path
+                    WHERE twin.library_root_id = \(asset).library_root_id
+                      AND twin.best_capture_local = \(asset).best_capture_local
+                      AND twin.relative_path <> \(asset).relative_path
+                      AND twin.best_kind IN ('raw', 'image')
+                      AND twin_metadata.camera_make = 'Apple' AND twin_metadata.family IN ('heif', 'jpeg')
+                ))))
+        """
+    }
 
     static let metadataRefreshStillOwedSQL = """
     SELECT 1 FROM media_asset a JOIN asset_metadata m USING (library_root_id, relative_path)
@@ -210,7 +240,8 @@ nonisolated enum AssetEnrichmentSQL {
         capture_wall_compact = ?,
         capture_wall_precision = ?,
         content_identifier = ?,
-        burst_identifier = ?
+        burst_identifier = ?,
+        capture_request_identifier = ?
     WHERE \(AssetKey.exactText())
     """
 
@@ -231,7 +262,7 @@ nonisolated enum AssetEnrichmentSQL {
     static let overlayBeforeWriteSQL = """
     SELECT a.best_capture_local, a.best_kind, a.best_format, a.capture_wall_compact, a.thumbnail_path,
         a.preview_path, a.face_frames_path, a.content_identifier, a.burst_identifier,
-        m.primary_latitude, m.primary_longitude, a.parent_path
+        m.primary_latitude, m.primary_longitude, a.parent_path, a.capture_request_identifier
     FROM media_asset AS a
     LEFT JOIN asset_metadata AS m USING (library_root_id, relative_path)
     WHERE \(AssetKey.exactText("a"))
@@ -253,7 +284,7 @@ nonisolated enum AssetEnrichmentSQL {
             SELECT 1 FROM asset_metadata m
             WHERE m.library_root_id = media_asset.library_root_id
                 AND m.relative_path = media_asset.relative_path
-                AND \(AssetEnrichmentSQL.predatesContentIdentifierSQL)
+                AND \(AssetEnrichmentSQL.mayCompleteAPhotoSQL(asset: "media_asset"))
         )
     """
 

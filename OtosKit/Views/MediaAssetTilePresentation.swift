@@ -53,17 +53,17 @@ nonisolated struct TileStackPresentation: Equatable {
         presentation.onBand = tile.expanded != nil
         if let collapsed = tile.collapsed {
             switch collapsed.id.kind {
-            case .pair:
-                // A RAW and its processed file are one photo, unmarked, as Lightroom shows
-                // them; the loupe's and
-                // the edit panel's switch tell the files apart (DES-117).
+            case .pair, .capture:
+                // A RAW and its processed file, or a shutter press's files, are one photo,
+                // unmarked, as Lightroom shows a pair; Info's and the edit panel's switch tell
+                // the files apart (DES-117).
                 break
             case .burst:
                 presentation.badgeLabel = collapsed.label
                 presentation.accessibilitySuffix = ", burst of \(collapsed.photos.count) photos"
             }
-        } else if let pair = tile.pair, tile.pairExpanded {
-            presentation.badgeLabel = pair.label(of: id)
+        } else if let photo = tile.photo, tile.photoExpanded {
+            presentation.badgeLabel = photo.label(of: id)
             presentation.spokenBadge = presentation.badgeLabel
         } else if let burst = tile.burst, tile.burstExpanded, burst.key == id {
             // An expanded burst's key frame keeps the count: the badge that collapses it.
@@ -79,10 +79,18 @@ nonisolated struct TileStackPresentation: Equatable {
 }
 
 extension PhotoStack {
-    /// A member's own badge, and its segment in the `JPG`/`RAW` switch (DES-116, DES-117):
+    /// A member's own badge, and its segment in the shown-file switch (DES-116, DES-117):
     /// `RAW` for a RAW file, else the file's own extension (`JPG`, `HEIC`), so the user can
-    /// tell the files apart.
+    /// tell the files apart; where members share a type, each also carries its place among
+    /// them in member order (`HEIC 1`, `HEIC 2`).
     nonisolated func label(of member: MediaAssetID) -> String {
+        let type = typeLabel(of: member)
+        let alike = members.filter { typeLabel(of: $0) == type }
+        guard alike.count > 1, let place = alike.firstIndex(of: member) else { return type }
+        return "\(type) \(place + 1)"
+    }
+
+    private nonisolated func typeLabel(of member: MediaAssetID) -> String {
         isRaw(member) ? "RAW" : member.relativePath.fileExtension.uppercased()
     }
 

@@ -41,6 +41,12 @@ public struct MediaMetadataResult: Equatable, Sendable {
     /// different values, or one with and one without, are different captures. `nil` when the
     /// file carries none.
     public let burstIdentifier: String?
+    /// Apple's capture request identifier: every file one press of the shutter made carries
+    /// the same value in its Apple MakerNote (tag `0x0020`, `exiftool`'s
+    /// `ImageCaptureRequestID`) — the original and the copy Photos renders from it (an edit,
+    /// a Portrait's depth effect), and each copy the device saved. Two files with different
+    /// values were taken by different presses. `nil` when the file carries none.
+    public let captureRequestIdentifier: String?
     /// The frame's number in a camera's continuous-shooting sequence (a burst), as the camera
     /// recorded it: 1 for the first frame, counting up. Read today from a Sony MakerNote
     /// (`SequenceNumber`, tag `0xB04A`, while `ReleaseMode`, tag `0xB049`, is continuous).
@@ -74,6 +80,7 @@ public struct MediaMetadataResult: Equatable, Sendable {
         previews: [EmbeddedPreview] = [],
         contentIdentifier: String? = nil,
         burstIdentifier: String? = nil,
+        captureRequestIdentifier: String? = nil,
         continuousShootingFrame: Int? = nil,
         levelingTurnDegrees: Double? = nil,
         exposure: Exposure? = nil
@@ -89,6 +96,7 @@ public struct MediaMetadataResult: Equatable, Sendable {
         self.previews = previews
         self.contentIdentifier = contentIdentifier
         self.burstIdentifier = burstIdentifier
+        self.captureRequestIdentifier = captureRequestIdentifier
         self.continuousShootingFrame = continuousShootingFrame
         self.levelingTurnDegrees = levelingTurnDegrees
         self.exposure = exposure
@@ -180,6 +188,7 @@ extension MediaMetadataResult {
             previews: parsed.previews.map(EmbeddedPreview.init),
             contentIdentifier: ContentIdentifierEvidence.value(in: parsed.findings),
             burstIdentifier: BurstIdentifierEvidence.value(in: parsed.findings),
+            captureRequestIdentifier: CaptureRequestEvidence.value(in: parsed.findings),
             continuousShootingFrame: ContinuousShootingEvidence.frame(in: parsed.findings),
             levelingTurnDegrees: CaptureLevelEvidence.levelingTurn(
                 in: parsed.findings,
