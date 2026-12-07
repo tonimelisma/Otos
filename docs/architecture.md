@@ -61,7 +61,8 @@ new fact is taught to its reader in the same change that stores it.
         ▼
   CatalogWindowViewModel (@MainActor)  ── the SwiftUI bridge; applies the newest publication
         │  there is when it runs (`NewestValueMailbox`, filled by a relay off the main actor),
-        │  observed part by part (`CatalogWindowParts`), so a view re-renders only for its parts
+        │  observed part by part (`CatalogWindowParts`), so a view re-renders only for its parts;
+        │  the sidebar's Activity line reads the board's state in its own view, never the rows'
         │  apply costs in what changed: content identity says the grid moved, its index
         │  answers selection/focus lookups (ADR 0004); `windowTitle` titles every scope;
         │  nothing on a pane the user has left acts until its scope publishes (`showsSelectedScope`)
