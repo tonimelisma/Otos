@@ -26,8 +26,8 @@ nonisolated enum AssetRowSQL {
     ORDER BY \(CatalogSchema.copyRank("copy"))
     """
 
-    static let askedPhotoBurstSQL = """
-    SELECT CASE WHEN best_kind IN ('raw', 'image') THEN burst_identifier END FROM media_asset
+    static let askedPhotoSeedsSQL = """
+    SELECT \(PhotoStackSQL.Seeds.columns(of: "media_asset")) FROM media_asset
     WHERE \(AssetKey.exactText())
     """
 
@@ -447,11 +447,11 @@ nonisolated enum AssetRowSQL {
     WHERE \(AssetKey.exactText())
     """
 
-    /// A pair's file and a burst's frame are chosen apart, so choosing one never clears
-    /// the other.
+    /// A photo's file (a pair's or a shutter press's) and a burst's frame are chosen apart,
+    /// so choosing one never clears the other.
     static func stackKeyChosenColumn(_ kind: PhotoStackKind) -> String {
         switch kind {
-        case .pair: "stack_key_chosen_at_unix_ms"
+        case .pair, .capture: "stack_key_chosen_at_unix_ms"
         case .burst: "burst_key_chosen_at_unix_ms"
         }
     }

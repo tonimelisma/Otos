@@ -187,7 +187,7 @@ nonisolated enum PeopleSQL {
     static let photoFaceTilesSQL = """
     SELECT \(FaceTileColumn.selectList(face: "f", asset: "m")),
            CASE WHEN m.has_copies = 1 THEN m.copy_key END,
-           CASE WHEN m.best_kind IN ('raw', 'image') THEN m.burst_identifier END
+           \(PhotoStackSQL.Seeds.columns(of: "m"))
     FROM face f INDEXED BY idx_face_person_photo
     JOIN media_asset m ON m.library_root_id = f.library_root_id AND m.relative_path = f.relative_path
     WHERE f.person_id = ? AND f.is_not_face = 0

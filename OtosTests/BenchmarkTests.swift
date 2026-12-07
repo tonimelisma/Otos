@@ -1089,7 +1089,7 @@
                     rawMembers: [raw],
                     photos: [shown]
                 )
-                tiles[shown] = TileStacks(pair: pair)
+                tiles[shown] = TileStacks(photo: pair)
                 hidden[raw] = shown
             }
             let grid = CatalogMediaGridState(

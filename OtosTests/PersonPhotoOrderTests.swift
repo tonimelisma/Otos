@@ -307,7 +307,8 @@ struct PersonPhotoOrderTests {
     /// integer where `person_photo`'s column holds it as a real, and SQLite orders the two alike.
     static let copiedColumns = """
     CAST(best_capture_local AS REAL), name_sort_key, byte_size, pending_trash_batch_unix_ms, awaiting_presence, hidden_by_source, \
-    best_kind, best_format, content_identifier, burst_identifier, copy_key, shown_copy_root_id, has_copies, media_choice
+    best_kind, best_format, content_identifier, burst_identifier, capture_request_identifier, copy_key, shown_copy_root_id, \
+    has_copies, media_choice
     """
 
     static func stored(_ db: Database) throws -> [String] {
@@ -441,6 +442,7 @@ struct PersonPhotoOrderTests {
         ("a Trash", "UPDATE media_asset SET pending_trash_batch_unix_ms = 1700000000000 WHERE rowid = 9"),
         ("a new capture time", "UPDATE media_asset SET capture_wall_compact = 20300101000000 WHERE rowid = 10"),
         ("a new size", "UPDATE media_asset SET byte_size = 1 WHERE rowid = 2"),
+        ("a capture request", "UPDATE media_asset SET capture_request_identifier = 'R1' WHERE rowid = 3"),
         ("a new photo and its face", """
         INSERT INTO media_asset (library_root_id, relative_path, name_sort_key, name, content_type_identifier, kind, format,
             byte_size, created_at_unix, content_modified_at_unix)

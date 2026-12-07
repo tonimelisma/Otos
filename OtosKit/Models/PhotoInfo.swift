@@ -566,7 +566,7 @@ nonisolated struct PhotoInfo: Equatable, Sendable {
             return self
         }
         let value = switch stack.id.kind {
-        case .pair: stack.members.map(\.relativePath.fileName).joined(separator: ", ")
+        case .pair, .capture: stack.members.map(\.relativePath.fileName).joined(separator: ", ")
         case .burst: "Burst · \(stack.photos.count) photos"
         }
         rows[index] = Row(label: "Stack", value: value)

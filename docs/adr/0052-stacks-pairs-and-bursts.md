@@ -159,9 +159,11 @@ How camera bursts stack:
   mutation at launch and on each change; the Store reads it with every read it starts and
   notifies `.stacks` when it changes, so each scope re-reads under the new rule. Nothing is
   stored about a pair either way, so turning it off and on loses no key choice.
+- **A shutter press** (amended 2026-12-06, below): in one root, in any folders, two or more
+  stills carrying one capture request identifier and in no pair. One photo, like a pair.
 - **A burst:** in one root, two or more frames whose stills carry the same burst identifier
-  (an iPhone's). A pair is one frame of the burst; its two files expand as a pair inside the
-  expanded burst.
+  (an iPhone's). A pair or a shutter press is one frame of the burst; its files expand as one
+  photo's inside the expanded burst.
 - **Not a burst: a camera's continuous frames.** MediaMetadata reports the number a Sony body
   records for each frame of a continuous sequence (`continuousShootingFrame`), and the stored
   metadata record keeps it. It says where a frame stands in its sequence, not which sequence:
@@ -252,6 +254,39 @@ an ordinary photo. The duplicates scope never collapses.
 - A camera's burst shows frame by frame, as before it was read.
 - The stem key change can pair a companion or naming bundle that differs only in Unicode
   normalization on a case-insensitive volume, where Finder already treats the names as equal.
+
+## Amendment 2026-12-06: the files of one shutter press
+
+An iPhone Portrait photo synced from an Immich account showed twice: the original and the copy
+Photos rendered with the depth effect, each in its own asset folder (`<name>.heic` and
+`<name> 1.heic`). Every file one press makes carries Apple's capture request identifier
+(MakerNote `0x0020`, MM-056); on the reference library 577 pairs of the account's stills match
+by name and capture time (`docs/research/2026-12-06-shutter-press-stacks.md`).
+
+Options for what says two files are one shot:
+
+- **The capture request identifier (chosen).** A fact the camera writes into every file of
+  the press. Bad: only a read of the bytes gives it, so a cloud-only file is fetched once.
+  Failure mode: a file whose writer drops the MakerNote stands alone, as it does today.
+- **The names a server gives copies (` 1`, `(1)`, `_edited`).** One server's convention, not
+  a fact about the files. Bad: Otos is for every library. Failure mode: two unrelated
+  photos with one name and a suffix stack.
+- **One capture time.** Two shots in one second share it, and the reference account stores
+  whole seconds. Failure mode: a wrong stack hides a photo.
+
+Decided:
+- A third kind, `capture`, decided after pairs and before bursts: a file is in one photo, and
+  a pair's files keep their pair. Like a pair, a press is one frame of a burst; its key is the
+  member the user chose most recently (`stack_key_chosen_at_unix_ms`), else the first in name
+  order, which on a server's staging is the original before its ` 1` copy.
+- Collapsed, it is unbadged as a pair is; Info's and the edit panel's switch name its files
+  by type, numbered where alike (DES-116, DES-117).
+- It forms whatever the RAW pairing setting says: that setting is about RAW files.
+- Stored as `media_asset.capture_request_identifier` (v91) and read through
+  `idx_media_asset_capture_request`; `person_photo` carries it as it does the burst.
+- A cloud-only Apple still whose record predates the identifier is fetched once (ENR-020)
+  only when another Apple still of its root shares its capture time, about a fifth of an
+  account's iPhone stills. The time narrows what is fetched; it never decides a stack.
 
 ## Confirmation
 

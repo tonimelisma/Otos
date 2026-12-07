@@ -94,6 +94,53 @@ struct PhotoStackStoreTests {
     }
 
     // Validates: ARC-062
+    /// The files one shutter press made, each in its own folder as an account stages them, are
+    /// read as one photo once enrichment reads the capture request they share: in the
+    /// library's order, and in an import batch holding one of them, whose stacks are built from
+    /// its own rows, the press is whole.
+    @Test func filesSharingACaptureRequestAreReadAsOnePhoto() async throws {
+        let requests = ["a/IMG_1.HEIC": "R1", "b/IMG_1 1.HEIC": "R1", "c/IMG_2.HEIC": "R2"]
+        try await withLibrary(requests.keys.sorted()) { library in
+            #expect(try await library.ordered().stacks.stacks.isEmpty)
+            let assets = try await library.store.windowReads.mediaAssets(for: requests.keys.map(library.id))
+            _ = await library.store.applyEnrichmentBatch(assets.values.map { asset in
+                EnrichmentResult(
+                    id: asset.id,
+                    metadata: AssetMetadata(timestamps: [], captureRequestIdentifier: requests[asset.id.relativePath.rawValue]),
+                    enrichedKind: .image,
+                    thumbnailPath: nil,
+                    sourceSize: asset.byteSize,
+                    sourceMTimeSeconds: MediaAsset.mtimeSeconds(asset.contentModifiedAt),
+                    contentHash: nil
+                )
+            })
+            let first = library.id("a/IMG_1.HEIC"), second = library.id("b/IMG_1 1.HEIC")
+            let whole = try await library.ordered()
+            let photo = try #require(whole.stacks.stack(containing: second))
+            #expect(photo.id.kind == .capture)
+            #expect(photo.members == [first, second])
+            #expect(photo.key == first)
+            #expect(whole.stacks.stack(containing: library.id("c/IMG_2.HEIC")) == nil)
+
+            let batch = ImportBatchID(unixMilliseconds: 1_800_000_000_000)
+            let stamp = try makeTestDatabaseQueue(path: library.databaseURL.path(percentEncoded: false))
+            try await stamp.write { db in
+                try db.execute(
+                    sql: "UPDATE media_asset SET import_batch_unix_ms = ? WHERE relative_path = 'b/IMG_1 1.HEIC'",
+                    arguments: [batch.unixMilliseconds]
+                )
+            }
+            try stamp.close()
+            let ordered = try await library.store.windowReads.orderedAssetIDs(
+                for: CatalogQueryDescriptor(scope: .importBatch(batch)),
+                availableLibraryPaths: [library.rootPath]
+            )
+            #expect(try #require(ordered.builtStacks).span != .roots)
+            #expect(ordered.stacks == CatalogStacks([photo]))
+        }
+    }
+
+    // Validates: ARC-062
     /// A camera's continuous frames never stack, though their metadata carries the frame
     /// number the camera recorded: the number says where a frame stands in its sequence, not
     /// which sequence (ADR 0052). Burst A culled to its frame 2 and burst B, another day in

@@ -294,6 +294,51 @@ struct MetadataRefresherTests {
         #expect(stored.map(\.id) == [other])
     }
 
+    // Validates: ENR-020
+    /// ADR 0052: a cloud-only Apple still read before MediaMetadata reported the capture
+    /// request identifier may be one file of a shutter press when another Apple still of its
+    /// root was taken at its capture time, so it is handed to enrichment to download; one whose
+    /// capture time no other still shares is skipped and never downloaded.
+    @Test func aCloudOnlyAppleStillSharingItsCaptureTimeIsDownloadedForItsShutterPress() async throws {
+        let temp = try makeTestDirectory()
+        let root = temp.appending(path: "Pics", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let rootPath = try CatalogPath.normalizedDirectoryPath(for: root)
+        let files = ["a/IMG_1.HEIC", "b/IMG_1 1.HEIC", "c/IMG_2.HEIC"]
+        let store = makeTestStore(location: .inMemory, scanner: fixedScanner(files))
+        try await store.start(scansSavedLibraries: false)
+        try await store.addLibrary(url: root)
+        let scanned = try await waitForCatalogStoreState(store) { !$0.isScanning && $0.testAssets.count == 3 }
+        let id = { (path: String) in MediaAssetID(libraryRootPath: rootPath, relativePath: MediaRelativePath(rawValue: path)) }
+        let pressed = Date(timeIntervalSince1970: 1_679_692_804)
+        _ = await store.applyEnrichmentBatch(scanned.testAssets.map { asset in
+            EnrichmentResult(
+                id: asset.id,
+                metadata: AssetMetadata(
+                    family: "heif",
+                    timestamps: [.absolute(instant: asset.id == id("c/IMG_2.HEIC") ? pressed + 60 : pressed)],
+                    cameraMake: "Apple",
+                    extractionRevision: 4
+                ),
+                enrichedKind: .image,
+                thumbnailPath: "old.jpg",
+                sourceSize: asset.byteSize,
+                sourceMTimeSeconds: MediaAsset.mtimeSeconds(asset.contentModifiedAt),
+                // Each file its own digest: two rows with one digest are one photo (ADR 0054).
+                contentHash: ContentDigest(
+                    bytes: [UInt8](repeating: UInt8(files.firstIndex(of: asset.id.relativePath.rawValue) ?? 0) + 1, count: ContentDigest.byteCount)
+                )
+            )
+        })
+
+        let summary = await MetadataRefresher(store: store, locality: { _ in .fetchable }).refresh()
+
+        #expect(summary == MetadataRefreshSummary(read: 0, written: 0, skipped: 1, downloadsRequested: 2, failed: false))
+        let handedOver = try await catalogStoreTestState(store).testAssets
+        #expect(Set(handedOver.filter { $0.needsEnrichment(.products) }.map(\.id)) == [id("a/IMG_1.HEIC"), id("b/IMG_1 1.HEIC")])
+        await store.shutdown()
+    }
+
     /// Each row's rendering stamp, its `rendered_source_size`; nil inside when it is stale.
     private func renderedStamps(_ databaseURL: URL) async throws -> [String: Int64?] {
         try await makeTestDatabaseQueue(path: databaseURL.path(percentEncoded: false)).read { db in

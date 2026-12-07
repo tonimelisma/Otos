@@ -118,6 +118,65 @@ struct PhotoStackTests {
         #expect(jpeg.badgeLabel == "JPG" && jpeg.onBand && jpeg.isKey)
     }
 
+    // MARK: Shutter presses
+
+    private func press(
+        _ path: String, _ kind: MediaKind = .image, request: String? = "R1", burst: String? = nil, at capture: Double? = 1,
+        chosenAt: Int64? = nil
+    ) -> PhotoStackCandidate {
+        var still = candidate(path, kind, chosenAt: chosenAt)
+        still.captureRequestIdentifier = request
+        still.burstIdentifier = burst
+        still.captureLocal = capture
+        return still
+    }
+
+    // Validates: ARC-062
+    /// The files one shutter press made — an iPhone original and the copy Photos rendered
+    /// from it, each in its own folder as an Immich account stages them — are one photo:
+    /// one stack, unbadged, its key the first in name order, the user's latest choice winning.
+    @Test func theFilesOfOneShutterPressAreOnePhoto() throws {
+        let found = stacks([
+            press("b/20240101_120000000_iOS.heic"), press("a/20240101_120000000_iOS 1.heic"),
+            press("c/IMG_9.HEIC", request: "R9"),
+        ])
+        let photo = try #require(found.first)
+        #expect(found.count == 1)
+        #expect(photo.id.kind == .capture)
+        #expect(photo.members == [id("a/20240101_120000000_iOS 1.heic"), id("b/20240101_120000000_iOS.heic")])
+        #expect(photo.key == id("a/20240101_120000000_iOS 1.heic"))
+        #expect(photo.photos == [photo.key])
+        #expect(photo.rawMembers.isEmpty)
+        #expect(photo.label(of: id("a/20240101_120000000_iOS 1.heic")) == "HEIC 1")
+        #expect(photo.label(of: id("b/20240101_120000000_iOS.heic")) == "HEIC 2")
+        let chosen = try #require(stacks([press("a/IMG_1.HEIC"), press("b/IMG_1.JPG", chosenAt: 7)]).first)
+        #expect(chosen.key == id("b/IMG_1.JPG"))
+        #expect(chosen.label(of: id("b/IMG_1.JPG")) == "JPG")
+        #expect(stacks([press("IMG_1.HEIC"), press("IMG_2.HEIC", request: "R2")]).isEmpty)
+    }
+
+    // Validates: ARC-062
+    /// A RAW+JPEG pair keeps its files when they also carry a request: a file is in one
+    /// photo, and the pair is decided first.
+    @Test func aPairOutranksAShutterPress() {
+        let found = stacks([press("a/IMG_1.DNG", .raw), press("a/IMG_1.JPG"), press("b/IMG_1 1.JPG")])
+        #expect(found.map(\.id.kind) == [.pair])
+    }
+
+    // Validates: ARC-062
+    /// A shutter press is one frame of a burst, shown as its key, both its files the burst's.
+    @Test func aShutterPressIsOneFrameOfABurst() throws {
+        let found = stacks([
+            press("a/IMG_1.HEIC", burst: "B1", at: 1), press("b/IMG_1 1.HEIC", burst: "B1", at: 1),
+            press("a/IMG_2.HEIC", request: "R2", burst: "B1", at: 2),
+        ])
+        let photo = try #require(found.first { $0.id.kind == .capture })
+        let burst = try burst(in: found)
+        #expect(burst.photos == [photo.key, id("a/IMG_2.HEIC")])
+        #expect(Set(burst.members) == [id("a/IMG_1.HEIC"), id("b/IMG_1 1.HEIC"), id("a/IMG_2.HEIC")])
+        #expect(CatalogStacks(found).stack(containing: id("b/IMG_1 1.HEIC"))?.id == burst.id)
+    }
+
     // MARK: Bursts
 
     private func frame(
@@ -244,7 +303,7 @@ struct PhotoStackTests {
         let filesShown = collapse(ids, found, expanded: [burst.id, pair.id])
         #expect(filesShown.ids == ids)
         #expect(filesShown.grid.expanded(shownBy: id("IMG_1.DNG")) == pair)
-        #expect(filesShown.grid.pair(shownBy: id("IMG_1.DNG")) == pair)
+        #expect(filesShown.grid.photo(shownBy: id("IMG_1.DNG")) == pair)
     }
 
     // Validates: APP-075

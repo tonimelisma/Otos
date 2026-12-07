@@ -19,19 +19,24 @@
     @Suite(.testScope, .serialized)
     struct CatalogMigrationCostTests {
         /// The newest migration, and the statements that put a catalog it migrated back to the
-        /// schema before it: v90 changes no schema, so only its record goes, with Apply Auto on and
-        /// Auto's values written into every RAW and video with no recipe, a tenth of them at Exposure
-        /// +4, the old range's end, which v90 takes back.
-        static let newest = CatalogSchema.exposureRangeMigrationIdentifier
+        /// schema before it: v91's column, index and person-table column go, and the triggers it
+        /// made again are made as v79 and v81 left them.
+        static let newest = CatalogSchema.captureRequestMigrationIdentifier
 
         static func schemaBeforeNewest() throws -> [String] {
-            [
-                "UPDATE default_auto SET applies = 1",
-                """
-                UPDATE media_asset SET edit_revision = edit_revision + 1, default_auto_revision = edit_revision + 1,
-                    edit_recipe_json = CASE WHEN byte_size % 10 = 0 THEN '{"exposure":4}' ELSE '{"exposure":0.5}' END
-                WHERE best_kind IN ('raw', 'video') AND edit_recipe_json IS NULL
-                """,
+            let v81FaceTriggers = CatalogSchema.triggerConflictPolicyStatements.filter { $0.contains("CREATE TRIGGER face_person_photo") }
+            let v79PhotoTrigger = CatalogSchema.photoCopyKeyStatements.filter {
+                $0.contains("CREATE TRIGGER media_asset_person_photo_updated")
+            }
+            try #require(v81FaceTriggers.count == 2 && v79PhotoTrigger.count == 1)
+            return [
+                "DROP TRIGGER face_person_photo_inserted",
+                "DROP TRIGGER face_person_photo_updated",
+                "DROP TRIGGER media_asset_person_photo_updated",
+                "DROP INDEX idx_media_asset_capture_request",
+                "ALTER TABLE media_asset DROP COLUMN capture_request_identifier",
+                "ALTER TABLE person_photo DROP COLUMN capture_request_identifier",
+            ] + v81FaceTriggers + v79PhotoTrigger + [
                 "DELETE FROM grdb_migrations WHERE identifier = '\(newest)'",
             ]
         }

@@ -6,6 +6,10 @@ here.
 
 ## Rules learned
 
+- SQLite (3.54) never plans an index as covering for a query that reads a generated column,
+  even a stored one that is a key column of that index: a read testing `best_kind` loads each
+  row it seeks. Adding columns to make such a read covering buys nothing; check the plan with
+  `EXPLAIN QUERY PLAN` first (`docs/research/2026-12-06-shutter-press-stacks.md`).
 - A long SwiftUI modifier chain type-checks in seconds, on one core of every build that
   compiles it: `ContentView.body` took 12.6 s until it was split into a view property and two
   `ViewModifier`s. Find such code with `-Xfrontend -warn-long-function-bodies=200

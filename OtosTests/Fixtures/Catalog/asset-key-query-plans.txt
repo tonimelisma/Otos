@@ -65,7 +65,7 @@ CORRELATED SCALAR SUBQUERY 1
 CORRELATED SCALAR SUBQUERY 2
   SEARCH member USING INDEX idx_media_asset_content_identifier (library_root_id=? AND content_identifier=? AND parent_path=?)
 
-== AssetRowSQL.askedPhotoBurstSQL
+== AssetRowSQL.askedPhotoSeedsSQL
 SEARCH media_asset USING INDEX sqlite_autoindex_media_asset_1 (library_root_id=? AND relative_path=?)
 
 == PeopleSQL.writePersonSummarySQL
@@ -200,8 +200,11 @@ SEARCH media_asset USING INDEX sqlite_autoindex_media_asset_1 (library_root_id=?
 
 == AssetEnrichmentSQL.requestEnrichmentDownloadSQL
 SEARCH media_asset USING INDEX sqlite_autoindex_media_asset_1 (library_root_id=? AND relative_path=?)
-CORRELATED SCALAR SUBQUERY 1
+CORRELATED SCALAR SUBQUERY 2
   SEARCH m USING INDEX sqlite_autoindex_asset_metadata_1 (library_root_id=? AND relative_path=?)
+  CORRELATED SCALAR SUBQUERY 1
+    SEARCH twin USING INDEX idx_media_asset_best_capture_root_desc (library_root_id=? AND best_capture_local=?)
+    SEARCH twin_metadata USING INDEX sqlite_autoindex_asset_metadata_1 (library_root_id=? AND relative_path=?)
 
 == AssetEnrichmentSQL.metadataRefreshStillOwedSQL
 SEARCH a USING INDEX sqlite_autoindex_media_asset_1 (library_root_id=? AND relative_path=?)

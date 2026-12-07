@@ -6,7 +6,7 @@ import Testing
 /// and Edit's alike, for the file shown; the loupe carries none.
 @Suite(.testScope)
 @MainActor
-struct PairSwitchPlacementTests {
+struct ShownFileSwitchPlacementTests {
     // Validates: APP-076
     @Test func theInspectorsSwitchIsForThePairShown() async throws {
         let temp = try makeTestDirectory()
@@ -31,7 +31,7 @@ struct PairSwitchPlacementTests {
             let collapsed = PhotoStackCollapse.collapse(
                 ids: ordered.ids, dayBuckets: [], coordinates: [], stacks: ordered.stacks, expanded: []
             )
-            let pair = try #require(collapsed.grid.pair(shownBy: jpeg))
+            let pair = try #require(collapsed.grid.photo(shownBy: jpeg))
 
             let model = models.make(store: store, ids: collapsed.ids)
             model.applyState(CatalogWindowState(
@@ -50,11 +50,11 @@ struct PairSwitchPlacementTests {
             ))
             model.openLoupe(id: jpeg)
             model.toggleInspector(.info)
-            try await waitUntil { model.pairSwitch == PairSwitchTarget(pair: pair, shown: jpeg) }
+            try await waitUntil { model.shownFileSwitch == ShownFileSwitchTarget(photo: pair, shown: jpeg) }
 
             model.toggleInspector(.edit)
             #expect(model.isEditPanelPresented)
-            #expect(model.pairSwitch == PairSwitchTarget(pair: pair, shown: jpeg))
+            #expect(model.shownFileSwitch == ShownFileSwitchTarget(photo: pair, shown: jpeg))
         } catch {
             await models.finish()
             await store.shutdown()

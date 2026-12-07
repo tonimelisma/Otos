@@ -80,6 +80,23 @@ final class SubsecondAndBurstTests: XCTestCase {
         XCTAssertNil(MediaMetadataReader.read(url: url).burstIdentifier)
     }
 
+    // Validates: MM-056
+    func testAnAppleStillReportsTheCaptureRequestItCameFrom() throws {
+        let request = "1F2E3D4C-5B6A-4798-8A7B-6C5D4E3F2A1B"
+        let note = appleMakerNote(entries: [(0x000B, "8A1C2B3D-4E5F-6071-8293-A4B5C6D7E8F9"), (0x0020, request)])
+        let result = try MediaMetadataReader.read(url: write(jpeg(exifEntries: [undefined(0x927C, note)])))
+        XCTAssertEqual(result.captureRequestIdentifier, request)
+        XCTAssertEqual(result.burstIdentifier, "8A1C2B3D-4E5F-6071-8293-A4B5C6D7E8F9", "each tag is read on its own")
+    }
+
+    // Validates: MM-056
+    func testAStillWithoutACaptureRequestReportsNone() throws {
+        let note = appleMakerNote(entries: [(0x000B, "8A1C2B3D-4E5F-6071-8293-A4B5C6D7E8F9")])
+        XCTAssertNil(try MediaMetadataReader.read(url: write(jpeg(exifEntries: [undefined(0x927C, note)]))).captureRequestIdentifier)
+        let empty = appleMakerNote(entries: [(0x0020, "")])
+        XCTAssertNil(try MediaMetadataReader.read(url: write(jpeg(exifEntries: [undefined(0x927C, empty)]))).captureRequestIdentifier)
+    }
+
     // MARK: - Fixtures
 
     private struct Entry {
@@ -96,17 +113,31 @@ final class SubsecondAndBurstTests: XCTestCase {
         Entry(tag: tag, type: 7, payload: data)
     }
 
-    /// An Apple MakerNote whose IFD holds only the burst identifier (tag `0x000B`), its value
-    /// offset counted from the MakerNote's start.
+    /// An Apple MakerNote whose IFD holds only the burst identifier (tag `0x000B`).
     private func appleMakerNote(burst: String) -> Data {
-        let text = Data(burst.utf8) + Data([0])
+        appleMakerNote(entries: [(0x000B, burst)])
+    }
+
+    /// An Apple MakerNote whose IFD holds the given ASCII tags in tag order, a value of more
+    /// than four bytes placed after the IFD at an offset counted from the MakerNote's start.
+    private func appleMakerNote(entries: [(tag: UInt16, text: String)]) -> Data {
         let headerLength = 14
-        let ifdLength = 2 + 12 + 4
+        let ifdLength = 2 + 12 * entries.count + 4
         var note = Data("Apple iOS".utf8) + Data([0, 0, 1]) + Data("MM".utf8)
-        note += be16(1)
-        note += be16(0x000B) + be16(2) + be32(UInt32(text.count)) + be32(UInt32(headerLength + ifdLength))
+        note += be16(UInt16(entries.count))
+        var values = Data()
+        for entry in entries.sorted(by: { $0.tag < $1.tag }) {
+            let text = Data(entry.text.utf8) + Data([0])
+            note += be16(entry.tag) + be16(2) + be32(UInt32(text.count))
+            if text.count <= 4 {
+                note += text + Data(repeating: 0, count: 4 - text.count)
+            } else {
+                note += be32(UInt32(headerLength + ifdLength + values.count))
+                values += text
+            }
+        }
         note += be32(0)
-        return note + text
+        return note + values
     }
 
     /// A big-endian Exif TIFF in a JPEG: IFD0 points at an Exif IFD holding `exifEntries`,

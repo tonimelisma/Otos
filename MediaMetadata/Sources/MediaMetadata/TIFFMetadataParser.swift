@@ -139,6 +139,8 @@ struct TIFFMetadataParser {
         static let contentIdentifier: UInt16 = 0x0011
         /// Shared by every frame of one burst, absent otherwise (`exiftool`'s `BurstUUID`).
         static let burstIdentifier: UInt16 = 0x000B
+        /// Shared by every file one shutter press made (`exiftool`'s `ImageCaptureRequestID`).
+        static let captureRequestIdentifier: UInt16 = 0x0020
         /// Gravity at capture in the device's frame, three signed rationals in g
         /// (`exiftool`'s `AccelerationVector`).
         static let accelerationVector: UInt16 = 0x0008
@@ -871,6 +873,15 @@ struct TIFFMetadataParser {
                 key: BurstIdentifierEvidence.key,
                 value: ascii.value,
                 sourcePath: "\(path).BurstUUID",
+                byteRange: ascii.byteRange
+            )
+        }
+        if let request = ifd[AppleMakerNote.captureRequestIdentifier], let ascii = asciiValue(from: rebased(request)) {
+            _ = appendFinding(
+                namespace: CaptureRequestEvidence.namespace,
+                key: CaptureRequestEvidence.key,
+                value: ascii.value,
+                sourcePath: "\(path).ImageCaptureRequestID",
                 byteRange: ascii.byteRange
             )
         }

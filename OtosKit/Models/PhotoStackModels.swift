@@ -2,22 +2,27 @@ import Foundation
 
 // File guide: a stack is several files Otos shows as one photo until the user expands it
 // (ADR 0052). Stacks are derived, never stored: the Store reads the candidate stills — the
-// stills of each folder that can hold a pair and every still carrying a burst identifier —
-// and `PhotoStackRule` decides the stacks from their names, kinds and identifiers alone, so a rename, move,
-// deletion or enrichment can never leave one stale. A pair is one frame of a burst, so the
-// projection collapses in two passes: pairs to their key file, then bursts to their key
-// frame. Everything here is a value.
+// stills of each folder that can hold a pair, every still carrying a burst identifier, and
+// every still sharing its capture request with another — and `PhotoStackRule` decides the
+// stacks from their names, kinds and identifiers alone, so a rename, move, deletion or
+// enrichment can never leave one stale. A pair or a shutter press is one photo and one frame
+// of a burst, so the projection collapses in two passes: each photo's files to its key file,
+// then bursts to their key frame. Everything here is a value.
 
 /// What makes the files one photo.
 nonisolated enum PhotoStackKind: String, Equatable, Hashable, Sendable {
     /// A RAW and the camera's processed still of the same shot: one folder, one stem key.
     case pair
+    /// The files one shutter press made: an iPhone's original and the copies Photos rendered
+    /// from it (an edit, a Portrait's depth effect), carrying one capture request identifier
+    /// in any folders of one root.
+    case capture
     /// The frames of one burst: an iPhone's stills carrying one burst identifier.
     case burst
 }
 
 /// A stack's identity: its kind, its root and the derived key its members share — a pair's
-/// stem key, an iPhone burst's identifier. It names nothing stored; it is recomputed from the
+/// stem key, a shutter press's capture request identifier, an iPhone burst's identifier. It names nothing stored; it is recomputed from the
 /// files on every read.
 nonisolated struct PhotoStackID: Hashable, Sendable {
     let kind: PhotoStackKind
@@ -34,6 +39,7 @@ nonisolated struct PhotoStackCandidate: Equatable, Sendable {
     let kind: MediaKind
     let nameKey: FilesystemNameKey
     var burstIdentifier: String?
+    var captureRequestIdentifier: String?
     var captureLocal: Double?
     var choice: MediaChoice = .notRated
     var keyChosenAtUnixMs: Int64?
@@ -53,7 +59,8 @@ nonisolated struct PhotoStackCandidate: Equatable, Sendable {
 /// order. How a surface names a member follows from these facts.
 nonisolated struct PhotoStack: Equatable, Sendable {
     let id: PhotoStackID
-    /// A pair's two files in natural name order; a burst's files frame by frame.
+    /// A pair's or a shutter press's files in natural name order; a burst's files frame by
+    /// frame.
     let members: [MediaAssetID]
     let key: MediaAssetID
     /// A choice on a collapsed stack is the key's (ADR 0052: curation uses the key member),
@@ -67,10 +74,12 @@ nonisolated struct PhotoStack: Equatable, Sendable {
     }
 }
 
-/// Every stack the browser's order can hold, and which pair and which burst each file is in.
+/// Every stack the browser's order can hold, and which photo and which burst each file is in.
+/// A photo is a RAW+JPEG pair or a shutter press: the stack of one photo's files, inside
+/// any burst.
 nonisolated struct CatalogStacks: Equatable, Sendable {
     let stacks: [PhotoStackID: PhotoStack]
-    let pairOfMember: [MediaAssetID: PhotoStackID]
+    let photoOfMember: [MediaAssetID: PhotoStackID]
     let burstOfMember: [MediaAssetID: PhotoStackID]
     /// Every file of every stack: what the collapse probes each file of the order by, once.
     let stackedMembers: Set<MediaAssetID>
@@ -79,45 +88,45 @@ nonisolated struct CatalogStacks: Equatable, Sendable {
 
     init(_ stacks: [PhotoStack]) {
         var byID: [PhotoStackID: PhotoStack] = [:]
-        var pairOf: [MediaAssetID: PhotoStackID] = [:]
+        var photoOf: [MediaAssetID: PhotoStackID] = [:]
         var burstOf: [MediaAssetID: PhotoStackID] = [:]
         for stack in stacks {
             byID[stack.id] = stack
             for member in stack.members {
                 switch stack.id.kind {
-                case .pair: pairOf[member] = stack.id
+                case .pair, .capture: photoOf[member] = stack.id
                 case .burst: burstOf[member] = stack.id
                 }
             }
         }
         self.stacks = byID
-        pairOfMember = pairOf
+        photoOfMember = photoOf
         burstOfMember = burstOf
-        stackedMembers = Set(pairOf.keys).union(burstOf.keys)
+        stackedMembers = Set(photoOf.keys).union(burstOf.keys)
     }
 
-    /// The outermost stack `id` is a member of — its burst, else its pair — or nil when it
+    /// The outermost stack `id` is a member of — its burst, else its photo — or nil when it
     /// stands alone.
     func stack(containing id: MediaAssetID) -> PhotoStack? {
-        (burstOfMember[id] ?? pairOfMember[id]).flatMap { stacks[$0] }
+        (burstOfMember[id] ?? photoOfMember[id]).flatMap { stacks[$0] }
     }
 
-    /// Whether a stack `id` is a file of — its pair or its burst — has a Disliked key. A
+    /// Whether a stack `id` is a file of — its photo or its burst — has a Disliked key. A
     /// choice on a collapsed stack is its key's (ADR 0052), so a surface that leaves Disliked
     /// photos out (On This Day) leaves out every file of such a stack, the key's RAW twin
     /// included, and a burst's other frames with it.
     func isInStackWithDislikedKey(_ id: MediaAssetID) -> Bool {
-        [pairOfMember[id], burstOfMember[id]].contains { stackID in
+        [photoOfMember[id], burstOfMember[id]].contains { stackID in
             stackID.flatMap { stacks[$0] }?.keyChoice == .disliked
         }
     }
 
     /// The file each member shows as when its stacks are collapsed: every burst file as its
-    /// burst's key, every other pair file as its pair's key. People count a stack once.
+    /// burst's key, every other photo file as its photo's key. People count a stack once.
     var keyOfMember: [MediaAssetID: MediaAssetID] {
         var keys: [MediaAssetID: MediaAssetID] = [:]
-        for (member, pair) in pairOfMember {
-            keys[member] = stacks[pair]?.key
+        for (member, photo) in photoOfMember {
+            keys[member] = stacks[photo]?.key
         }
         for (member, burst) in burstOfMember {
             keys[member] = stacks[burst]?.key
@@ -143,8 +152,12 @@ nonisolated enum PhotoStackRule {
     /// a RAW alone, two JPEGs, a RAW with a JPEG and a HEIC — pairs nothing. The processed
     /// file is the default key, as Apple Photos shows it.
     ///
-    /// A burst is two or more frames whose stills carry one burst identifier. A pair is one
-    /// frame, shown as its pair's key. Its default key is its first Liked frame, else its
+    /// A shutter press is two or more stills, in any folders of the root, carrying one capture
+    /// request identifier and in no pair: one photo, its files in natural name order, its
+    /// default key the first of them. A file is in one photo, so a pair is decided first.
+    ///
+    /// A burst is two or more frames whose stills carry one burst identifier. A pair or a
+    /// shutter press is one frame, shown as its key. Its default key is its first Liked frame, else its
     /// first frame in capture order (ADR 0052). A camera's continuous-shooting frames never
     /// stack: the frame number a camera records says where a frame stands in its sequence
     /// but not which sequence, so after the user deletes a burst's leading frames nothing
@@ -160,7 +173,38 @@ nonisolated enum PhotoStackRule {
         // Built as `MappedArrayBuilder` says: a root's candidates are library-scale.
         let stills = MappedArrayBuilder.collect(candidates) { $0.kind != .video ? $0 : nil }
         let pairs = pairing == .paired ? pairs(stills, libraryRootPath: libraryRootPath) : []
-        return pairs + bursts(stills, pairs: pairs, libraryRootPath: libraryRootPath)
+        let photos = pairs + presses(stills, pairs: pairs, libraryRootPath: libraryRootPath)
+        return photos + bursts(stills, photos: photos, libraryRootPath: libraryRootPath)
+    }
+
+    /// Shutter presses by their capture request identifier, of the stills no pair holds.
+    private static func presses(
+        _ stills: [PhotoStackCandidate],
+        pairs: [PhotoStack],
+        libraryRootPath: LibraryRootPath
+    ) -> [PhotoStack] {
+        let paired = Set(pairs.flatMap(\.members).map(\.relativePath))
+        let carriers = MappedArrayBuilder.collect(stills) {
+            $0.captureRequestIdentifier != nil && !paired.contains($0.relativePath) ? $0 : nil
+        }
+        guard !carriers.isEmpty else { return [] }
+        return MappedArrayBuilder.collect(Dictionary(exactlyGrouping: carriers) { $0.captureRequestIdentifier ?? "" }) { request, group in
+            guard group.count >= 2 else { return nil }
+            let files = group.sorted { $0.sortKey < $1.sortKey }
+            // The member the user chose most recently, else the first in name order.
+            let key = files.filter { $0.keyChosenAtUnixMs != nil }
+                .max { ($0.keyChosenAtUnixMs ?? 0) < ($1.keyChosenAtUnixMs ?? 0) } ?? files[0]
+            let keyID = MediaAssetID(libraryRootPath: libraryRootPath, relativePath: key.relativePath)
+            let members = files.map { MediaAssetID(libraryRootPath: libraryRootPath, relativePath: $0.relativePath) }
+            return PhotoStack(
+                id: PhotoStackID(kind: .capture, libraryRootPath: libraryRootPath, key: request),
+                members: members,
+                key: keyID,
+                keyChoice: key.choice,
+                rawMembers: Set(zip(files, members).filter { $0.0.kind == .raw }.map(\.1)),
+                photos: [keyID]
+            )
+        }
     }
 
     private static func pairs(_ stills: [PhotoStackCandidate], libraryRootPath: LibraryRootPath) -> [PhotoStack] {
@@ -193,16 +237,16 @@ nonisolated enum PhotoStackRule {
     /// Bursts by their identifier.
     private static func bursts(
         _ stills: [PhotoStackCandidate],
-        pairs: [PhotoStack],
+        photos: [PhotoStack],
         libraryRootPath: LibraryRootPath
     ) -> [PhotoStack] {
         let carriers = MappedArrayBuilder.collect(stills) { $0.burstIdentifier != nil ? $0 : nil }
         // Most libraries hold no burst at all; the lookups below are built only for one that does.
         guard !carriers.isEmpty else { return [] }
-        var pairOfFile: [MediaRelativePath: PhotoStack] = [:]
-        for pair in pairs {
-            for member in pair.members {
-                pairOfFile[member.relativePath] = pair
+        var photoOfFile: [MediaRelativePath: PhotoStack] = [:]
+        for photo in photos {
+            for member in photo.members {
+                photoOfFile[member.relativePath] = photo
             }
         }
         let byPath = Dictionary(stills.map { ($0.relativePath, $0) }, uniquingKeysWith: { first, _ in first })
@@ -210,7 +254,7 @@ nonisolated enum PhotoStackRule {
             .compactMap { identifier, group in
                 stack(
                     identifier: identifier,
-                    frames: frames(of: group, pairOfFile: pairOfFile, byPath: byPath, libraryRootPath: libraryRootPath),
+                    frames: frames(of: group, photoOfFile: photoOfFile, byPath: byPath, libraryRootPath: libraryRootPath),
                     libraryRootPath: libraryRootPath
                 )
             }
@@ -251,22 +295,22 @@ nonisolated enum PhotoStackRule {
         }
     }
 
-    /// The frames `carriers` make: a pair is one frame, shown as its pair's key; any other
-    /// still is a frame by itself.
+    /// The frames `carriers` make: a pair or a shutter press is one frame, shown as its key;
+    /// any other still is a frame by itself.
     private static func frames(
         of carriers: [PhotoStackCandidate],
-        pairOfFile: [MediaRelativePath: PhotoStack],
+        photoOfFile: [MediaRelativePath: PhotoStack],
         byPath: [MediaRelativePath: PhotoStackCandidate],
         libraryRootPath: LibraryRootPath
     ) -> [Frame] {
         var frames: [Frame] = []
         var framed = Set<MediaRelativePath>()
         for carrier in carriers where !framed.contains(carrier.relativePath) {
-            if let pair = pairOfFile[carrier.relativePath] {
-                let files = pair.members.compactMap { byPath[$0.relativePath] }
+            if let photo = photoOfFile[carrier.relativePath] {
+                let files = photo.members.compactMap { byPath[$0.relativePath] }
                 framed.formUnion(files.map(\.relativePath))
                 frames.append(Frame(
-                    files: files, shown: pair.key, shownChoice: pair.keyChoice, rawFiles: Array(pair.rawMembers)
+                    files: files, shown: photo.key, shownChoice: photo.keyChoice, rawFiles: Array(photo.rawMembers)
                 ))
             } else {
                 framed.insert(carrier.relativePath)
@@ -301,29 +345,29 @@ nonisolated enum PhotoStackRule {
     }
 }
 
-/// How one tile shows the stacks it is in: its pair and its burst, each with whether the
-/// user expanded it. A tile can be in both — a pair is one frame of a burst.
+/// How one tile shows the stacks it is in: its photo and its burst, each with whether the
+/// user expanded it. A tile can be in both — a photo is one frame of a burst.
 nonisolated struct TileStacks: Equatable, Sendable {
-    var pair: PhotoStack?
-    var pairExpanded = false
+    var photo: PhotoStack?
+    var photoExpanded = false
     var burst: PhotoStack?
     var burstExpanded = false
 
-    /// The collapsed stack the tile stands for, outermost first: its burst, else its pair.
+    /// The collapsed stack the tile stands for, outermost first: its burst, else its photo.
     var collapsed: PhotoStack? {
         if let burst, !burstExpanded {
             return burst
         }
-        if let pair, !pairExpanded {
-            return pair
+        if let photo, !photoExpanded {
+            return photo
         }
         return nil
     }
 
-    /// The innermost expanded stack the tile is a member of: its pair, else its burst.
+    /// The innermost expanded stack the tile is a member of: its photo, else its burst.
     var expanded: PhotoStack? {
-        if let pair, pairExpanded {
-            return pair
+        if let photo, photoExpanded {
+            return photo
         }
         if let burst, burstExpanded {
             return burst
@@ -335,9 +379,9 @@ nonisolated struct TileStacks: Equatable, Sendable {
 /// How the published order shows each stack (ADR 0052). A collapsed stack is one tile, its
 /// shown file; an expanded stack is every member present, in order, on one band. A stack
 /// with fewer than two members present — a filter showing only RAWs, say, or a burst with
-/// one frame present, whose pair counts once — is not one here: its files show as any other.
+/// one frame present, whose photo counts once — is not one here: its files show as any other.
 nonisolated struct CatalogGridStacks: Equatable, Sendable {
-    /// Each tile in a stack, with its pair and its burst.
+    /// Each tile in a stack, with its photo and its burst.
     let tiles: [MediaAssetID: TileStacks]
     /// Each hidden file, mapped to the tile shown for it: where a selection or focus on a
     /// file goes when its stack collapses or changes its key.
@@ -361,9 +405,9 @@ nonisolated struct CatalogGridStacks: Equatable, Sendable {
         tiles[id]?.expanded
     }
 
-    /// The RAW+JPEG pair the tile showing `id` is a file of, collapsed or expanded.
-    func pair(shownBy id: MediaAssetID) -> PhotoStack? {
-        tiles[id]?.pair
+    /// The pair or shutter press the tile showing `id` is a file of, collapsed or expanded.
+    func photo(shownBy id: MediaAssetID) -> PhotoStack? {
+        tiles[id]?.photo
     }
 
     /// Every file an action that changes files reaches through `id` (ADR 0052): all of a
@@ -426,7 +470,7 @@ nonisolated enum PhotoStackCollapse {
         let expanded: Bool
     }
 
-    /// Collapses each pair to its shown file, then each burst to its shown frame, unless
+    /// Collapses each photo to its shown file, then each burst to its shown frame, unless
     /// `expanded` names it: the key when present, else the first member present in `ids`'
     /// order. `dayBuckets` and `coordinates` stay index-paired with the IDs (each is empty or
     /// the IDs' length).
@@ -453,43 +497,43 @@ nonisolated enum PhotoStackCollapse {
         for (position, id) in ids.enumerated() where stacks.stackedMembers.contains(id) {
             stackedPositions.append(position)
         }
-        // A pair's files are one photo, so a pair counts once toward its burst: the burst
+        // A pair's or a press's files are one photo, so it counts once toward its burst: the burst
         // level counts frames present, never files.
-        let pairs = level(
+        let photos = level(
             stackedPositions.map { ids[$0] },
             positions: stackedPositions,
-            membership: stacks.pairOfMember,
+            membership: stacks.photoOfMember,
             framing: [:],
             stacks: stacks,
             expanded: expanded
         )
         let bursts = level(
-            pairs.kept.map { ids[$0] },
-            positions: pairs.kept,
+            photos.kept.map { ids[$0] },
+            positions: photos.kept,
             membership: stacks.burstOfMember,
-            framing: stacks.pairOfMember,
+            framing: stacks.photoOfMember,
             stacks: stacks,
             expanded: expanded
         )
 
         var tiles: [MediaAssetID: TileStacks] = [:]
-        for (id, pair) in pairs.stackOf where bursts.shownFor[id] == nil {
-            tiles[id] = TileStacks(pair: pair.stack, pairExpanded: pair.expanded)
+        for (id, photo) in photos.stackOf where bursts.shownFor[id] == nil {
+            tiles[id] = TileStacks(photo: photo.stack, photoExpanded: photo.expanded)
         }
         for (id, burst) in bursts.stackOf {
             tiles[id, default: TileStacks()].burst = burst.stack
             tiles[id, default: TileStacks()].burstExpanded = burst.expanded
         }
-        // A file a pair hides goes to its pair's shown file, and on to the burst's shown
+        // A file a photo hides goes to its photo's shown file, and on to the burst's shown
         // frame when the burst hides that one too.
         var shownFor = bursts.shownFor
-        for (hidden, shown) in pairs.shownFor {
+        for (hidden, shown) in photos.shownFor {
             shownFor[hidden] = bursts.shownFor[shown] ?? shown
         }
 
-        let hidden = Self.merged(pairs.hidden, bursts.hidden)
-        var stacked = pairs.stacked
-        stacked.merge(bursts.stacked) { pair, _ in pair }
+        let hidden = Self.merged(photos.hidden, bursts.hidden)
+        var stacked = photos.stacked
+        stacked.merge(bursts.stacked) { photo, _ in photo }
         func keeping<Element>(_ elements: [Element]) -> [Element] {
             hidden.isEmpty ? elements : elements.editing(removing: hidden, inserting: [])
         }
@@ -524,7 +568,7 @@ nonisolated enum PhotoStackCollapse {
     /// `held`, the collapse of `ids` (with `dayBuckets` and `coordinates`) under
     /// `heldExpanded`, collapsed under `expanded` instead, and the edit that turns `held`'s
     /// order into the new one. Only the stacks whose expansion changed are collapsed again,
-    /// with every stack that shares a file with them (a pair and the burst it is a frame
+    /// with every stack that shares a file with them (a photo and the burst it is a frame
     /// of), over their files alone: a stack's collapse reads nothing but its own files, so
     /// the rest of `held` stands, and the cost is those files plus copying the order once.
     /// The result is what `collapse(ids:…expanded:)` makes.
@@ -545,7 +589,7 @@ nonisolated enum PhotoStackCollapse {
                 continue
             }
             for member in stacks.stacks[stackID]?.members ?? [] {
-                for related in [stacks.pairOfMember[member], stacks.burstOfMember[member]] {
+                for related in [stacks.photoOfMember[member], stacks.burstOfMember[member]] {
                     if let related, !affected.contains(related) {
                         pending.append(related)
                     }
@@ -616,18 +660,18 @@ nonisolated enum PhotoStackCollapse {
     }
 
     /// How many units `members` are: each file is one, except that the files `framing` maps
-    /// to one pair are one together. Counted only where it can differ from the file count — a
-    /// burst level's stack of two or more files — so a pair level, every file of a library
-    /// of pairs, hashes nothing for it.
+    /// to one photo are one together. Counted only where it can differ from the file count — a
+    /// burst level's stack of two or more files — so a photo level, every file of a library
+    /// of RAW+JPEG pairs, hashes nothing for it.
     private static func unitCount(_ members: [MediaAssetID], framing: [MediaAssetID: PhotoStackID]) -> Int {
         guard members.count >= 2, !framing.isEmpty else {
             return members.count
         }
-        var pairs = Set<PhotoStackID>()
+        var photos = Set<PhotoStackID>()
         var count = 0
         for member in members {
-            if let pair = framing[member] {
-                count += pairs.insert(pair).inserted ? 1 : 0
+            if let photo = framing[member] {
+                count += photos.insert(photo).inserted ? 1 : 0
             } else {
                 count += 1
             }
@@ -637,7 +681,7 @@ nonisolated enum PhotoStackCollapse {
 
     /// One level over `ids`, whose positions in the original order are `positions`. A stack
     /// is one here when two or more of its units are present: its files, except that the
-    /// files `framing` maps to one pair are one unit (an expanded pair's two files are one
+    /// files `framing` maps to one photo are one unit (an expanded photo's files are one
     /// frame of its burst).
     private static func level(
         _ ids: [MediaAssetID],

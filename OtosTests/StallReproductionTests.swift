@@ -164,9 +164,20 @@ enum StallReproduction {
     static let textIndexLoops: Set<String> = [
         "sqlite_autoindex_search_text_word_idx_1", "sqlite_autoindex_search_text_word_config_1",
     ]
-    /// The loops of an order read's stack read (`PhotoStackSQL.candidateQuery`).
+    /// The loops of an order read's stack read (`PhotoStackSQL.candidateQuery`): the pairing
+    /// folders' stills, the bursts', and the shutter presses' (the requests two stills share).
     static let stackLoops: Set<String> = [
         "idx_media_asset_stack_candidate", "raw_folder", "pairing_folder", "idx_media_asset_burst",
+        "idx_media_asset_capture_request", "shared_request",
+    ]
+    /// A read outside a scope change that applies the stack rule to whole roots, reading their
+    /// stack candidates as an order read does (`stackLoops`), and why: its stacks do not
+    /// follow from the rows it returns.
+    /// - The whole People snapshot reads the stacks of every root read for faces, mounted or
+    ///   not, so availability never moves which file stands for a photo
+    ///   (`CatalogStore.peopleSnapshot`).
+    static let wholeRootStackReads: [String: String] = [
+        "peopleSnapshot": "every root read for faces",
     ]
     static let scopeCount = 5
     /// The visible tiles a scope change reads the details of.
@@ -223,7 +234,9 @@ enum StallReproduction {
     /// Each read's rows visited, in proportion to what it answers, at any size:
     /// - a read outside the scope changes that is not a walk (`libraryVisitingReads`) visits
     ///   `visitsPerOwedRow` rows per row it returns or asks for; a read by key
-    ///   (`rowsReadByKey`) visits the rows it joins for each; a read through a full-text index
+    ///   (`rowsReadByKey`) visits the rows it joins for each; a read that applies the stack rule
+    ///   to whole roots (`wholeRootStackReads`) also reads their stack candidates, each at most
+    ///   once per index, as a window read does; a read through a full-text index
     ///   (`textIndexLoops`) also seeks the index's own segment directory, at most once per query
     ///   word, whatever it matches;
     /// - a window read visits at most `visitsPerOwedRow` per row it returns or per row its
@@ -238,10 +251,13 @@ enum StallReproduction {
         for read in report.quiet where !read.isWindowRead && libraryVisitingReads[read.name] == nil {
             let perRow = rowsReadByKey[read.name]?.rows ?? perOwedRow
             let directory = read.visitedByLoop.filter { textIndexLoops.contains($0.key) }.values.reduce(0, +)
+            let stackVisits = wholeRootStackReads[read.name] == nil
+                ? 0 : read.visitedByLoop.filter { stackLoops.contains($0.key) }.values.reduce(0, +)
             #expect(
-                read.visitedRows - directory <= Int64(perRow * max(read.returned, read.limit)),
-                "\(read.name) visited \(read.visitedRows - directory) rows to return \(read.returned): \(read.loops)"
+                read.visitedRows - directory - stackVisits <= Int64(perRow * max(read.returned, read.limit)),
+                "\(read.name) visited \(read.visitedRows - directory - stackVisits) rows to return \(read.returned): \(read.loops)"
             )
+            #expect(stackVisits <= Int64(2 * catalog.shape.assets), "\(read.name) read \(stackVisits) stack candidates")
             #expect(
                 directory <= Int64(catalog.shape.textIndexDirectoryRows),
                 "\(read.name) read \(directory) rows of the text index's directory, which holds \(catalog.shape.textIndexDirectoryRows)"

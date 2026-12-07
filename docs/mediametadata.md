@@ -552,6 +552,10 @@ if let identifier = result.contentIdentifier { print(identifier) }
 if let fraction = result.timestamps.original?.fractionalSecondDigits { print(fraction) } // "387"
 if let burst = result.burstIdentifier { print(burst) }
 
+// One shutter press: an iPhone original and every copy Photos rendered from it (an edit, a
+// Portrait's depth effect) report the same Apple capture request identifier (MakerNote 0x0020).
+if let press = result.captureRequestIdentifier { print(press) }
+
 // A camera's burst: a Sony frame shot in continuous drive reports its number in the
 // sequence, 1 for the first frame. nil for a single shot or a bracket.
 if let frame = result.continuousShootingFrame { print(frame) } // 3
@@ -592,8 +596,8 @@ signature is not handled it is `.unsupported` (definitive); otherwise it is
 | TIFF / RAW | ✅ | ✅ | ✅ | ✅ | — | EXIF date, GPS, camera, lens, exposure, orientation, dimensions, embedded previews; DNG, CR2, ARW, NEF, PEF, SRW recognised from IFD0 |
 | CR3 | ✅ | — | — | — | — | Recognised from its `crx ` brand as a still; metadata not yet parsed |
 | RAF, ORF, RW2 | ✅ | — | — | — | — | Recognised from their signature as stills; reported `.unsupported` |
-| JPEG (EXIF) | ✅ | ✅ | ✅ | ✅ | — | APP1 EXIF segment, exposure included; Apple MakerNote content and burst identifiers, gravity at capture |
-| HEIF / AVIF | ✅ | ✅ | ✅ | ✅ | — | Embedded EXIF item, exposure included; orientation from `irot`/`imir`; stored size from `ispe`; Apple MakerNote content and burst identifiers, gravity at capture |
+| JPEG (EXIF) | ✅ | ✅ | ✅ | ✅ | — | APP1 EXIF segment, exposure included; Apple MakerNote content, burst and capture request identifiers, gravity at capture |
+| HEIF / AVIF | ✅ | ✅ | ✅ | ✅ | — | Embedded EXIF item, exposure included; orientation from `irot`/`imir`; stored size from `ispe`; Apple MakerNote content, burst and capture request identifiers, gravity at capture |
 | PNG | ✅ | ✅ | ✅ | ✅ | — | Size from `IHDR`; Exif from an `eXIf` chunk before `IDAT` (one after it is not read: the specification forbids it, and reaching it means walking the image data) |
 | WebP | ✅ | ✅ | ✅ | ✅ | — | Size from the `VP8X` canvas or the `VP8 `/`VP8L` bitstream header; Exif from the `EXIF` chunk |
 | GIF | ✅ | — | — | — | — | Logical screen size; GIF has no standard capture date |
