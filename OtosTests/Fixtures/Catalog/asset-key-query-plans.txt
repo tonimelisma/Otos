@@ -53,7 +53,7 @@ SEARCH a USING INDEX sqlite_autoindex_media_asset_1 (library_root_id=? AND relat
 SEARCH t USING INDEX idx_search_text_source (library_root_id=? AND relative_path=? AND source=?)
 
 == PeopleSQL.photoFaceBoxesSQL
-SEARCH face USING INDEX sqlite_autoindex_face_1 (library_root_id=? AND relative_path=?)
+SEARCH face USING INDEX sqlite_autoindex_face_1 (library_root_id=? AND relative_path=? AND face_index>?)
 SEARCH vector USING INDEX idx_face_embedding_face (library_root_id=? AND relative_path=? AND face_index=?) LEFT-JOIN
 
 == PeopleSQL.peopleFacesOfPhotoSQL
@@ -306,14 +306,37 @@ SEARCH media_asset USING INDEX sqlite_autoindex_media_asset_1 (library_root_id=?
 SEARCH media_asset USING INDEX sqlite_autoindex_media_asset_1 (library_root_id=? AND relative_path=?)
 
 == PeopleSQL.storedFacesSQL
-SEARCH face USING INDEX sqlite_autoindex_face_1 (library_root_id=? AND relative_path=?)
+SEARCH face USING INDEX sqlite_autoindex_face_1 (library_root_id=? AND relative_path=? AND face_index>?)
 SEARCH vector USING INDEX idx_face_embedding_face (library_root_id=? AND relative_path=? AND face_index=?) LEFT-JOIN
 
 == PeopleSQL.faceRejectionsOfPhotoSQL
 SEARCH face_rejection USING COVERING INDEX sqlite_autoindex_face_rejection_1 (library_root_id=? AND relative_path=?)
 
 == PeopleSQL.deleteFacesOfPhotoSQL
+SEARCH face USING COVERING INDEX sqlite_autoindex_face_1 (library_root_id=? AND relative_path=? AND face_index>?)
+SEARCH person_summary USING COVERING INDEX idx_person_summary_cover (cover_library_root_id=? AND cover_relative_path=? AND cover_face_index=?)
+SEARCH face_embedding USING COVERING INDEX idx_face_embedding_face (library_root_id=? AND relative_path=? AND face_index=?)
+SEARCH face_rejection USING COVERING INDEX sqlite_autoindex_face_rejection_1 (library_root_id=? AND relative_path=? AND face_index=?)
+
+== PeopleSQL.photoCatalogedSQL
+SEARCH media_asset USING COVERING INDEX sqlite_autoindex_media_asset_1 (library_root_id=? AND relative_path=?)
+
+== PeopleSQL.lowestFaceIndexSQL
 SEARCH face USING COVERING INDEX sqlite_autoindex_face_1 (library_root_id=? AND relative_path=?)
+
+== PeopleSQL.tagRecordSQL
+SEARCH face USING INDEX sqlite_autoindex_face_1 (library_root_id=? AND relative_path=? AND face_index=?)
+
+== PeopleSQL.tagsOfPhotoSQL
+SEARCH face USING INDEX sqlite_autoindex_face_1 (library_root_id=? AND relative_path=? AND face_index<?)
+
+== PeopleSQL.writeTagSQL
+SEARCH person_summary USING COVERING INDEX idx_person_summary_cover (cover_library_root_id=? AND cover_relative_path=? AND cover_face_index=?)
+SEARCH face_embedding USING COVERING INDEX idx_face_embedding_face (library_root_id=? AND relative_path=? AND face_index=?)
+SEARCH face_rejection USING COVERING INDEX sqlite_autoindex_face_rejection_1 (library_root_id=? AND relative_path=? AND face_index=?)
+
+== PeopleSQL.deleteTagSQL
+SEARCH face USING INDEX sqlite_autoindex_face_1 (library_root_id=? AND relative_path=? AND face_index=?)
 SEARCH person_summary USING COVERING INDEX idx_person_summary_cover (cover_library_root_id=? AND cover_relative_path=? AND cover_face_index=?)
 SEARCH face_embedding USING COVERING INDEX idx_face_embedding_face (library_root_id=? AND relative_path=? AND face_index=?)
 SEARCH face_rejection USING COVERING INDEX sqlite_autoindex_face_rejection_1 (library_root_id=? AND relative_path=? AND face_index=?)

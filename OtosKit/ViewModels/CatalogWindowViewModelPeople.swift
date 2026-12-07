@@ -20,6 +20,9 @@ nonisolated struct PersonSheetRequest: Equatable, Sendable, Identifiable {
         /// `Someone Else…`: the faces go to the person the sheet names, a new one when no
         /// one has the name.
         case faces([FaceID])
+        /// `Tag Person`: the person the sheet names is tagged at the place, a new person when
+        /// no one has the name (ADR 0047, "Person tags").
+        case tag(PersonTagPlace)
     }
 
     let subject: Subject
@@ -28,6 +31,7 @@ nonisolated struct PersonSheetRequest: Equatable, Sendable, Identifiable {
         switch subject {
         case let .person(person): "person:\(person.rawValue)"
         case let .faces(faces): "faces:\(faces.count):\(faces.first.map { "\($0.asset.relativePath.rawValue)#\($0.index)" } ?? "")"
+        case let .tag(place): "tag:\(place.photo.relativePath.rawValue)"
         }
     }
 
@@ -85,6 +89,9 @@ struct PeopleSession: Equatable {
     /// How far the gallery was scrolled when it last left the screen, so Back to People (or
     /// coming back from another sidebar row) finds it scrolled where it was.
     var galleryOffset: CGFloat = 0
+    /// The photo `Tag Person` is armed on: the next click on it in the loupe says who is
+    /// there (`isTaggingPerson`).
+    var tagging: MediaAssetID?
 }
 
 /// A person the gallery brings into view. A merge moves the person merged into to where their
@@ -304,13 +311,13 @@ nonisolated extension PeopleAct {
                 edit.keyFace = photos.face(face)?.tile
                 return PersonEdit(keyFace: summary.cover)
             }
-        case let .notAFace(ids):
+        case let .notAFace(ids), let .removeTags(ids):
             faces(ids, .removed)
         case let .removeName(ids):
             faces(ids, .person(nil))
         case let .move(ids, to):
             faces(ids, .person(to))
-        case .moveToNewPerson, .merge:
+        case .moveToNewPerson, .merge, .tag, .tagNewPerson:
             break
         }
         return (after, before)
@@ -489,6 +496,35 @@ nonisolated extension CatalogPeopleState {
                     return "\(before.text) \(before.isOrAre) from before this date"
                 }
             }
+        case let .tag(place):
+            return tagRefusal(place, name: trimmed, birthday: parsed, faces: photos)
+        }
+        return nil
+    }
+
+    /// Why the person named `name` cannot be tagged at `place`, or nil when they can: the hard
+    /// rules of a face the user names (ADR 0047). The photo's capture time is known here from
+    /// a face Otos read in it; without one, the store judges the birthday and refuses.
+    private func tagRefusal(_ place: PersonTagPlace, name: String, birthday: PersonBirthday?, faces photos: PhotoFaces) -> String? {
+        if isHiddenName(name, excluding: nil) {
+            return "\(name) is a hidden person"
+        }
+        let noun = place.isVideo ? "video" : "photo"
+        let capture = photos.ownFaces(of: place.photo).lazy.compactMap(\.tile.captureSeconds).first
+        guard let holder = person(named: name).flatMap(person) else {
+            if let seconds = birthday?.seconds, let capture, capture < seconds {
+                return "This \(noun) is from before this date"
+            }
+            return nil
+        }
+        if let birthday, birthday != holder.birthday {
+            return "Clear the birthday to tag \(name)"
+        }
+        if holder.userFaces.contains(where: { $0.photo == place.photo }) {
+            return "\(holder.displayName) is already in this \(noun)"
+        }
+        if let seconds = holder.birthday?.seconds, let capture, capture < seconds {
+            return "This \(noun) is from before \(holder.displayName)’s birthday"
         }
         return nil
     }
@@ -753,6 +789,14 @@ extension CatalogWindowViewModel {
                 faces: Array(tiles.prefix(PersonSummary.newestFaceCount)),
                 names: people.visibleNames
             )
+        case let .tag(place):
+            return PersonSheetContext(
+                person: nil,
+                title: FaceActTitle.tagPerson,
+                media: MediaCount(items: [(place.photo, place.isVideo)]),
+                faces: [],
+                names: people.visibleNames
+            )
         }
     }
 
@@ -766,8 +810,8 @@ extension CatalogWindowViewModel {
 
     /// The sheet's Save, enabled only while `personSheetRefusal` is nil. A name another
     /// person has asks whether they are the same person; for `Someone Else…` it gives the
-    /// faces to that person, and a new name makes a new person with the birthday typed, one
-    /// act and one undo.
+    /// faces to that person, and for `Tag Person` tags them; a new name makes a new person
+    /// with the birthday typed, one act and one undo.
     func savePersonSheet(_ subject: PersonSheetRequest.Subject, name: String, birthday: String?) {
         guard personSheetRefusal(subject, name: name, birthday: birthday) == nil else { return }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -793,6 +837,12 @@ extension CatalogWindowViewModel {
                 submitPeopleAct(.move(faces, to: holder))
             } else {
                 submitPeopleAct(.moveToNewPerson(faces, name: trimmed, birthday: parsed))
+            }
+        case let .tag(place):
+            if let holder = peopleState.person(named: trimmed) {
+                submitPeopleAct(.tag(place.photo, box: place.box, to: holder))
+            } else {
+                submitPeopleAct(.tagNewPerson(place.photo, box: place.box, name: trimmed, birthday: parsed))
             }
         }
     }
@@ -1270,6 +1320,96 @@ extension CatalogWindowViewModel {
         submitPeopleAct(.makeKeyPhoto(face, of: person))
     }
 
+    /// `Remove Tag`: the person tags are gone (ADR 0047, "Person tags").
+    func removeTags(_ tags: [FaceID]) {
+        guard !tags.isEmpty else { return }
+        submitPeopleAct(.removeTags(tags))
+    }
+
+    // MARK: - Tag Person
+
+    /// Whether `Tag Person` is armed on the photo the loupe shows: its next click there says
+    /// who is at that point.
+    var isTaggingPerson: Bool {
+        viewMode == .loupe && peopleSession.tagging != nil && peopleSession.tagging == focusedAssetID
+    }
+
+    /// Whether `Tag Person` acts now: in the loupe, on the photo or video it shows.
+    var canTagPerson: Bool {
+        viewMode == .loupe && focusedAssetID != nil && story == nil && !editSession.isCropping
+    }
+
+    /// Photo ▸ Tag Person and the loupe's context menu. On a still it arms the next click (the
+    /// white balance picker lets go: one click, one meaning); again, it disarms. A video is
+    /// many frames, so it is tagged as a whole: the sheet opens at once.
+    func beginTaggingPerson() {
+        if isTaggingPerson {
+            peopleSession.tagging = nil
+            OtosLog.ui.noticeOperation("people.tag", phase: "disarmed")
+            return
+        }
+        guard canTagPerson, let id = focusedAssetID else { return }
+        if focusedAssetKind == .video {
+            peopleSession.sheet = PersonSheetRequest(subject: .tag(PersonTagPlace(photo: id, box: PersonTag.wholeFrame, isVideo: true)))
+            OtosLog.ui.noticeOperation("people.tag", phase: "video")
+            return
+        }
+        if editSession.isPickingNeutral {
+            editSession.toggleNeutralPicker()
+        }
+        peopleSession.tagging = id
+        OtosLog.ui.noticeOperation("people.tag", phase: "armed")
+    }
+
+    /// Whether a click on the loupe image is armed: Tag Person's, or the white balance
+    /// picker's. The cursor is a crosshair while it is.
+    var isPickingInLoupe: Bool {
+        isTaggingPerson || editSession.isPickingNeutral
+    }
+
+    /// An armed click on the loupe image, at `point`, a fraction of the image shown.
+    func pickInLoupe(at point: CGPoint) {
+        if isTaggingPerson {
+            placeTag(atEditedFraction: point)
+        } else {
+            editSession.pickNeutral(at: point)
+        }
+    }
+
+    /// The loupe was clicked while `Tag Person` was armed: `point` is a fraction of the image
+    /// shown, through the edit's crop and turns, and goes back through them to the upright
+    /// photo, where Otos keeps every face's box. Without the photo's size the tag is the whole
+    /// frame.
+    func placeTag(atEditedFraction point: CGPoint) {
+        guard isTaggingPerson, let id = focusedAssetID else { return }
+        let preview = panePreviews[.loupe].flatMap { $0.id == id ? $0 : nil }
+        let upright = preview?.uprightPixelSize ?? .zero
+        let uprightPoint: CGPoint = if let recipe = preview?.editRecipe, upright.width > 0, upright.height > 0 {
+            EditGeometry(recipe: recipe, developedSize: upright).developedFraction(atEditedFraction: point)
+        } else {
+            point
+        }
+        placeTag(on: id, atUprightFraction: uprightPoint, uprightSize: upright)
+    }
+
+    /// A click at `point` (a fraction of the upright photo of `size`) on `photo`: on a face
+    /// Otos found, the sheet names that face, as `Someone Else…` does; anywhere else it tags
+    /// the person there. The smallest face around the point is the one meant.
+    func placeTag(on photo: MediaAssetID, atUprightFraction point: CGPoint, uprightSize size: CGSize) {
+        peopleSession.tagging = nil
+        let hit = shownTargetFaces.ownFaces(of: photo)
+            .filter { !$0.id.isTag && !$0.tile.isInVideo && $0.tile.box.contains(point) }
+            .min { $0.tile.box.width * $0.tile.box.height < $1.tile.box.width * $1.tile.box.height }
+        OtosLog.ui.noticeOperation("people.tag", phase: "placed", fields: [
+            "onFace": "\(hit != nil)", "x": String(format: "%.3f", point.x), "y": String(format: "%.3f", point.y),
+        ])
+        if let hit {
+            beginNamingFaces([hit.id])
+        } else {
+            peopleSession.sheet = PersonSheetRequest(subject: .tag(PersonTagPlace(photo: photo, box: PersonTag.box(around: point, uprightSize: size))))
+        }
+    }
+
     // MARK: - Delivery
 
     /// Hands an act to the one consumer, numbered in `pendingPeopleActs`, and shows it now:
@@ -1313,6 +1453,12 @@ extension CatalogWindowViewModel {
             return favorite ? "Add to Favorites" : "Remove from Favorites"
         case let .makeKeyPhoto(_, person):
             return FaceActTitle.makeKeyPhoto(peopleState.name(person))
+        case let .tag(_, _, person):
+            return FaceActTitle.tag(peopleState.name(person))
+        case let .tagNewPerson(_, _, name, _):
+            return FaceActTitle.tag(name)
+        case .removeTags:
+            return FaceActTitle.removeTag
         }
     }
 

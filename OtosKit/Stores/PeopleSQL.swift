@@ -22,7 +22,7 @@ nonisolated enum PeopleSQL {
     static let photoFaceBoxesSQL = """
     SELECT box_x, box_y, box_width, box_height, landmarks, quality, vector.embedding
     FROM face \(FaceEmbeddingSQL.join(face: "face", embedding: "vector"))
-    WHERE \(AssetKey.exactText("face"))
+    WHERE \(AssetKey.exactText("face")) AND face.face_index >= 0
     ORDER BY face.face_index
     """
 
@@ -145,16 +145,57 @@ nonisolated enum PeopleSQL {
 
     static let deleteFaceRejectionsSQL = "DELETE FROM face_rejection WHERE \(AssetKey.exactText()) AND face_index = ?"
 
+    /// The faces the photo's last reading stored; never a person tag, which no reading writes.
     static let storedFacesSQL = """
     SELECT face.face_index, box_x, box_y, box_width, box_height, landmarks, quality, analysis_revision,
            vector.embedding, person_id, assignment, is_key_photo, is_not_face
     FROM face \(FaceEmbeddingSQL.join(face: "face", embedding: "vector"))
-    WHERE \(AssetKey.exactText("face")) ORDER BY face.face_index
+    WHERE \(AssetKey.exactText("face")) AND face.face_index >= 0 ORDER BY face.face_index
     """
 
     static let faceRejectionsOfPhotoSQL = "SELECT face_index, person_id FROM face_rejection WHERE \(AssetKey.exactText())"
 
-    static let deleteFacesOfPhotoSQL = "DELETE FROM face WHERE \(AssetKey.exactText())"
+    /// The faces a new reading replaces: every face of the photo but its person tags.
+    static let deleteFacesOfPhotoSQL = "DELETE FROM face WHERE \(AssetKey.exactText()) AND face_index >= 0"
+
+    // MARK: Person tags (ADR 0047, "Person tags")
+
+    // A person tag is a face row below every face a reading writes (negative `face_index`),
+    // with no vector, no landmarks and the person on the user's word.
+
+    /// Whether the photo is cataloged (bound: the photo): a tag is only ever of one.
+    static let photoCatalogedSQL = "SELECT COUNT(*) FROM media_asset WHERE \(AssetKey.exactText())"
+
+    /// The lowest place of the photo's faces, for the place of a new tag below it.
+    static let lowestFaceIndexSQL = "SELECT min(face_index) FROM face WHERE \(AssetKey.exactText())"
+
+    /// A tag as it is: its box and its person (bound: the photo, the tag's place).
+    static let tagRecordSQL = """
+    SELECT box_x, box_y, box_width, box_height, person_id FROM face
+    WHERE \(AssetKey.exactText()) AND face_index = ? AND face_index < 0
+    """
+
+    /// The photo's tags with their box and person (bound: the photo).
+    static let tagsOfPhotoSQL = """
+    SELECT face_index, box_x, box_y, box_width, box_height, person_id FROM face
+    WHERE \(AssetKey.exactText()) AND face_index < 0 ORDER BY face_index DESC
+    """
+
+    /// Writes a tag whole (bound: the photo, the place, the box, the person), over the tag in
+    /// its place if there is one: the one write for a new tag and for a tag an undo brings back.
+    static let writeTagSQL = """
+    INSERT INTO face (
+        library_root_id, relative_path, face_index, box_x, box_y, box_width, box_height,
+        landmarks, quality, analysis_revision, frame_index, person_id, assignment, is_key_photo,
+        is_not_face
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, X'', 0, 0, NULL, ?, \(FaceAssignmentColumn.user.rawValue), 0, 0)
+    ON CONFLICT (library_root_id, relative_path, face_index) DO UPDATE SET
+        box_x = excluded.box_x, box_y = excluded.box_y, box_width = excluded.box_width,
+        box_height = excluded.box_height, person_id = excluded.person_id, assignment = excluded.assignment
+    """
+
+    /// Deletes a tag (bound: the photo, the place); never a face a reading found.
+    static let deleteTagSQL = "DELETE FROM face WHERE \(AssetKey.exactText()) AND face_index = ? AND face_index < 0"
 
     static let allFaceRejectionsSQL = "SELECT library_root_id, relative_path, face_index, person_id FROM face_rejection"
 

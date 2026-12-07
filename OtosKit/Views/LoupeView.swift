@@ -38,8 +38,10 @@ struct LoupeView: View {
     var loupeZoomCommand: LoupeZoomCommand?
     var onZoomReport: (LoupeZoomReport) -> Void = { _ in }
     var onZoomDoubleClick: (CGPoint) -> Void = { _ in }
-    var isPickingNeutral = false
-    var onPickNeutral: (CGPoint) -> Void = { _ in }
+    /// An armed click on the image (the white balance picker, Tag Person): the next click
+    /// goes to `onPick`, a fraction of the image shown, under a crosshair.
+    var isPicking = false
+    var onPick: (CGPoint) -> Void = { _ in }
     /// The outlined faces' boxes by photo (ADR 0047): the pane draws its photo's through the
     /// edit its decode shows; the filmstrip's thumbnails never carry them (DES-113).
     var faceOutlineBoxes: [MediaAssetID: [CGRect]] = [:]
@@ -127,8 +129,8 @@ struct LoupeView: View {
                             command: loupeZoomCommand,
                             onReport: onZoomReport,
                             onDoubleClick: onZoomDoubleClick,
-                            isPicking: isPickingNeutral,
-                            onPick: onPickNeutral,
+                            isPicking: isPicking,
+                            onPick: onPick,
                             faceOutlines: panePreview?.faceOutlines(faceOutlineBoxes[focusedAssetID] ?? []) ?? []
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)

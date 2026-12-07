@@ -295,6 +295,10 @@ struct PeopleReferenceModelTests {
                 name: target.name ?? source.name, birthday: birthday, isHidden: target.isHidden || source.isHidden,
                 isFavorite: target.isFavorite || source.isFavorite
             )
+        case .tag, .tagNewPerson, .removeTags:
+            // Person tags have their own suite (`PersonTagTests`); this model's acts are on
+            // the faces a reading found.
+            throw ModelError(description: "the reference model makes no person tags")
         }
         state.personPhotos = Self.personPhotos(of: state)
         return .state(state)

@@ -19,24 +19,14 @@
     @Suite(.testScope, .serialized)
     struct CatalogMigrationCostTests {
         /// The newest migration, and the statements that put a catalog it migrated back to the
-        /// schema before it: v91's column, index and person-table column go, and the triggers it
-        /// made again are made as v79 and v81 left them.
-        static let newest = CatalogSchema.captureRequestMigrationIdentifier
+        /// schema before it: v92 only recreates one trigger, so the v82 trigger comes back and
+        /// its record goes. The pass recreates a trigger whatever the catalog holds.
+        static let newest = CatalogSchema.personTagsMigrationIdentifier
 
         static func schemaBeforeNewest() throws -> [String] {
-            let v81FaceTriggers = CatalogSchema.triggerConflictPolicyStatements.filter { $0.contains("CREATE TRIGGER face_person_photo") }
-            let v79PhotoTrigger = CatalogSchema.photoCopyKeyStatements.filter {
-                $0.contains("CREATE TRIGGER media_asset_person_photo_updated")
-            }
-            try #require(v81FaceTriggers.count == 2 && v79PhotoTrigger.count == 1)
-            return [
-                "DROP TRIGGER face_person_photo_inserted",
-                "DROP TRIGGER face_person_photo_updated",
-                "DROP TRIGGER media_asset_person_photo_updated",
-                "DROP INDEX idx_media_asset_capture_request",
-                "ALTER TABLE media_asset DROP COLUMN capture_request_identifier",
-                "ALTER TABLE person_photo DROP COLUMN capture_request_identifier",
-            ] + v81FaceTriggers + v79PhotoTrigger + [
+            [
+                "DROP TRIGGER person_deleted_opens_faces",
+                CatalogSchema.personDeletionOpensFacesStatements[0],
                 "DELETE FROM grdb_migrations WHERE identifier = '\(newest)'",
             ]
         }

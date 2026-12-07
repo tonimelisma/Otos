@@ -39,6 +39,7 @@ extension CatalogWindowViewModel {
             canTrash: canMoveTargetedMediaToTrash
         )
         model.faces = targetFaceMenu
+        model.canTagPerson = canTagPerson
         return model
     }
 
@@ -71,16 +72,21 @@ extension CatalogWindowViewModel {
         ownPhotos: Bool
     ) -> FaceMenu.Group {
         let ids = faces.map(\.id)
-        let notAFace = FaceMenu.Action(title: FaceActTitle.notAFace, command: .notAFace(ids), faces: ids)
+        // A person tag only says the person is there: it is no face to correct, only to
+        // remove (ADR 0047, "Person tags").
+        let readIDs = ids.filter { !$0.isTag }
+        let tagIDs = ids.filter(\.isTag)
+        let notAFace = readIDs.isEmpty ? [] : [FaceMenu.Action(title: FaceActTitle.notAFace, command: .notAFace(readIDs), faces: readIDs)]
+        let removeTag = tagIDs.isEmpty ? [] : [FaceMenu.Action(title: FaceActTitle.removeTag, command: .removeTags(tagIDs), faces: tagIDs)]
         let people = peopleState
         guard let name = people.givenName(person) else {
             // An unnamed person is named as a whole: the list merges them into the person
             // chosen, and the count is every photo of them.
             let list = likelyPeople(for: faces, in: selection) { people.mergeRefusal(person, into: $0) == nil }
                 .map { FaceMenu.Action(title: $0.displayName, command: .nameAs(person, $0.id), faces: ids) }
-            var corrections = [notAFace]
-            if ownPhotos {
-                corrections.insert(FaceMenu.Action(title: FaceActTitle.notTheSamePerson, command: .notPerson(ids), faces: ids), at: 0)
+            var corrections = notAFace + removeTag
+            if ownPhotos, !readIDs.isEmpty {
+                corrections.insert(FaceMenu.Action(title: FaceActTitle.notTheSamePerson, command: .notPerson(readIDs), faces: readIDs), at: 0)
             }
             return FaceMenu.Group(
                 kind: .unnamed, person: person, faces: ids, tile: faces.first?.tile,
@@ -92,12 +98,11 @@ extension CatalogWindowViewModel {
         }
         let list = likelyPeople(for: faces, in: selection) { $0 != person && people.moveRefusal(faces, to: $0) == nil }
             .map { FaceMenu.Action(title: $0.displayName, command: .giveTo(ids, $0.id), faces: ids) }
-        var corrections = [
-            FaceMenu.Action(title: FaceActTitle.notPerson(name), command: .notPerson(ids), faces: ids),
-            notAFace,
-        ]
-        // A video's face is no key photo: its tile is one frame of many (ADR 0047).
-        if !severalPhotos, let face = faces.first, !face.tile.isInVideo {
+        var corrections = readIDs.isEmpty ? [] : [FaceMenu.Action(title: FaceActTitle.notPerson(name), command: .notPerson(readIDs), faces: readIDs)]
+        corrections += notAFace + removeTag
+        // A video's face is no key photo: its tile is one frame of many (ADR 0047). Nor is a
+        // tag, which is no face.
+        if !severalPhotos, let face = faces.first, !face.tile.isInVideo, !face.id.isTag {
             corrections.append(FaceMenu.Action(title: FaceActTitle.makeKeyPhoto(name), command: .makeKeyPhoto(face.id, person), faces: [face.id]))
         }
         return FaceMenu.Group(
@@ -184,6 +189,10 @@ extension CatalogWindowViewModel {
             markNotFaces(faces)
         case let .makeKeyPhoto(face, person):
             makeKeyPhoto(face, of: person)
+        case let .removeTags(tags):
+            removeTags(tags)
+        case .tagPerson:
+            beginTaggingPerson()
         }
     }
 }

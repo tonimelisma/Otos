@@ -350,6 +350,12 @@ public struct OtosApp: App {
                 .keyboardShortcut("s", modifiers: .shift)
                 .disabled(!catalogViewModel.canMakeKeyPhoto)
                 Divider()
+                // A click on the loupe image says who is there (ADR 0047, "Person tags").
+                Button(FaceActTitle.tagPerson) {
+                    catalogViewModel.beginTaggingPerson()
+                }
+                .disabled(!catalogViewModel.canTagPerson && !catalogViewModel.isTaggingPerson)
+                Divider()
                 // Lightroom desktop's keys: C for the crop tool, ⌘[ and ⌘] for quarter turns.
                 Button(catalogViewModel.editSession.isCropping ? "Done Cropping" : "Crop") {
                     catalogViewModel.editSession.toggleCropTool()

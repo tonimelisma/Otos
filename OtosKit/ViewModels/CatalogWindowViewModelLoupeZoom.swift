@@ -115,10 +115,12 @@ extension CatalogWindowViewModel {
         issueLoupeZoom(target == report.fit ? .fit : .magnification(target), anchor: anchor)
     }
 
-    /// Escape in loupe: disarm the white balance picker or end the crop tool first, then
-    /// back to fit, then out to the grid.
+    /// Escape in loupe: disarm Tag Person or the white balance picker or end the crop tool
+    /// first, then back to fit, then out to the grid.
     func loupeEscape() {
-        if editSession.isPickingNeutral {
+        if isTaggingPerson {
+            beginTaggingPerson()
+        } else if editSession.isPickingNeutral {
             editSession.toggleNeutralPicker()
         } else if editSession.isCropping {
             editSession.endCropping()

@@ -28,6 +28,10 @@ nonisolated enum MediaItemCommand: Equatable, Sendable {
     /// The detections are not faces (`This Is Not a Face`).
     case notAFace([FaceID])
     case makeKeyPhoto(FaceID, PersonID)
+    /// The person tags are gone (`Remove Tag`; ADR 0047, "Person tags").
+    case removeTags([FaceID])
+    /// A click on the photo in the loupe tags the person there (`Tag Person`).
+    case tagPerson
 }
 
 /// The faces of the targeted photos, as the photo menus and the Info pane offer them
@@ -126,6 +130,8 @@ nonisolated struct MediaItemMenuModel: Equatable, Sendable {
     var canTrash: Bool
     /// The targets' faces; nil when they hold none People shows.
     var faces: FaceMenu?
+    /// Whether `Tag Person` is offered: in the loupe, on the photo it shows.
+    var canTagPerson = false
 
     static let empty = MediaItemMenuModel(
         openTitle: "Open",
@@ -181,11 +187,12 @@ nonisolated struct MediaItemMenuModel: Equatable, Sendable {
             .command(.revealInFinder, title: "Reveal in Finder", enabled: canReveal),
             .separator,
         ]
-        if let faces, !faces.groups.isEmpty {
-            for group in faces.groups {
-                entries.append(.faces(group, flat: faces.isFlat))
-            }
-            entries.append(.separator)
+        var people: [Entry] = faces.map { faces in faces.groups.map { .faces($0, flat: faces.isFlat) } } ?? []
+        if canTagPerson {
+            people.append(.command(.tagPerson, title: FaceActTitle.tagPerson, enabled: true))
+        }
+        if !people.isEmpty {
+            entries += people + [.separator]
         }
         entries += [
             .command(.choice(.liked), title: MediaChoice.liked.actionLabel, enabled: canChoose),

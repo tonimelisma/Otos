@@ -1202,7 +1202,7 @@ struct PeopleStoreTests {
         #expect(vectorStore.vectors.count == 2, "the newer reading stays")
         let next = try await library.store.backgroundReads.peopleSnapshot()
         let held = vectorStore.vectors
-        #expect(next.faces.allSatisfy { held.vector($0.vector) != nil })
+        #expect(next.faces.allSatisfy { $0.vector.flatMap(held.vector) != nil })
         await library.store.shutdown()
     }
 

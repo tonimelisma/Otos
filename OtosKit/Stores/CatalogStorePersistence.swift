@@ -690,6 +690,11 @@ extension CatalogStore {
                 try db.execute(sql: statement)
             }
         }
+        register(CatalogSchema.personTagsMigrationIdentifier) { db in
+            for statement in CatalogSchema.personTagsStatements {
+                try db.execute(sql: statement)
+            }
+        }
         return migrator
     }
 
@@ -1441,10 +1446,17 @@ extension CatalogStore {
             return face.assignment.isUserWord || face.isNotFace || rejections[face.index] != nil
         } : []
         try db.execute(sql: PeopleSQL.deleteFacesOfPhotoSQL, arguments: key)
+        var assignments: [FaceAssignment] = faces.indices.map { index in
+            carried[index].map { previous[$0].assignment.isGuessable ? .open : previous[$0].assignment } ?? .open
+        }
+        let absorbed = matchBy == .box ? try absorbTags(into: faces.map(\.face.box), assignments: &assignments, refuses: { index, person in
+            guard let prior = carried[index].map({ previous[$0] }) else { return false }
+            return sameSource && prior.isNotFace || rejections[prior.index]?.contains(person) == true
+        }, key: key, db: db) : 0
         for (index, read) in faces.enumerated() {
             let face = read.face
             let prior = carried[index].map { previous[$0] }
-            let kept: FaceAssignment = prior.map { $0.assignment.isGuessable ? .open : $0.assignment } ?? .open
+            let kept = assignments[index]
             try insertFace(FaceRowValues(
                 index: index,
                 box: face.box,
@@ -1480,6 +1492,44 @@ extension CatalogStore {
             arguments: [stamp.size, stamp.mtimeSeconds, stamp.size, stamp.mtimeSeconds]
                 + AssetKey(rootID: row.rootID, path: row.relativePath).arguments
         )
+        if absorbed > 0 {
+            OtosLog.catalog.noticeOperation("faces.write", phase: "tagsTaken", fields: [
+                "relativePath": row.relativePath.rawValue, "tags": "\(absorbed)",
+            ])
+        }
+    }
+
+    /// A still's person tags a new reading's faces take (ADR 0047, "Person tags"): a face whose
+    /// box holds a tag's point, the centre of its box, is that person, on the user's word, and
+    /// the tag is deleted. Of several such faces, the one whose centre is nearest the point
+    /// takes it; a face already someone's, or one the user said is not the person or not a
+    /// face (`refuses`), takes none.
+    /// Returns how many tags were taken; `assignments` gains each taker's person. A video's tag
+    /// is its whole frame, a point no face marks, so a video's reading takes none.
+    private static func absorbTags(
+        into boxes: [CGRect],
+        assignments: inout [FaceAssignment],
+        refuses: (Int, Int64) -> Bool,
+        key: StatementArguments,
+        db: Database
+    ) throws -> Int {
+        var taken = 0
+        for tag in try Row.fetchAll(db, sql: PeopleSQL.tagsOfPhotoSQL, arguments: key) {
+            let box = CGRect(x: tag["box_x"] as Double, y: tag["box_y"] as Double, width: tag["box_width"] as Double, height: tag["box_height"] as Double)
+            let point = CGPoint(x: box.midX, y: box.midY)
+            let person: Int64 = tag["person_id"]
+            let taker = boxes.indices.filter { index in
+                boxes[index].contains(point) && assignments[index] == .open && !refuses(index, person)
+                    && !assignments.contains { $0.person?.rawValue == person }
+            }.min { lhs, rhs in
+                hypot(boxes[lhs].midX - point.x, boxes[lhs].midY - point.y) < hypot(boxes[rhs].midX - point.x, boxes[rhs].midY - point.y)
+            }
+            guard let taker else { continue }
+            assignments[taker] = .user(PersonID(rawValue: person))
+            try db.execute(sql: PeopleSQL.deleteTagSQL, arguments: key + [tag["face_index"] as Int])
+            taken += 1
+        }
+        return taken
     }
 
     /// One face row as `writeFaces` writes it, with the user's acts it carries.
