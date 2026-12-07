@@ -82,20 +82,26 @@ struct SearchModelTests {
         let loaded = Self.mappedPrograms()
         model = nil
         let released = Self.mappedPrograms()
-        // The copy's own regions: mapped by its load and gone with it.
-        let tower = loaded.filter { before[$0.key] == nil && released[$0.key] == nil }
-        let bytes = tower.values.reduce(0, +)
-        #expect(!tower.isEmpty, "no compiled program was mapped for the text tower")
-        #expect(bytes <= Self.textTowerProgramBoundBytes, "the text tower maps \(bytes / 1_000_000) MB")
+        // The programs mapped by the load and gone with the release, by file. Other suites run
+        // in this process at the same time, and a model one of them loads and releases in this
+        // window is a file of its own; the copy's program is the largest, one file per model.
+        var programs: [String: UInt64] = [:]
+        for (address, region) in loaded where before[address] == nil && released[address] == nil {
+            programs[region.path, default: 0] += region.size
+        }
+        let bytes = try #require(programs.values.max(), "no compiled program was mapped for the text tower")
+        let mapped = programs.map { "\($0.value) B \($0.key)" }.sorted()
+        #expect(bytes < Self.textTowerProgramBoundBytes, "the text tower maps \(bytes) B; mapped by the load: \(mapped)")
     }
 
-    /// The text tower's program at 16 bits maps 171.5 MB; at 32 bits, 342.9 MB (measured).
-    static let textTowerProgramBoundBytes: UInt64 = 180_000_000
+    /// Between the program at 16 bits and the same program at 32 bits, which maps twice as much:
+    /// measured on an M-series Mac, 171.5 MB and 342.9 MB; on CI's runner, 180.4 MB at 16 bits.
+    static let textTowerProgramBoundBytes: UInt64 = 256_000_000
 
     /// This process's regions mapped from a compiled Core ML CPU program (`.bnnsir`), by
-    /// start address, with their sizes.
-    static func mappedPrograms() -> [mach_vm_address_t: UInt64] {
-        var regions: [mach_vm_address_t: UInt64] = [:]
+    /// start address, with their sizes and files.
+    static func mappedPrograms() -> [mach_vm_address_t: (size: UInt64, path: String)] {
+        var regions: [mach_vm_address_t: (size: UInt64, path: String)] = [:]
         var address: mach_vm_address_t = 0
         var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
         while true {
@@ -109,10 +115,11 @@ struct SearchModelTests {
                 }
             }
             guard result == KERN_SUCCESS else { return regions }
-            if proc_regionfilename(getpid(), address, &path, UInt32(path.count)) > 0,
-               String(decoding: path.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self).hasSuffix(".bnnsir")
-            {
-                regions[address] = size
+            if proc_regionfilename(getpid(), address, &path, UInt32(path.count)) > 0 {
+                let file = String(decoding: path.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+                if file.hasSuffix(".bnnsir") {
+                    regions[address] = (size, file)
+                }
             }
             address += size
         }

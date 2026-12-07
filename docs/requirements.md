@@ -2278,7 +2278,7 @@ Validates tag sits on a test that can fail.
   - If a pass leaves an embedding or a text reading owed that it could not make (a model that would not load, a prediction or a write that failed), then it shall try again after a backoff, 30 s doubling to 15 minutes, with no catalog change.
   - While the model will not load or the vector folder's volume is at the free-space floor, no pass before that retry shall read the backlog or the rows a change named; those rows wait for the retry.
   - The tokenizer shall reproduce the trained one's ids, and the int8 text path shall reproduce the full-precision embeddings.
-  - The text tower shall compute in Float16, so the program Core ML's CPU path maps for it stays within 180 MB.
+  - The text tower shall compute in Float16, so the program Core ML's CPU path maps for it stays under 256 MB, where the same program in Float32 maps 343 MB.
   - The index shall keep its vectors in one file pair in Application Support, mapped read-only (ADR 0048), as Float16 slots with each slot's loose labels kept as numbered names and their stored confidences, deciding the label gate exactly as the parsed labels would.
   - The catalog shall name the file and how many slots its embeddings commit (v70), in the same commit as the rows.
   - When a launch finds a file that is intact, of the model's revision and holds the committed slots, it shall map it and read no stored vector, cutting off any slot past the count, and any other file (missing, torn, short of the count) shall be rebuilt from the catalog's current embeddings in pages of 2,000, each its own read, while a query sees the empty index.

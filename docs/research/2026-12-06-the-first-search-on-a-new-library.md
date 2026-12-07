@@ -54,7 +54,7 @@ The shipped package was converted again with coremltools 9.0, offline, from its 
 | shipped: 8-bit weights, Float32 compute | 86.4 MB | 342.9 MB | 12.5 ms |
 | 8-bit weights, Float16 compute | 86.0 MB | 171.5 MB | 7.2 ms |
 
-The program sizes are what the test process maps for the tower (`SearchModelTests/theTextTowersProgramIsMappedAtSixteenBits`, which holds the bound at 180 MB).
+The program sizes are what the test process maps for the tower (`SearchModelTests/theTextTowersProgramIsMappedAtSixteenBits`). Its bound, 256 MB, sits between the two precisions: on CI's runner the Float16 program maps 180.4 MB, not 171.5, so a bound fitted to one Mac failed there.
 
 Its embeddings against the shipped tower's, through the shipped tokenizer and token table:
 
