@@ -344,10 +344,22 @@ struct SidebarColumn: View {
             ejectSource: viewModel.ejectRemovableSource
         )
         // DES-124: the one place the window says what background work runs, at the
-        // sidebar's foot.
+        // sidebar's foot. The line reads its state in its own body, so what it shows never
+        // re-renders the rows.
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            ActivityLine(presentation: viewModel.activityPresentation)
+            SidebarActivityLine(viewModel: viewModel)
         }
+    }
+}
+
+/// The sidebar's Activity line, observed on its own: the board's publications, People's
+/// unchecked tally and the accounts' syncs re-render this line and never the sidebar's rows
+/// (ARC-068).
+struct SidebarActivityLine: View {
+    let viewModel: CatalogWindowViewModel
+
+    var body: some View {
+        ActivityLine(presentation: viewModel.activityPresentation)
     }
 }
 

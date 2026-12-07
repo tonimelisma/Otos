@@ -66,6 +66,23 @@ struct WindowRenderDependencyTests {
 
         #expect(rendered.again() == [.toolbar])
     }
+
+    // Validates: ARC-068
+    /// The Activity board publishes each change of what runs, a short pass starting and
+    /// ending included: dozens a second while a new library is enriched. Each re-renders the
+    /// Activity line alone; before, each re-rendered the whole sidebar, its rows included,
+    /// and an 8 s scroll on the reference library spent 1.7 s of its main thread in SwiftUI
+    /// updates (`docs/research/2026-12-06-the-activity-line-and-the-scroll.md`).
+    @Test func aBoardPublicationRendersTheActivityLineAlone() {
+        let (model, _) = makeShowingModel()
+        let rendered = Surfaces(model)
+
+        model.activity = ActivitySnapshot(watching: true, entries: [
+            ActivityEntry(kind: .findingDuplicates, state: .working(since: Date(timeIntervalSince1970: 0))),
+        ])
+
+        #expect(rendered.again() == [.activity])
+    }
 }
 
 /// The window's surfaces, each rendered once under observation tracking; `again()` names
@@ -76,6 +93,7 @@ private nonisolated enum Surface: Hashable, Sendable {
     case detail
     case inspector
     case toolbar
+    case activity
 }
 
 private final nonisolated class Invalidated: Sendable {
@@ -92,6 +110,7 @@ private final class Surfaces {
         render(.detail) { _ = DetailColumn(viewModel: model).body }
         render(.inspector) { _ = InspectorColumn(viewModel: model, pane: .info).body }
         render(.toolbar) { _ = CatalogToolbar(viewModel: model).body }
+        render(.activity) { _ = SidebarActivityLine(viewModel: model).body }
     }
 
     func again() -> Set<Surface> {

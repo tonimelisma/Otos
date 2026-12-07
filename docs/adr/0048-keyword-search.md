@@ -439,7 +439,11 @@ against 77.3, 85 in English for both), and every asset has one.
     - **What stays true.** A query submitted in the same instant as the focus, as the tour
       types it, still pays the page-in inside its first search; only a person who types
       slower than the warm-up gains. The tour reports both
-      (`script/scorecard.sh --search-after-warm`).
+      (`script/scorecard.sh --search-after-warm`). On a brand-new library, whose words
+      answer has nothing to match yet, that page-in is the first search's whole wait: Core
+      ML's CPU program for the tower maps 327 MB from its 87 MB of 8-bit weights, and reading
+      it back took 1,317 ms on the reference library
+      (`docs/research/2026-12-06-the-first-search-on-a-new-library.md`).
   - A blur cancels nothing, and a query with no intent before it is answered as before.
   - **The same preparation runs without the intent**, so the first query is quick even when
     it is typed at once, which is what the 1 s target is checked against. When the window's
