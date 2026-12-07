@@ -273,6 +273,14 @@ walk_launch() {
     local volume
     volume="$(/sbin/mount | /usr/bin/grep -F " on $home/TourLibrary " || true)"
     echo "op=appCapture phase=libraryVolume appearance=$appearance mounted=$([[ -n "$volume" ]] && echo true || echo false) files=$(/usr/bin/find "$library" -type f 2>/dev/null | /usr/bin/wc -l | tr -d ' ')" >&2
+    # Who could have taken the volume during the launch: the processes the kernel ended, the
+    # disk image servers' own lines and Disk Arbitration's unmount and eject requests
+    # (docs/research/2026-12-07-the-sandbox-volume-and-its-server.md).
+    local events="$OUT/volume-events-$appearance.txt"
+    /usr/bin/log show --style compact --info --start "$launched_at" \
+      --predicate '(process == "kernel" AND eventMessage BEGINSWITH "memorystatus: killing") OR process == "diskimagesiod" OR process == "diskimages-helper" OR (process == "diskarbitrationd" AND (eventMessage CONTAINS "kind = disk unmount" OR eventMessage CONTAINS "kind = disk eject"))' \
+      > "$events" 2>&1 || true
+    echo "op=appCapture phase=volumeEvents appearance=$appearance kills=$(/usr/bin/grep -c 'memorystatus: killing' "$events" | tr -d ' ') diskImageServerLines=$(/usr/bin/grep -cE 'diskimagesiod|diskimages-helper' "$events" | tr -d ' ') unmountRequests=$(/usr/bin/grep -c 'kind = disk unmount,' "$events" | tr -d ' ') path=$events" >&2
     /usr/bin/log show --style compact --info --debug --start "$launched_at" \
       --predicate "subsystem == \"$SUBSYSTEM\" AND processImagePath == \"$EXECUTABLE\" AND eventMessage BEGINSWITH \"op=\"" \
       > "$OUT/app-log-$appearance.txt" 2>&1 || true
