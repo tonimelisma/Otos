@@ -1,0 +1,685 @@
+{
+  "arguments" : [
+    "-a",
+    "-n",
+    "-G1",
+    "-S",
+    "-sep",
+    "U+001F",
+    "--File:all",
+    "--System:all",
+    "--ExifTool:all"
+  ],
+  "exifToolVersion" : "12.76",
+  "fixture" : "nom-exif/meta.mov",
+  "groups" : [
+    {
+      "name" : "QuickTime",
+      "tags" : [
+        {
+          "tag" : "MajorBrand",
+          "value" : "qt"
+        },
+        {
+          "tag" : "MinorVersion",
+          "value" : "0.0.0"
+        },
+        {
+          "tag" : "CompatibleBrands",
+          "value" : "qt"
+        },
+        {
+          "tag" : "MediaDataSize",
+          "value" : "765667"
+        },
+        {
+          "tag" : "MediaDataOffset",
+          "value" : "36"
+        },
+        {
+          "tag" : "MovieHeaderVersion",
+          "value" : "0"
+        },
+        {
+          "tag" : "CreateDate",
+          "value" : "2024:02:02 08:09:57"
+        },
+        {
+          "tag" : "ModifyDate",
+          "value" : "2024:02:02 08:09:57"
+        },
+        {
+          "tag" : "TimeScale",
+          "value" : "600"
+        },
+        {
+          "tag" : "Duration",
+          "value" : "0.5"
+        },
+        {
+          "tag" : "PreferredRate",
+          "value" : "1"
+        },
+        {
+          "tag" : "PreferredVolume",
+          "value" : "1"
+        },
+        {
+          "tag" : "MatrixStructure",
+          "value" : "1 0 0 0 1 0 0 0 1"
+        },
+        {
+          "tag" : "PreviewTime",
+          "value" : "0"
+        },
+        {
+          "tag" : "PreviewDuration",
+          "value" : "0"
+        },
+        {
+          "tag" : "PosterTime",
+          "value" : "0"
+        },
+        {
+          "tag" : "SelectionTime",
+          "value" : "0"
+        },
+        {
+          "tag" : "SelectionDuration",
+          "value" : "0"
+        },
+        {
+          "tag" : "CurrentTime",
+          "value" : "0"
+        },
+        {
+          "tag" : "NextTrackID",
+          "value" : "5"
+        },
+        {
+          "tag" : "HandlerType",
+          "value" : "mdta"
+        }
+      ]
+    },
+    {
+      "name" : "Track1",
+      "tags" : [
+        {
+          "tag" : "TrackHeaderVersion",
+          "value" : "0"
+        },
+        {
+          "tag" : "TrackCreateDate",
+          "value" : "2024:02:02 08:09:57"
+        },
+        {
+          "tag" : "TrackModifyDate",
+          "value" : "2024:02:02 08:09:57"
+        },
+        {
+          "tag" : "TrackID",
+          "value" : "1"
+        },
+        {
+          "tag" : "TrackDuration",
+          "value" : "0.5"
+        },
+        {
+          "tag" : "TrackLayer",
+          "value" : "0"
+        },
+        {
+          "tag" : "TrackVolume",
+          "value" : "0"
+        },
+        {
+          "tag" : "MatrixStructure",
+          "value" : "1 0 0 0 1 0 0 0 1"
+        },
+        {
+          "tag" : "ImageWidth",
+          "value" : "720"
+        },
+        {
+          "tag" : "ImageHeight",
+          "value" : "1280"
+        },
+        {
+          "tag" : "CleanApertureDimensions",
+          "value" : "720 1280"
+        },
+        {
+          "tag" : "ProductionApertureDimensions",
+          "value" : "720 1280"
+        },
+        {
+          "tag" : "EncodedPixelsDimensions",
+          "value" : "720 1280"
+        },
+        {
+          "tag" : "MediaHeaderVersion",
+          "value" : "0"
+        },
+        {
+          "tag" : "MediaCreateDate",
+          "value" : "2024:02:02 08:09:57"
+        },
+        {
+          "tag" : "MediaModifyDate",
+          "value" : "2024:02:02 08:09:57"
+        },
+        {
+          "tag" : "MediaTimeScale",
+          "value" : "600"
+        },
+        {
+          "tag" : "MediaDuration",
+          "value" : "0.5"
+        },
+        {
+          "tag" : "MediaLanguageCode",
+          "value" : "und"
+        },
+        {
+          "tag" : "HandlerClass",
+          "value" : "mhlr"
+        },
+        {
+          "tag" : "HandlerType",
+          "value" : "vide"
+        },
+        {
+          "tag" : "HandlerVendorID",
+          "value" : "appl"
+        },
+        {
+          "tag" : "HandlerDescription",
+          "value" : "Core Media Video"
+        },
+        {
+          "tag" : "GraphicsMode",
+          "value" : "64"
+        },
+        {
+          "tag" : "OpColor",
+          "value" : "32768 32768 32768"
+        },
+        {
+          "tag" : "HandlerClass",
+          "value" : "dhlr"
+        },
+        {
+          "tag" : "HandlerType",
+          "value" : "alis"
+        },
+        {
+          "tag" : "HandlerVendorID",
+          "value" : "appl"
+        },
+        {
+          "tag" : "HandlerDescription",
+          "value" : "Core Media Data Handler"
+        },
+        {
+          "tag" : "CompressorID",
+          "value" : "avc1"
+        },
+        {
+          "tag" : "SourceImageWidth",
+          "value" : "720"
+        },
+        {
+          "tag" : "SourceImageHeight",
+          "value" : "1280"
+        },
+        {
+          "tag" : "XResolution",
+          "value" : "72"
+        },
+        {
+          "tag" : "YResolution",
+          "value" : "72"
+        },
+        {
+          "tag" : "CompressorName",
+          "value" : "H.264"
+        },
+        {
+          "tag" : "BitDepth",
+          "value" : "24"
+        },
+        {
+          "tag" : "VideoFrameRate",
+          "value" : "60"
+        }
+      ]
+    },
+    {
+      "name" : "Track2",
+      "tags" : [
+        {
+          "tag" : "TrackHeaderVersion",
+          "value" : "0"
+        },
+        {
+          "tag" : "TrackCreateDate",
+          "value" : "2024:02:02 08:09:57"
+        },
+        {
+          "tag" : "TrackModifyDate",
+          "value" : "2024:02:02 08:09:57"
+        },
+        {
+          "tag" : "TrackID",
+          "value" : "2"
+        },
+        {
+          "tag" : "TrackDuration",
+          "value" : "0.451666666666667"
+        },
+        {
+          "tag" : "TrackLayer",
+          "value" : "0"
+        },
+        {
+          "tag" : "TrackVolume",
+          "value" : "1"
+        },
+        {
+          "tag" : "MatrixStructure",
+          "value" : "1 0 0 0 1 0 0 0 1"
+        },
+        {
+          "tag" : "MediaHeaderVersion",
+          "value" : "0"
+        },
+        {
+          "tag" : "MediaCreateDate",
+          "value" : "2024:02:02 08:09:57"
+        },
+        {
+          "tag" : "MediaModifyDate",
+          "value" : "2024:02:02 08:09:57"
+        },
+        {
+          "tag" : "MediaTimeScale",
+          "value" : "44100"
+        },
+        {
+          "tag" : "MediaDuration",
+          "value" : "0.510839002267574"
+        },
+        {
+          "tag" : "MediaLanguageCode",
+          "value" : "und"
+        },
+        {
+          "tag" : "HandlerClass",
+          "value" : "mhlr"
+        },
+        {
+          "tag" : "HandlerType",
+          "value" : "soun"
+        },
+        {
+          "tag" : "HandlerVendorID",
+          "value" : "appl"
+        },
+        {
+          "tag" : "HandlerDescription",
+          "value" : "Core Media Audio"
+        },
+        {
+          "tag" : "Balance",
+          "value" : "0"
+        },
+        {
+          "tag" : "HandlerClass",
+          "value" : "dhlr"
+        },
+        {
+          "tag" : "HandlerType",
+          "value" : "alis"
+        },
+        {
+          "tag" : "HandlerVendorID",
+          "value" : "appl"
+        },
+        {
+          "tag" : "HandlerDescription",
+          "value" : "Core Media Data Handler"
+        },
+        {
+          "tag" : "AudioFormat",
+          "value" : "mp4a"
+        },
+        {
+          "tag" : "AudioChannels",
+          "value" : "1"
+        },
+        {
+          "tag" : "AudioBitsPerSample",
+          "value" : "16"
+        },
+        {
+          "tag" : "AudioSampleRate",
+          "value" : "44100"
+        },
+        {
+          "tag" : "LayoutFlags",
+          "value" : "100"
+        },
+        {
+          "tag" : "AudioChannels",
+          "value" : "1"
+        },
+        {
+          "tag" : "PurchaseFileFormat",
+          "value" : "mp4a"
+        }
+      ]
+    },
+    {
+      "name" : "Track3",
+      "tags" : [
+        {
+          "tag" : "TrackHeaderVersion",
+          "value" : "0"
+        },
+        {
+          "tag" : "TrackCreateDate",
+          "value" : "2024:02:02 08:09:57"
+        },
+        {
+          "tag" : "TrackModifyDate",
+          "value" : "2024:02:02 08:09:57"
+        },
+        {
+          "tag" : "TrackID",
+          "value" : "3"
+        },
+        {
+          "tag" : "TrackDuration",
+          "value" : "0.5"
+        },
+        {
+          "tag" : "TrackLayer",
+          "value" : "0"
+        },
+        {
+          "tag" : "TrackVolume",
+          "value" : "0"
+        },
+        {
+          "tag" : "MatrixStructure",
+          "value" : "1 0 0 0 1 0 0 0 1"
+        },
+        {
+          "tag" : "MediaHeaderVersion",
+          "value" : "0"
+        },
+        {
+          "tag" : "MediaCreateDate",
+          "value" : "2024:02:02 08:09:57"
+        },
+        {
+          "tag" : "MediaModifyDate",
+          "value" : "2024:02:02 08:09:57"
+        },
+        {
+          "tag" : "MediaTimeScale",
+          "value" : "600"
+        },
+        {
+          "tag" : "MediaDuration",
+          "value" : "0.5"
+        },
+        {
+          "tag" : "MediaLanguageCode",
+          "value" : "und"
+        },
+        {
+          "tag" : "HandlerClass",
+          "value" : "mhlr"
+        },
+        {
+          "tag" : "HandlerType",
+          "value" : "meta"
+        },
+        {
+          "tag" : "HandlerVendorID",
+          "value" : "appl"
+        },
+        {
+          "tag" : "HandlerDescription",
+          "value" : "Core Media Metadata"
+        },
+        {
+          "tag" : "GenMediaVersion",
+          "value" : "0"
+        },
+        {
+          "tag" : "GenFlags",
+          "value" : "0 0 0"
+        },
+        {
+          "tag" : "GenGraphicsMode",
+          "value" : "64"
+        },
+        {
+          "tag" : "GenOpColor",
+          "value" : "32768 32768 32768"
+        },
+        {
+          "tag" : "GenBalance",
+          "value" : "0"
+        },
+        {
+          "tag" : "HandlerClass",
+          "value" : "dhlr"
+        },
+        {
+          "tag" : "HandlerType",
+          "value" : "alis"
+        },
+        {
+          "tag" : "HandlerVendorID",
+          "value" : "appl"
+        },
+        {
+          "tag" : "HandlerDescription",
+          "value" : "Core Media Data Handler"
+        },
+        {
+          "tag" : "MetaFormat",
+          "value" : "mebx"
+        }
+      ]
+    },
+    {
+      "name" : "Track4",
+      "tags" : [
+        {
+          "tag" : "TrackHeaderVersion",
+          "value" : "0"
+        },
+        {
+          "tag" : "TrackCreateDate",
+          "value" : "2024:02:02 08:09:57"
+        },
+        {
+          "tag" : "TrackModifyDate",
+          "value" : "2024:02:02 08:09:57"
+        },
+        {
+          "tag" : "TrackID",
+          "value" : "4"
+        },
+        {
+          "tag" : "TrackDuration",
+          "value" : "0.5"
+        },
+        {
+          "tag" : "TrackLayer",
+          "value" : "0"
+        },
+        {
+          "tag" : "TrackVolume",
+          "value" : "0"
+        },
+        {
+          "tag" : "MatrixStructure",
+          "value" : "1 0 0 0 1 0 0 0 1"
+        },
+        {
+          "tag" : "MediaHeaderVersion",
+          "value" : "0"
+        },
+        {
+          "tag" : "MediaCreateDate",
+          "value" : "2024:02:02 08:09:57"
+        },
+        {
+          "tag" : "MediaModifyDate",
+          "value" : "2024:02:02 08:09:57"
+        },
+        {
+          "tag" : "MediaTimeScale",
+          "value" : "600"
+        },
+        {
+          "tag" : "MediaDuration",
+          "value" : "0.5"
+        },
+        {
+          "tag" : "MediaLanguageCode",
+          "value" : "und"
+        },
+        {
+          "tag" : "HandlerClass",
+          "value" : "mhlr"
+        },
+        {
+          "tag" : "HandlerType",
+          "value" : "meta"
+        },
+        {
+          "tag" : "HandlerVendorID",
+          "value" : "appl"
+        },
+        {
+          "tag" : "HandlerDescription",
+          "value" : "Core Media Metadata"
+        },
+        {
+          "tag" : "GenMediaVersion",
+          "value" : "0"
+        },
+        {
+          "tag" : "GenFlags",
+          "value" : "0 0 0"
+        },
+        {
+          "tag" : "GenGraphicsMode",
+          "value" : "64"
+        },
+        {
+          "tag" : "GenOpColor",
+          "value" : "32768 32768 32768"
+        },
+        {
+          "tag" : "GenBalance",
+          "value" : "0"
+        },
+        {
+          "tag" : "HandlerClass",
+          "value" : "dhlr"
+        },
+        {
+          "tag" : "HandlerType",
+          "value" : "alis"
+        },
+        {
+          "tag" : "HandlerVendorID",
+          "value" : "appl"
+        },
+        {
+          "tag" : "HandlerDescription",
+          "value" : "Core Media Data Handler"
+        },
+        {
+          "tag" : "MetaFormat",
+          "value" : "mebx"
+        }
+      ]
+    },
+    {
+      "name" : "Keys",
+      "tags" : [
+        {
+          "tag" : "Make",
+          "value" : "Apple"
+        },
+        {
+          "tag" : "Model",
+          "value" : "iPhone X"
+        },
+        {
+          "tag" : "Software",
+          "value" : "12.1.2"
+        },
+        {
+          "tag" : "GPSCoordinates",
+          "value" : "27.1281 100.2508 0"
+        },
+        {
+          "tag" : "CreationDate",
+          "value" : "2019:02:12 15:27:12+08:00"
+        }
+      ]
+    },
+    {
+      "name" : "Composite",
+      "tags" : [
+        {
+          "tag" : "ImageSize",
+          "value" : "720 1280"
+        },
+        {
+          "tag" : "Megapixels",
+          "value" : "0.9216"
+        },
+        {
+          "tag" : "AvgBitrate",
+          "value" : "12250672"
+        },
+        {
+          "tag" : "GPSAltitude",
+          "value" : "0"
+        },
+        {
+          "tag" : "GPSAltitudeRef",
+          "value" : "0"
+        },
+        {
+          "tag" : "GPSLatitude",
+          "value" : "27.1281"
+        },
+        {
+          "tag" : "GPSLongitude",
+          "value" : "100.2508"
+        },
+        {
+          "tag" : "Rotation",
+          "value" : "0"
+        },
+        {
+          "tag" : "GPSPosition",
+          "value" : "27.1281 100.2508"
+        }
+      ]
+    }
+  ],
+  "schemaVersion" : 1
+}

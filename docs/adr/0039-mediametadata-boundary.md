@@ -1,11 +1,11 @@
 # 0039. MediaMetadata is Otos's own library, and owns everything about the bytes
 
-- Status: accepted
+- Status: accepted; where the library lives and how a change reaches Otos: superseded by [0079](0079-mediametadata-lives-in-the-repository.md)
 - Date: 2026-10-25
 
 ## Context and problem
 
-[MediaMetadata](https://github.com/tonimelisma/MediaMetadata) is the byte parser behind
+MediaMetadata (`MediaMetadata/`, [ADR 0079](0079-mediametadata-lives-in-the-repository.md)) is the byte parser behind
 enrichment and camera reads. Otos's owner also owns it, so it can change in any way Otos
 needs: a missing fact is a change to the library, not a workaround in Otos. Two failures
 showed what goes wrong without a stated boundary:
@@ -144,8 +144,8 @@ what those facts mean. That covers:
 
 **Rules:**
 - **Never re-derive in Otos a fact or rule the library reports.** A fact Otos needs and the
-  library lacks is added to the library, released, and taken by version bump. Otos never
-  works around a library gap.
+  library lacks is added to the library in the same pull request that uses it (ADR 0079).
+  Otos never works around a library gap.
 - **Otos stores what the library reports, as reported.** `MediaEnricher.map` copies:
   - `geometry` into orientation and stored size;
   - `codec.identifier`;
@@ -238,7 +238,7 @@ what those facts mean. That covers:
 
   For 0.7.0 that stale record is Info's W × H for portrait videos and a few EXIF-less
   HEIFs; nothing displayed is shaped by it (APP-040, APP-048).
-- A library release that raises a family's revision re-reads that family's *local* rows
+- A library change that raises a family's revision re-reads that family's *local* rows
   once, which is cheap; nothing is downloaded for it.
 - A photo's day no longer follows the Mac's zone. Travelling does not move anything taken
   with a wall clock. An item with only an absolute time keeps the zone Otos assumed when

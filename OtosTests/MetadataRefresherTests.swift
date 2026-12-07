@@ -47,8 +47,8 @@ struct MetadataRefresherTests {
     }
 
     // Validates: ENR-005
-    /// MediaMetadata 0.8.0 reads PNG as a family of its own. A PNG that 0.7.1 cataloged
-    /// as `unknown` at revision 1 is older than `unknown`'s revision 2, so it is re-read
+    /// MediaMetadata reads PNG as a family of its own. A PNG cataloged by a reader that did
+    /// not, as `unknown` at revision 1, is older than `unknown`'s revision 2, so it is re-read
     /// from local bytes and becomes a `png` record at that family's revision.
     @Test func aPNGCatalogedAsUnknownIsReReadAsPNG() async throws {
         try await withEditableLibrary(fileCount: 1, fileExtension: "png", write: { url in

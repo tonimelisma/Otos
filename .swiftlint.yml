@@ -1,6 +1,7 @@
 included:
   - Otos
   - OtosKit
+  - MediaMetadata
   - OtosTests
   - OtosUITests
 

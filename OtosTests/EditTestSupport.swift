@@ -148,8 +148,8 @@ func writeRotatedHEIC(to url: URL) throws {
 }
 
 /// The rotated HEIC with its Exif Orientation entry renamed to tag 0, so only the HEIF
-/// `irot` property records the rotation, as Sony cameras write it. MediaMetadata 0.6.0
-/// read such a file as unrotated; ImageIO and 0.6.1 read orientation 6.
+/// `irot` property records the rotation, as Sony cameras write it. ImageIO and MediaMetadata
+/// both read orientation 6.
 func writeIrotOnlyHEIC(to url: URL) throws {
     try writeRotatedHEIC(to: url)
     var data = try Data(contentsOf: url)

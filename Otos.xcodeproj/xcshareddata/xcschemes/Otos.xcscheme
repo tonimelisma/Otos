@@ -41,6 +41,17 @@
                ReferencedContainer = "container:Otos.xcodeproj">
             </BuildableReference>
          </TestableReference>
+         <TestableReference
+            skipped = "NO"
+            parallelizable = "YES">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "MediaMetadataTests"
+               BuildableName = "MediaMetadataTests"
+               BlueprintName = "MediaMetadataTests"
+               ReferencedContainer = "container:MediaMetadata">
+            </BuildableReference>
+         </TestableReference>
       </Testables>
    </TestAction>
    <LaunchAction

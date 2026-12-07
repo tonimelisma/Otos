@@ -23,7 +23,7 @@ echo "Capturing test output to $LOG_FILE"
 # entry substitutes `$(OTOS_SCALE_TEST)`, which only resolves when passed as a
 # trailing build-setting-style argument here, not as an inherited env var.
 #
-# OTOS_ONLY_TESTING narrows the run to space-separated `OtosTests/<Suite>`
+# OTOS_ONLY_TESTING narrows the run to space-separated `<Bundle>/<Suite>`
 # identifiers (script/check.sh --only). A narrowed run is iteration feedback, not
 # verification evidence.
 #
@@ -209,7 +209,7 @@ run_tests_with_footprint_guard() {
   # an expected failure (a `withKnownIssue` that held) ran: a gated suite reports every
   # case `skipped on`, and a skip executed nothing.
   for identifier in ${OTOS_ONLY_TESTING:-}; do
-    local suite="${identifier#OtosTests/}"
+    local suite="${identifier#*/}"
     if ! grep -qE "Test case '${suite}/[^']*' (passed|failed|recorded an expected failure) on " "$LOG_FILE"; then
       echo "op=test.scope phase=noTestsRan suite=$suite — no test of a suite by that name passed or failed: the name matches no suite (suites are type names, not file names), or every case in it was skipped" >&2
       test_status=1

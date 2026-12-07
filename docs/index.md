@@ -10,8 +10,9 @@ GitHub issues.
 | Document | Owns |
 | --- | --- |
 | [../CLAUDE.md](../CLAUDE.md) | How to work here: product invariants, engineering rules, commands, the increment lifecycle, Git/CI/PRs and the Definition of Done. `CLAUDE.md` is a link to it. |
-| [requirements.md](requirements.md) | The registry of implemented behavior: `ARC-`, `APP-`, `ENR-` and `MED-` requirements as EARS sentences, each `[verified]` by tests tagged `Validates: <ID>` or `unverified: <why>`. |
+| [requirements.md](requirements.md) | The registry of implemented behavior: `ARC-`, `APP-`, `ENR-`, `MED-` and `MM-` (MediaMetadata) requirements as EARS sentences, each `[verified]` by tests tagged `Validates: <ID>` or `unverified: <why>`. |
 | [architecture.md](architecture.md) | The one-page code map: one-directional dataflow, actor ownership, and where to make a change. |
+| [mediametadata.md](mediametadata.md) | MediaMetadata, the byte parser under `MediaMetadata/`: its boundary with Otos, public model, parsers, fixtures and how the reader is used. |
 | [design/design-system.md](design/design-system.md) | The design rules for user-facing surfaces (`DES-*`). |
 | [lessons.md](lessons.md) | Rules learned the hard way, and open problems. |
 | [scorecard-targets.json](scorecard-targets.json) | The felt performance targets, for a reference library of 160,000 items (ADR 0043). |
@@ -119,6 +120,13 @@ Reversal plan).
 | [0075](adr/0075-one-auto-lightroom-style.md) | One Auto, Lightroom style: Auto's slider values applied to unedited RAWs by default (extended to camera video by 0076) |
 | [0076](adr/0076-camera-video-auto-sets-the-sliders.md) | Camera video Auto sets the sliders from a per-clip plan; Contrast and HDR Exposure keep black and white |
 | [0077](adr/0077-exposure-runs-five-stops-either-way.md) | Exposure runs −5…+5 stops, Lightroom's range |
+| [0078](adr/0078-pull-requests-leave-the-weekly-tests-out.md) | Pull requests leave the weekly tests out, and the suite is cut to what earns its place |
+| [0079](adr/0079-mediametadata-lives-in-the-repository.md) | MediaMetadata lives in the repository, a package of its own |
+| [0080](adr/0080-foundation-only-core.md) | MediaMetadata imports Foundation and nothing else |
+| [0081](adr/0081-evidence-first-model-typed-public-projection.md) | MediaMetadata keeps evidence inside and returns a typed result |
+| [0082](adr/0082-timestamp-expression-apart-from-instants.md) | A timestamp's expression is kept apart from its instant |
+| [0083](adr/0083-definitive-versus-transient-outcomes.md) | A read's outcome says whether it is definitive or worth retrying |
+| [0084](adr/0084-mechanism-here-policy-in-the-consumer.md) | The parser owns mechanisms over bytes; Otos owns policy and cost |
 
 ## Research
 

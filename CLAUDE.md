@@ -7,7 +7,9 @@ an Immich account, its server — is the single source of truth for what media e
 lives; Otos overlays organization, metadata, previews and editing intent on top of media that
 stays wherever the user keeps it, including cloud-synced folders. It ships as a signed app that
 updates itself with Sparkle from GitHub Releases. Swift 6 (strict concurrency), SwiftUI with
-AppKit where needed, GRDB/SQLite, Core ML; Xcode 27, macOS 27.
+AppKit where needed, GRDB/SQLite, Core ML; Xcode 27, macOS 27. All of its code is in this
+repository: the app under `Otos/` and `OtosKit/`, and MediaMetadata, its own byte parser, a
+Swift package under `MediaMetadata/` (ADR 0079).
 
 `docs/architecture.md` is the code map, `docs/requirements.md` the registry of implemented
 behavior, `docs/adr/` the decisions, and `docs/design/design-system.md` the design rules
@@ -59,8 +61,9 @@ behavior, `docs/adr/` the decisions, and `docs/design/design-system.md` the desi
   structural applies and availability churn keep it or replace it only with a newer thumbnail of
   the same asset. ([ADR 0006](docs/adr/0006-catalog-grid-rendering.md))
 - Most media lives in cloud-synced folders as possibly-dataless placeholders, so byte-reading
-  work never accidentally materializes a file; MediaMetadata, Otos's own library, owns every fact
-  read from a file's bytes (`.claude/rules/media.md`). ([ADR 0009](docs/adr/0009-enrichment-storage-and-staleness.md), [ADR 0039](docs/adr/0039-mediametadata-boundary.md))
+  work never accidentally materializes a file; MediaMetadata, Otos's own byte parser under
+  `MediaMetadata/`, owns every fact read from a file's bytes, and a new fact is taught to it in
+  the same PR that stores it (`.claude/rules/media.md`, [ADR 0079](docs/adr/0079-mediametadata-lives-in-the-repository.md)). ([ADR 0009](docs/adr/0009-enrichment-storage-and-staleness.md), [ADR 0039](docs/adr/0039-mediametadata-boundary.md))
 - Time is never a stand-in for a fact that can be known; every wait on time carries a `time:`
   tag (`deadline`, `backoff`, `schedule`, `measurement`, `poll` or `cadence <measurement path>`),
   checked by `script/time-guard.sh`. ([ADR 0033](docs/adr/0033-time-is-never-a-stand-in-for-a-fact.md))
@@ -160,6 +163,7 @@ behavior, `docs/adr/` the decisions, and `docs/design/design-system.md` the desi
 ```sh
 script/check.sh                          # everything CI checks, in one command (CI runs it; see Increment lifecycle)
 script/check.sh --only <Suite>           # the same gates and build, only the named suites (a Mac's local check, never evidence)
+swift test --package-path MediaMetadata  # MediaMetadata's tests alone, on any machine with Swift (CI runs it on Linux)
 "$(script/lint-tools.sh swiftformat)" .  # the formatter (pinned and checksummed by script/lint-tools.sh)
 script/lint.sh                           # SwiftFormat and SwiftLint
 script/process-check                     # requirements, Validates tags and doc links agree
@@ -270,7 +274,7 @@ of merged PRs. That information belongs in the PR and its comments.
   `main`, builds, signs and launch-checks the app beside CI, and publishes `v<x.y.z>` (the next
   patch of `MARKETING_VERSION`'s series; a new series is one PR changing `MARKETING_VERSION`;
   `CFBundleVersion` is the commit count) once that commit's `CI gate` passed, and only when
-  `Otos/`, `OtosKit/`, `Otos.xcodeproj/` or `Config/` changed. That gate skipped the shards
+  `Otos/`, `OtosKit/`, `Otos.xcodeproj/`, `Config/` or MediaMetadata's sources changed. That gate skipped the shards
   only when the PR's CI passed this exact tree, and ran them otherwise. The installed app
   installs it by Sparkle within the hour (`release` skill, ADR 0059, ADR 0062, ADR 0070).
 - The weekly runs: CI on `main` every Tuesday, which also compiles and runs the weekly tests
