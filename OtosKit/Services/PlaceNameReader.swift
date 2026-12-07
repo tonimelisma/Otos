@@ -150,13 +150,13 @@ actor PlaceNameReader: QuiescentOwner {
 
     /// The map cells with no name in the user's language: the count behind `Looking up place names`
     /// (ADR 0058).
-    func progress(for _: ActivityKind) async -> WorkProgress? {
+    func progress(for kinds: Set<ActivityKind>) async -> [ActivityKind: WorkProgress] {
         let language = PlaceNameLanguage(locale())
         do {
-            return try await activity.progress(left: store.backgroundReads.unnamedPlaceCellCount(language: language))
+            return try await WorkProgress.each(of: kinds, activity.progress(left: store.backgroundReads.unnamedPlaceCellCount(language: language)))
         } catch {
             WorkProgress.logFailure(owner: "placeNames", error)
-            return nil
+            return [:]
         }
     }
 

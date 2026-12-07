@@ -81,10 +81,10 @@ struct ActivityProgressCountTests {
             )
         })
         let refresher = RenderSignatureRefresher(store: store, thumbnailDirectory: nil)
-        #expect(await refresher.progress(for: .findingDuplicates) == .counted(completed: 0, left: ids.count), "nothing written yet")
+        #expect(await refresher.progress(for: [.findingDuplicates]) == [.findingDuplicates: .counted(completed: 0, left: ids.count)], "nothing written yet")
         await refresher.start()
         _ = try await refresher.untilQuiescent()
-        #expect(await refresher.progress(for: .findingDuplicates) == .counted(completed: ids.count, left: 0))
+        #expect(await refresher.progress(for: [.findingDuplicates]) == [.findingDuplicates: .counted(completed: ids.count, left: 0)])
         await refresher.shutdown()
         await store.shutdown()
     }

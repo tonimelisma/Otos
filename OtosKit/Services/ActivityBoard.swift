@@ -38,7 +38,16 @@ import OSLog
 // finished, how much is left, and how many of those wait out a failure (`parked`) — the
 // items it wrote, counted as it writes them, and an exact COUNT over the predicate its walk
 // reads. It is asked again only when its work has moved (`OwnerWork`), so a round woken by
-// anything else reads no count. A stretch of work keeps its start: `done` is what the owner
+// anything else reads no count. A count reads every item left, so its cost grows with the
+// backlog; the board bounds what counting takes by what it measures. It asks each owner once
+// a round, for every kind it serves (enrichment's one count answers four kinds), and asks
+// working owners again only once nine times what the last round's counts took together has
+// passed since they ended (`countPace`): counting then takes at most a tenth of the time,
+// whatever the backlog and however many owners count. An owner's first count, and the count of an owner that settled, are
+// read at once, so a row that stops or waits says so with its count; a kind that starts or
+// finishes while its owner works on another says so at the owner's next count. Nothing waits
+// on the pace, which only decides whether a round reads a count. Each count logs
+// `op=activity.count` with its owner, kinds and duration. A stretch of work keeps its start: `done` is what the owner
 // finished since the stretch began and `total` is that plus what is left, so the bar moves
 // only as the owner finishes items. An item that leaves the owed set for another reason (its
 // facts unsettled again, its row gone) lowers the total and is never counted as done. A failed
@@ -185,8 +194,15 @@ actor ActivityBoard {
     private var waitingAt: [ActivityKind: Int] = [:]
     /// What stopped each waiting kind last, said while its owners retry.
     private var heldTroubles: [ActivityKind: [OwnerTrouble]] = [:]
+    /// The owners counted so far: an owner's first count is read at once.
+    private var countedOwners: Set<ObjectIdentifier> = []
+    /// When working owners' counts may be read again: `countPace` times what the last round's
+    /// counts took after they ended, pushed later by what counts read at once take meanwhile.
+    private var nextPacedCount: ContinuousClock.Instant?
     private var published = ActivitySnapshot()
     private let now: @Sendable () -> Date
+    /// The clock a count's cost is measured on.
+    private let instant: @Sendable () -> ContinuousClock.Instant
     private let doorbell: AsyncStream<Void>.Continuation
     private let rings: AsyncStream<Void>
     private let snapshotContinuation: AsyncStream<ActivitySnapshot>.Continuation
@@ -195,8 +211,16 @@ actor ActivityBoard {
     private var loop: Task<Void, Never>?
     private var roomObservation: BackgroundRoomObservation?
 
-    init(now: @escaping @Sendable () -> Date = Date.init) {
+    /// What working owners' counts may take of the time: one part in `countPace + 1`. Nothing
+    /// waits on the pace (a measurement, ADR 0033): it only decides whether a round reads them.
+    static let countPace = 9
+
+    init(
+        now: @escaping @Sendable () -> Date = Date.init,
+        instant: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
+    ) {
         self.now = now
+        self.instant = instant
         (rings, doorbell) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         (snapshots, snapshotContinuation) = AsyncStream<ActivitySnapshot>.makeStream(bufferingPolicy: .bufferingNewest(1))
     }
@@ -234,24 +258,73 @@ actor ActivityBoard {
         snapshotContinuation.finish()
     }
 
-    /// Reads every watched owner's status and what stops its work, then applies what they say
-    /// in one step.
+    /// Reads every watched owner's status and what stops its work, then each counting owner's
+    /// count once for all the kinds it serves, and applies what they say in one step.
     private func round() async {
         let owners = watched
         var statuses: [(index: Int, kind: ActivityKind, status: OwnerStatus)] = []
-        var counts: [Counted] = []
+        var owed: [Owed] = []
         for (index, entry) in owners.enumerated() {
             var status = await entry.owner.status
             status.troubles = await OwnerTrouble.stopping(entry.owner.troubles(for: entry.kind))
             statuses.append((index, entry.kind, status))
             // Counted only while it works or something stops it, and only once its work moved.
             guard !status.isQuiescent || !status.troubles.isEmpty, countedAt[index] != status.work else { continue }
-            if let progress = await entry.owner.progress(for: entry.kind) {
-                counts.append(Counted(index: index, kind: entry.kind, work: status.work, progress: progress))
+            let id = ObjectIdentifier(entry.owner)
+            let entryOwed = (index: index, kind: entry.kind, work: status.work)
+            let atOnce = status.isQuiescent || !countedOwners.contains(id)
+            if let at = owed.firstIndex(where: { $0.id == id }) {
+                owed[at].entries.append(entryOwed)
+                owed[at].atOnce = owed[at].atOnce || atOnce
+            } else {
+                owed.append(Owed(id: id, owner: entry.owner, name: status.owner, entries: [entryOwed], atOnce: atOnce))
+            }
+        }
+        var counts: [Counted] = []
+        let paced = nextPacedCount.map { instant() >= $0 } ?? true
+        var took = Duration.zero
+        for owner in owed where owner.atOnce || paced {
+            let kinds = Set(owner.entries.map(\.kind))
+            let started = instant()
+            let answers = await owner.owner.progress(for: kinds)
+            let ended = instant()
+            countedOwners.insert(owner.id)
+            took += ended - started
+            if paced {
+                nextPacedCount = ended + took * Self.countPace
+            } else if let next = nextPacedCount {
+                // A round the pace holds counts only owners due at once: what each takes
+                // pushes the pace later by its own share, and a count that costs nothing
+                // moves nothing.
+                nextPacedCount = next + (ended - started) * (Self.countPace + 1)
+            }
+            // An owner whose kind another counts answers nothing, and says nothing.
+            guard !answers.isEmpty else { continue }
+            OtosLog.performance.debugOperation("activity.count", phase: "read", fields: [
+                "owner": owner.name,
+                "kinds": ActivityKind.allCases.filter(kinds.contains).map(\.rawValue).joined(separator: ","),
+                "ms": "\(DiagnosticsTiming.milliseconds(ended - started))",
+                "atOnce": "\(owner.atOnce)",
+            ])
+            for entry in owner.entries {
+                if let progress = answers[entry.kind] {
+                    counts.append(Counted(index: entry.index, kind: entry.kind, work: entry.work, progress: progress))
+                }
             }
         }
         guard !Task.isCancelled else { return }
         apply(statuses, counts: counts, at: now())
+    }
+
+    /// One owner whose count a round owes, for the kinds whose work moved.
+    private struct Owed {
+        let id: ObjectIdentifier
+        let owner: any QuiescentOwner
+        let name: String
+        var entries: [(index: Int, kind: ActivityKind, work: OwnerWork)]
+        /// Read now, whatever its last count took: the owner's first count, or an owner that
+        /// settled.
+        var atOnce: Bool
     }
 
     /// One owner's count read in a round, with its work as of the read.
@@ -262,14 +335,15 @@ actor ActivityBoard {
         let progress: WorkProgress
     }
 
-    /// The stretch is over: the next one counts from its own start.
+    /// The stretch is over: the next one counts from its own start. Each owner's last count
+    /// stands until the next is read: dropping it would show the kind working with no count
+    /// while its owner works on another kind, and make that owner's next count due at once.
     private func endStretch(of kind: ActivityKind) {
         progressByKind[kind] = nil
         waitingAt[kind] = nil
         heldTroubles[kind] = nil
         for (index, entry) in watched.enumerated() where entry.kind == kind {
             countedAt[index] = nil
-            lastCount[index] = nil
             stretchStarts[index] = nil
         }
     }

@@ -449,14 +449,14 @@ actor PhotoDescriptionWriter: QuiescentOwner {
 
     /// The stills owed a description, those waiting out a failure included: the count behind
     /// `Writing descriptions` (ADR 0058).
-    func progress(for _: ActivityKind) async -> WorkProgress? {
+    func progress(for kinds: Set<ActivityKind>) async -> [ActivityKind: WorkProgress] {
         // While the model is stopped no still can be described: every one left is parked.
         let parked = modelStop == nil ? failedUntil.count : Int.max
         do {
-            return try await activity.progress(left: store.backgroundReads.photoDescriptionsLeft(), parked: parked)
+            return try await WorkProgress.each(of: kinds, activity.progress(left: store.backgroundReads.photoDescriptionsLeft(), parked: parked))
         } catch {
             WorkProgress.logFailure(owner: "descriptions", error)
-            return nil
+            return [:]
         }
     }
 

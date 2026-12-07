@@ -114,12 +114,12 @@ actor PreviewFaceReader: QuiescentOwner {
 
     /// The stills not yet checked for faces: their share of `Scanning for faces`
     /// (ADR 0058).
-    func progress(for _: ActivityKind) async -> WorkProgress? {
+    func progress(for kinds: Set<ActivityKind>) async -> [ActivityKind: WorkProgress] {
         do {
-            return try await activity.progress(left: store.backgroundReads.facesLeft(), parked: retries.parked)
+            return try await WorkProgress.each(of: kinds, activity.progress(left: store.backgroundReads.facesLeft(), parked: retries.parked))
         } catch {
             WorkProgress.logFailure(owner: "previewFaces", error)
-            return nil
+            return [:]
         }
     }
 

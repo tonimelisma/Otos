@@ -97,12 +97,12 @@ actor RenderSignatureRefresher: QuiescentOwner {
     /// The stills whose thumbnail has no current render signature: the count behind `Looking
     /// for duplicates` (ADR 0058). The groups are built from these signatures, so they are its
     /// measurable part.
-    func progress(for _: ActivityKind) async -> WorkProgress? {
+    func progress(for kinds: Set<ActivityKind>) async -> [ActivityKind: WorkProgress] {
         do {
-            return try await activity.progress(left: store.backgroundReads.renderSignaturesLeft())
+            return try await WorkProgress.each(of: kinds, activity.progress(left: store.backgroundReads.renderSignaturesLeft()))
         } catch {
             WorkProgress.logFailure(owner: "renderSignatures", error)
-            return nil
+            return [:]
         }
     }
 
