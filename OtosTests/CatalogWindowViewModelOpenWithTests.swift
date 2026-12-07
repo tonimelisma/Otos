@@ -86,6 +86,24 @@ struct CatalogWindowViewModelOpenWithTests {
     }
 
     // Validates: APP-035
+    /// A LaunchServices query blocks its thread until LaunchServices answers, so the menu is
+    /// built on a queue of its own, never the cooperative pool: there, a held query beside two
+    /// other blocked waits held every thread of a 3-core runner (PR 85's CI).
+    @Test func theMenuIsBuiltOffTheCooperativePool() async throws {
+        let gate = QueryGate(pathExtension: "jpg")
+        let workspace = RecordingWorkspace(defaults: ["jpg": .preview], applications: ["jpg": [.preview]], gate: gate)
+        let model = makeOpenWithModel(workspace: workspace)
+        let ids = try makeIDs(count: 1)
+        model.applyState(openWithWindowState(ids: ids))
+        model.selectAll()
+        try await waitUntil { gate.hasEntered }
+        let queue = gate.queue
+        gate.release()
+        try await waitUntil { model.openWithMenu.targetCount == 1 }
+        #expect(!queue.hasSuffix(".cooperative"), "the menu's query ran on \(queue)")
+    }
+
+    // Validates: APP-035
     /// An original that is not where the catalog last saw it opens nothing: the hand-off
     /// hands over only files on this Mac, and says which photo it could not find (ADR 0012).
     @Test func aMissingOriginalOpensNothingAndSaysSo() async throws {
@@ -164,6 +182,7 @@ private actor OpenLog {
 private final class QueryGate: Sendable {
     let pathExtension: String
     private let entered = Mutex(false)
+    private let enteredOn = Mutex("")
     private let returned = Mutex(false)
     private let released = DispatchSemaphore(value: 0)
 
@@ -175,6 +194,11 @@ private final class QueryGate: Sendable {
         entered.withLock { $0 }
     }
 
+    /// The label of the queue the query was entered on.
+    var queue: String {
+        enteredOn.withLock { $0 }
+    }
+
     var hasReturned: Bool {
         returned.withLock { $0 }
     }
@@ -184,6 +208,7 @@ private final class QueryGate: Sendable {
     }
 
     func pass() {
+        enteredOn.withLock { $0 = String(cString: __dispatch_queue_get_label(nil)) }
         entered.withLock { $0 = true }
         released.wait()
         returned.withLock { $0 = true }

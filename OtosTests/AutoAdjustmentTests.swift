@@ -45,11 +45,12 @@ struct AutoAdjustmentTests {
     /// only through a face). The fit's renders are bounded: it is a button's work. Shadows and
     /// Highlights respond from their first step (ADR 0072), so the search moves them where it once
     /// held them still in the old filter's dead zone: 47 renders here.
-    @Test func aDarkStillIsFittedToApplesAuto() throws {
+    @Test func aDarkStillIsFittedToApplesAuto() async throws {
         let scene = AutoAdjustmentFit(context: context).cached(
             AutoAdjustmentFixtures.scene(stops: AutoAdjustmentFixtures.underexposedStops)
         )
-        let apple = AppleAuto(reading: scene)
+        // Apple's Auto waits on Vision's face detection: off the pool (`offThePool`).
+        let apple = try await offThePool { AppleAuto(reading: scene) }
         let curve = try #require(apple.toneCurve, "Apple's Auto brightens a dark picture with a tone curve")
         #expect(curve[2].y > curve[2].x)
         let result = AutoAdjustmentFit(context: context).fitStill(scene, apple: apple)
@@ -57,6 +58,20 @@ struct AutoAdjustmentTests {
         #expect(result.recipe.exposure > 0.2)
         #expect(result.recipe.temperature == nil && result.recipe.tint == nil)
         #expect(result.renders <= 50, "renders \(result.renders)")
+    }
+
+    // Validates: APP-105
+    /// Apple's Auto blocks its thread until Vision's face detection comes back, so read on the
+    /// cooperative pool it is reported as a fault naming its queue: there, such waits held every
+    /// thread of a 3-core runner while the work they waited for got none (PR 85's CI).
+    @Test func applesAutoReadOnThePoolIsReported() async throws {
+        let started = Date()
+        let scene = AutoAdjustmentFit(context: context).cached(
+            AutoAdjustmentFixtures.scene(stops: AutoAdjustmentFixtures.underexposedStops)
+        )
+        let queue = try await onAQueueLabelledAsThePool { _ = AppleAuto(reading: scene) }
+        let reported = try LoggedLines.read(.rendering, since: started, prefix: "op=auto.apple phase=onCooperativePool", naming: queue)
+        #expect(reported.count == 1, "Apple's Auto read on the pool was not reported")
     }
 
     // Validates: APP-105

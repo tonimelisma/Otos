@@ -549,6 +549,8 @@ final nonisolated class ImageRenderer: Sendable {
     /// wait cannot hold up the report. An error throws `RAWResourcesUnavailable`, classified
     /// by its domain and code.
     static func fetchResources(_ download: (@escaping @Sendable ((any Error)?) -> Void) -> Void) throws {
+        // The wait blocks its thread: a render lane's queue, never the cooperative pool.
+        CooperativePool.reportIfOnPool(OtosLog.rendering, "render.rawResources")
         let outcome = Mutex<(any Error)??>(nil)
         let reported = DispatchSemaphore(value: 0)
         download { error in

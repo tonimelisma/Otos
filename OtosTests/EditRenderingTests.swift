@@ -60,7 +60,7 @@ struct EditRenderingTests {
     /// Exposure keeps its meaning in stops to the ends of its −5…+5 range (issue #71): +5 draws a
     /// dark tone a stop brighter than +4, and −5 a light tone a stop darker than −4, on an SDR
     /// still, an HDR frame and a RAW developed in its own pipeline.
-    @Test func exposureIsInStopsToFiveEitherWay() throws {
+    @Test func exposureIsInStopsToFiveEitherWay() async throws {
         let linear = try #require(CGColorSpace(name: CGColorSpace.extendedLinearSRGB))
         let context = CIContext(options: [.workingColorSpace: linear, .cacheIntermediates: false])
         func mean(_ image: CIImage) -> Double {
@@ -91,14 +91,19 @@ struct EditRenderingTests {
         // past ±4 it is held to how it acts inside: the step from 4 to 5 stops is the step from 3
         // to 4 within a quarter stop, on a dark scene brightened and a light one darkened.
         let directory = try makeTestDirectory()
-        func steps(_ value: Double, _ exposures: [Double]) throws -> (outer: Double, inner: Double, drawn: [Double]) {
+        func steps(_ value: Double, _ exposures: [Double]) async throws -> (outer: Double, inner: Double, drawn: [Double]) {
             let url = directory.appending(path: "flat-\(value).dng")
             try RAWFixtures.linearDNG(width: 300, height: 200) { _, _ in SIMD3(repeating: value) }.write(to: url)
-            let filter = try ImageRenderer.openRAW(.read(url), outputLongEdge: nil, recipe: .neutral).filter
-            let drawn = try exposures.map { try mean(ImageRenderer.developed(filter, recipe: EditRecipe(exposure: $0))) }
+            // Opening a RAW waits on Core Image's report that its camera's support is on the Mac:
+            // off the pool (`offThePool`), as a render lane's queue runs it.
+            let developed = try await offThePool {
+                let filter = try ImageRenderer.openRAW(.read(url), outputLongEdge: nil, recipe: .neutral).filter
+                return try exposures.map { try ImageRenderer.developed(filter, recipe: EditRecipe(exposure: $0)) }
+            }
+            let drawn = developed.map(mean)
             return (abs(stops(drawn[2], over: drawn[1])), abs(stops(drawn[1], over: drawn[0])), drawn)
         }
-        let plus = try steps(0.01, [3, 4, 5]), minus = try steps(0.4, [-3, -4, -5])
+        let plus = try await steps(0.01, [3, 4, 5]), minus = try await steps(0.4, [-3, -4, -5])
         #expect(plus.outer > 0.5 && abs(plus.outer - plus.inner) < 0.25, "RAW on 0.01 at +3, +4, +5: \(plus)")
         #expect(minus.outer > 0.5 && abs(minus.outer - minus.inner) < 0.25, "RAW on 0.4 at −3, −4, −5: \(minus)")
     }

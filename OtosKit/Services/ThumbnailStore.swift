@@ -172,14 +172,9 @@ nonisolated enum ThumbnailStore {
         finalRelativeName: String,
         in directory: URL
     ) throws -> StagedDerivedImage {
-        let queue = String(cString: __dispatch_queue_get_label(nil))
-        if queue.hasSuffix(".cooperative") {
-            // A caller skipped `offThePool`: this encode holds a pool thread until VideoToolbox's
-            // work for it comes back, which on a small machine may never get a thread.
-            OtosLog.thumbnails.faultOperation("thumbnail.stage", phase: "onCooperativePool", fields: [
-                "name": finalRelativeName, "queue": queue,
-            ])
-        }
+        // On the pool, a caller skipped `offThePool`: this encode holds a pool thread until
+        // VideoToolbox's work for it comes back, which on a small machine may never get a thread.
+        let queue = CooperativePool.reportIfOnPool(OtosLog.thumbnails, "thumbnail.stage", fields: ["name": finalRelativeName])
         let writeStart = ContinuousClock.now
         let signpost = OtosSignpost.thumbnails.beginInterval("ThumbnailWrite")
         defer {
