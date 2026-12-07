@@ -125,7 +125,45 @@ end_app() {
   return 0
 }
 
+# Watches the library's volume through one launch. Each process running diskutil, hdiutil or
+# umount is written once, with its parents, and when the volume goes the whole process list
+# is written. Disk Arbitration logs who asked it for an unmount only as `<private>`, and on
+# the runner an unmount asked for mid-walk took 10 s to finish, so a command-line requester
+# is still running when the watch looks (issue #5,
+# docs/research/2026-12-07-the-sandbox-volume-and-its-server.md).
+WATCH_PID=""
+watch_volume() {
+  local mount="$1" out="$2" seen=" " table pid
+  : > "$out"
+  while true; do
+    table="$(/bin/ps -axo pid=,ppid=,etime=,command=)"
+    for pid in $(/usr/bin/awk '$4 ~ /(^|\/)(diskutil|hdiutil|umount)$/ {print $1}' <<< "$table"); do
+      [[ "$seen" == *" $pid "* ]] && continue
+      seen+="$pid "
+      {
+        echo "$(/bin/date '+%H:%M:%S') requester pid=$pid, then its parents:"
+        /usr/bin/awk -v pid="$pid" '{ parent[$1] = $2; line[$1] = $0 } END { while ((pid in line) && pid > 1) { print "  " line[pid]; pid = parent[pid] } }' <<< "$table"
+      } >> "$out"
+    done
+    if ! /sbin/mount | /usr/bin/grep -qF " on $mount ("; then
+      { echo "$(/bin/date '+%H:%M:%S') lost"; /bin/ps -axo pid,ppid,user,etime,command; } >> "$out"
+      return 0
+    fi
+    # time: poll — nothing tells this script that an unmount was asked for
+    sleep 0.2
+  done
+}
+
+stop_watch() {
+  if [[ -n "$WATCH_PID" ]]; then
+    kill "$WATCH_PID" 2>/dev/null || true
+    wait "$WATCH_PID" 2>/dev/null || true
+    WATCH_PID=""
+  fi
+}
+
 cleanup() {
+  stop_watch
   otos_log_stream_close
   if [[ -n "$APP_PID" ]] && kill -0 "$APP_PID" 2>/dev/null; then
     end_app "$APP_PID"
@@ -223,6 +261,9 @@ walk_launch() {
   "$ROOT_DIR/script/sandbox-library.sh" create --home "$home" --count "$PHOTOS" --media small
   library="$(/usr/bin/sed -n 's/^library=//p' "$home/.otos-sandbox-library")"
   [[ -n "$library" ]] || { echo "op=appCapture phase=failed reason=noSandboxLibrary home=$home" >&2; return 1; }
+  local watch="$OUT/volume-watch-$appearance.txt"
+  watch_volume "$(/usr/bin/sed -n 's/^mount=//p' "$home/.otos-sandbox-library")" "$watch" &
+  WATCH_PID="$!"
   otos_log_stream_open "subsystem == \"$SUBSYSTEM\" AND processImagePath == \"$EXECUTABLE\" AND (eventMessage BEGINSWITH \"op=launch.firstGrid\" OR eventMessage BEGINSWITH \"op=smoke.capture\" OR eventMessage BEGINSWITH \"op=ui.mediaGrid.visibleThumbnails phase=complete\")" debug
   local launched_at
   launched_at="$(/bin/date '+%Y-%m-%d %H:%M:%S')"
@@ -268,19 +309,25 @@ walk_launch() {
   # reading the artifact sees where the walk stopped. The library is generated media.
   if [[ "$status" != 0 ]]; then
     # Whether the library's own volume was still mounted when the walk stopped: an original
-    # that vanished (errno 2 in `op=file.status`) with the volume gone is the runner's disk
-    # image detaching, not the app (runs 46109184512, 46115028966).
+    # that vanished (errno 2 in `op=file.status`) with the volume gone is the volume taken
+    # away under the app (issue #5).
     local volume
     volume="$(/sbin/mount | /usr/bin/grep -F " on $home/TourLibrary " || true)"
     echo "op=appCapture phase=libraryVolume appearance=$appearance mounted=$([[ -n "$volume" ]] && echo true || echo false) files=$(/usr/bin/find "$library" -type f 2>/dev/null | /usr/bin/wc -l | tr -d ' ')" >&2
     # Who could have taken the volume during the launch: the processes the kernel ended, the
-    # disk image servers' own lines and Disk Arbitration's unmount and eject requests
+    # disk image servers' own lines, Disk Arbitration's unmount and eject requests, and any
+    # other process's lines about an unmount or an eject
     # (docs/research/2026-12-07-the-sandbox-volume-and-its-server.md).
     local events="$OUT/volume-events-$appearance.txt"
     /usr/bin/log show --style compact --info --start "$launched_at" \
-      --predicate '(process == "kernel" AND eventMessage BEGINSWITH "memorystatus: killing") OR process == "diskimagesiod" OR process == "diskimages-helper" OR (process == "diskarbitrationd" AND (eventMessage CONTAINS "kind = disk unmount" OR eventMessage CONTAINS "kind = disk eject"))' \
+      --predicate '(process == "kernel" AND eventMessage BEGINSWITH "memorystatus: killing") OR process == "diskimagesiod" OR process == "diskimages-helper" OR (process == "diskarbitrationd" AND (eventMessage CONTAINS "kind = disk unmount" OR eventMessage CONTAINS "kind = disk eject")) OR (process != "diskarbitrationd" AND process != "Otos" AND (eventMessage CONTAINS[c] "unmount" OR eventMessage CONTAINS[c] "eject"))' \
       > "$events" 2>&1 || true
     echo "op=appCapture phase=volumeEvents appearance=$appearance kills=$(/usr/bin/grep -c 'memorystatus: killing' "$events" | tr -d ' ') diskImageServerLines=$(/usr/bin/grep -cE 'diskimagesiod|diskimages-helper' "$events" | tr -d ' ') unmountRequests=$(/usr/bin/grep -c 'kind = disk unmount,' "$events" | tr -d ' ') path=$events" >&2
+    stop_watch
+    local lost
+    lost="$(/usr/bin/awk '$2 == "lost" { print $1; exit }' "$watch")"
+    echo "op=appCapture phase=volumeWatch appearance=$appearance requesters=$(/usr/bin/grep -c ' requester pid=' "$watch" | tr -d ' ') lost=${lost:-never} path=$watch" >&2
+    /usr/bin/grep -A6 ' requester pid=' "$watch" | /usr/bin/head -40 >&2 || true
     /usr/bin/log show --style compact --info --debug --start "$launched_at" \
       --predicate "subsystem == \"$SUBSYSTEM\" AND processImagePath == \"$EXECUTABLE\" AND eventMessage BEGINSWITH \"op=\"" \
       > "$OUT/app-log-$appearance.txt" 2>&1 || true
@@ -291,6 +338,7 @@ walk_launch() {
   end_app "$APP_PID"
   echo "op=appCapture phase=quit appearance=$appearance pid=$APP_PID"
   APP_PID=""
+  stop_watch
   # Its home goes now, unless a process that cannot end still holds its volume: then it is
   # reported, and tried again as the script ends.
   "$ROOT_DIR/script/sandbox-library.sh" destroy --home "$home" || true
