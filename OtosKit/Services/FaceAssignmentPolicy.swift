@@ -162,10 +162,18 @@ nonisolated struct FaceVector: Sendable, Equatable {
     }
 }
 
-/// One face of one photo: the photo's identity and the face's place in its reading.
+/// One face of one photo: the photo's identity and the face's place in its reading. A person
+/// tag (ADR 0047, "Person tags") is a face of the photo no reading found, placed by the user:
+/// its place is below every reading's, -1, -2, … in the order the tags were made, so no
+/// reading's place is ever a tag's.
 nonisolated struct FaceID: Hashable, Sendable {
     let asset: MediaAssetID
     let index: Int
+
+    /// The face is a person tag: the user's word that someone is there, with no vector.
+    var isTag: Bool {
+        index < 0
+    }
 }
 
 /// A person row's identity in the catalog. Not an asset identity: a person is the set of
@@ -286,10 +294,15 @@ nonisolated enum FaceAssignmentPolicy {
     /// 0054), a stack's file (ADR 0052) — to the file that stands for it: each file is read for
     /// its faces, so one person's faces in one photo are one face read twice, and a likeness
     /// compares a face only with the person's faces in other photos.
+    ///
+    /// `tagged` names the people tagged in each photo (ADR 0047, "Person tags"): a tag is the
+    /// user's word that the person is in the photo, with no vector, so it is no face here, but
+    /// its person is never given another face of that photo.
     static func assign(
         faces: [FaceFact],
         people: [PersonFact],
-        photoOf: [MediaAssetID: MediaAssetID] = [:]
+        photoOf: [MediaAssetID: MediaAssetID] = [:],
+        tagged: [MediaAssetID: Set<PersonID>] = [:]
     ) -> FaceAssignmentResult {
         let lapsed = lapsedSeeds(faces, people: people)
         // A copy of every face only when a seed lapsed: the faces are the largest thing the
@@ -304,7 +317,7 @@ nonisolated enum FaceAssignmentPolicy {
         }
         var result = FaceAssignmentResult()
         result.lapsedSeeds = lapsed
-        var fill = Fill.run(faces: usable, anchors: anchors, birthdays: birthdays)
+        var fill = Fill.run(faces: usable, anchors: anchors, birthdays: birthdays, tagged: tagged)
         // Each face's index, built once and only when grouping finds a person.
         var indexByID: [FaceID: Int]?
         for _ in 0 ..< maximumGroupings {
@@ -323,7 +336,7 @@ nonisolated enum FaceAssignmentPolicy {
             }
             // From scratch, so the result is what a run that started with these seeds as
             // anchors gives: assignment run on its own output changes nothing.
-            fill = Fill.run(faces: usable, anchors: anchors, birthdays: birthdays)
+            fill = Fill.run(faces: usable, anchors: anchors, birthdays: birthdays, tagged: tagged)
         }
         let seeded = Set(result.newPeople.joined())
         for (index, person) in fill.assigned where usable[index].assignment.isGuessable && !seeded.contains(usable[index].id) {
@@ -573,7 +586,8 @@ nonisolated struct Fill {
     static func run(
         faces: [FaceFact],
         anchors: [Int: FaceAssignmentResult.Person],
-        birthdays: [PersonID: Double]
+        birthdays: [PersonID: Double],
+        tagged: [MediaAssetID: Set<PersonID>] = [:]
     ) -> Fill {
         let people = Array(Set(anchors.values)).sorted { order($0) < order($1) }
         let slotOf = Dictionary(uniqueKeysWithValues: people.enumerated().map { ($1, $0) })
@@ -597,6 +611,14 @@ nonisolated struct Fill {
         var photoPeople: Set<PhotoSlot> = []
         for (index, person) in anchors {
             photoPeople.insert(PhotoSlot(photo: faces[index].id.asset, slot: slotOf[person]!))
+        }
+        // A person tagged in a photo is in it: a person with no slot has no face to give.
+        for (photo, people) in tagged {
+            for person in people {
+                if let slot = slotOf[.existing(person)] {
+                    photoPeople.insert(PhotoSlot(photo: photo, slot: slot))
+                }
+            }
         }
         let layout = RowLayout(captures: rowCaptures)
         var bests = Bests(rows: rows.count)

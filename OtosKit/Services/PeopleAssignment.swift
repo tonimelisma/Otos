@@ -399,7 +399,7 @@ actor PeopleAssignment: QuiescentOwner {
         try vectorStore.keep(read.heldVectors, through: read.vectorHorizon)
         guard !malformed.isEmpty else { return }
         let bad = Set(malformed)
-        try await store.oweFacesAgain(Set(MappedArrayBuilder.collect(read.faces) { bad.contains($0.vector) ? $0.id.asset : nil }))
+        try await store.oweFacesAgain(Set(MappedArrayBuilder.collect(read.faces) { $0.vector.map(bad.contains) == true ? $0.id.asset : nil }))
     }
 }
 
@@ -495,7 +495,10 @@ extension PeopleAssignment {
     private static func assign(_ read: PeopleSnapshot, vectors: FaceVectors) async -> (FaceAssignmentPlan, missing: Int) {
         let facts = read.facts(with: vectors)
         // A malformed vector is held as such: its face is left out on purpose, not missing.
-        let missing = read.faces.count { vectors.vector($0.vector) == nil && !vectors.malformed.contains($0.vector) }
+        // A person tag has no vector to miss.
+        let missing = read.faces.count { face in
+            face.vector.map { vectors.vector($0) == nil && !vectors.malformed.contains($0) } ?? false
+        }
         return (FaceAssignmentPlan.assignment(of: read, facts: facts), missing)
     }
 

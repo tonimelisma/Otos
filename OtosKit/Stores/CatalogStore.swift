@@ -1627,8 +1627,9 @@ extension CatalogStore {
         return overlay
     }
 
-    /// The faces stored for `id`, in the order its reading found them. Empty when the asset
-    /// has none, has not been read for faces yet, or its library is no longer cataloged.
+    /// The faces stored for `id`, in the order its reading found them; never a person tag,
+    /// which no reading found. Empty when the asset has none, has not been read for faces yet,
+    /// or its library is no longer cataloged.
     func faces(of id: MediaAssetID, lane: CatalogReadLane) async throws -> [DetectedFace] {
         guard let rootRowID = roots[id.libraryRootPath]?.rowID else {
             return []
@@ -1744,10 +1745,14 @@ extension CatalogStore {
                     copiedKeys.insert(digest)
                 }
                 let person: Int64? = row[PeopleFaceColumn.personID.rawValue]
-                guard let vector,
+                // A person tag has no vector and is always the user's word for someone
+                // (ADR 0047, "Person tags"); any other face without a vector is no reading's.
+                let isTag = key.index < 0
+                guard isTag ? vector == nil : vector != nil,
                       let assignment = try? FaceAssignmentColumn.assignment(
                           column: row[PeopleFaceColumn.assignment.rawValue], person: person
-                      )
+                      ),
+                      !isTag || assignment.isUserWord && assignment.person != nil
                 else {
                     malformed.insert(key.photo)
                     return nil
@@ -2562,7 +2567,13 @@ extension CatalogStore {
         let pathsByRowID = roots.pathsByRowID
         let applied = try await database().write { db -> (restore: PeopleRestore, person: PersonID?) in
             let key = { (face: FaceID) throws -> FaceRowKey in try FaceRowKey(face, rowIDs: rowIDs) }
-            let touched = try Self.touched(by: act, rowIDs: rowIDs, db: db)
+            // A face Otos read, for the acts that make sense of nothing else.
+            let readFace = { (face: FaceID) throws -> FaceRowKey in
+                guard !face.isTag else { throw PeopleRuleViolation.unknownFace }
+                return try key(face)
+            }
+            let newTag = try Self.newTag(by: act, rowIDs: rowIDs, db: db)
+            let touched = try Self.touched(by: act, newTag: newTag, rowIDs: rowIDs, db: db)
             let before = try Self.restoreRecord(faces: touched.faces, people: touched.people, pathsByRowID: pathsByRowID, db: db)
             var created: [PersonID] = []
             var given: PersonID?
@@ -2581,7 +2592,7 @@ extension CatalogStore {
                 given = person
                 try Self.give(keys, to: person, db: db)
             case let .removeName(faces):
-                for face in try faces.map(key) {
+                for face in try faces.map(readFace) {
                     try db.execute(
                         sql: PeopleSQL.rejectFaceNameSQL,
                         arguments: face.photo.arguments + [face.index]
@@ -2589,7 +2600,7 @@ extension CatalogStore {
                     try Self.setFace(face, person: nil, assignment: .held, db: db)
                 }
             case let .notAFace(faces):
-                for face in try faces.map(key) {
+                for face in try faces.map(readFace) {
                     try Self.setFace(face, person: nil, assignment: .open, db: db)
                     try db.execute(
                         sql: PeopleSQL.markNotAFaceSQL,
@@ -2609,7 +2620,7 @@ extension CatalogStore {
                 // Choosing a face as a person's cover is the user's word that it is them: the
                 // face becomes theirs on the user's word, so a re-read carries the key photo
                 // and assignment never moves it (ADR 0047).
-                let face = try key(face)
+                let face = try readFace(face)
                 guard try Int64.fetchOne(
                     db,
                     sql: PeopleSQL.facePersonSQL,
@@ -2621,12 +2632,18 @@ extension CatalogStore {
                     sql: PeopleSQL.setKeyPhotoSQL,
                     arguments: face.photo.arguments + [face.index]
                 )
+            case .tag, .tagNewPerson, .removeTags:
+                let tagged = try Self.performTagAct(act, newTag: newTag, rowIDs: rowIDs, db: db)
+                given = tagged.given
+                created += tagged.created.map { [$0] } ?? []
             }
             var people = before.people
             for person in created {
                 people[person] = .some(nil)
             }
-            return (PeopleRestore(people: people, faces: before.faces, rejections: before.rejections), given)
+            var restore = PeopleRestore(people: people, faces: before.faces, rejections: before.rejections)
+            restore.tags = before.tags
+            return (restore, given)
         }
         let outcome = PeopleActOutcome(restore: applied.restore, person: applied.person)
         notifyCatalogChanged(.changed(.faces))
@@ -2645,13 +2662,14 @@ extension CatalogStore {
         let rowIDs = roots.rowIDSnapshot()
         let pathsByRowID = roots.pathsByRowID
         let faces = restore.faces.compactMap { row in (try? FaceRowKey(row.face, rowIDs: rowIDs)).map { (row: row, key: $0) } }
+        let tags = restore.tags.compactMap { id, tag in (try? FaceRowKey(id, rowIDs: rowIDs)).map { (tag: tag, key: $0) } }
         let rejections = restore.rejections.compactMap { rejection in
             (try? FaceRowKey(rejection.face, rowIDs: rowIDs)).map { (rejection: rejection, key: $0) }
         }
         let redo = try await database().write { db -> PeopleRestore in
             let faceKeys = faces.map(\.key)
             let people = Array(restore.people.keys)
-            let current = try Self.restoreRecord(faces: faceKeys, people: people, pathsByRowID: pathsByRowID, db: db)
+            let current = try Self.restoreRecord(faces: faceKeys + tags.map(\.key), people: people, pathsByRowID: pathsByRowID, db: db)
             // People first, so the faces and rejections below can name them.
             for (id, person) in restore.people {
                 if let person {
@@ -2659,6 +2677,14 @@ extension CatalogStore {
                         sql: PeopleSQL.restorePersonSQL,
                         arguments: [id.rawValue, person.name, person.birthday?.text, person.isHidden ? 1 : 0, person.isFavorite ? 1 : 0]
                     )
+                }
+            }
+            // A tag is written back whole, or deleted when the act made it.
+            for (tag, key) in tags {
+                if let tag {
+                    try Self.writeTag(key, box: tag.box, person: tag.person, db: db)
+                } else {
+                    try db.execute(sql: PeopleSQL.deleteTagSQL, arguments: key.photo.arguments + [key.index])
                 }
             }
             // A person holds one key photo: clear theirs before writing back the one the
@@ -2702,11 +2728,15 @@ extension CatalogStore {
         }
         notifyCatalogChanged(.changed(.faces))
         // The libraries the skipped rows were in: few, since a restore is one act's faces.
-        let skippedRoots = Set(restore.faces.map(\.face.asset.libraryRootPath) + restore.rejections.map(\.face.asset.libraryRootPath))
-            .filter { rowIDs[$0] == nil }
+        let skippedRoots = Set(
+            restore.faces.map(\.face.asset.libraryRootPath) + restore.tags.keys.map(\.asset.libraryRootPath)
+                + restore.rejections.map(\.face.asset.libraryRootPath)
+        )
+        .filter { rowIDs[$0] == nil }
         OtosLog.catalog.noticeOperation("people.restore", phase: "applied", fields: [
-            "people": "\(restore.people.count)", "faces": "\(faces.count)", "rejections": "\(rejections.count)",
-            "skippedFaces": "\(restore.faces.count - faces.count)",
+            "people": "\(restore.people.count)", "faces": "\(faces.count)", "tags": "\(tags.count)",
+            "rejections": "\(rejections.count)",
+            "skippedFaces": "\(restore.faces.count - faces.count)", "skippedTags": "\(restore.tags.count - tags.count)",
             "skippedRejections": "\(restore.rejections.count - rejections.count)",
             "skippedRoots": skippedRoots.isEmpty ? "none" : skippedRoots.map(\.rawValue).sorted().joined(separator: ","),
         ])
@@ -2760,7 +2790,8 @@ extension CatalogStore {
 
     /// In each photo where `from` and `into` both have a face the user gave or Otos seeded,
     /// keeps the face most like the person they become and holds the others (`.held`), and
-    /// returns how many it held. Each was vouched for as that person and the photo holds them
+    /// returns how many it held. A person tag, which has no likeness, is kept only when
+    /// nothing else is, and a tag not kept is deleted. Each was vouched for as that person and the photo holds them
     /// once, so it is no one Otos may name; left open, assignment would group such faces into
     /// a new person. "Most like" is assignment's likeness
     /// (`FaceAssignmentPolicy.likeness(of:toPersonWith:birthday:)`): the best similarity to
@@ -2823,8 +2854,13 @@ extension CatalogStore {
                 return lhs.key.index < rhs.key.index
             }
             for face in ranked.dropFirst() {
-                try setFace(face.key, person: nil, assignment: .held, db: db)
-                held += 1
+                // A tag only says the person is there, which the face kept says.
+                if face.key.index < 0 {
+                    try db.execute(sql: PeopleSQL.deleteTagSQL, arguments: face.key.photo.arguments + [face.key.index])
+                } else {
+                    try setFace(face.key, person: nil, assignment: .held, db: db)
+                    held += 1
+                }
             }
         }
         return held
@@ -2880,6 +2916,71 @@ extension CatalogStore {
                 arguments: key.photo.arguments + [key.index, person.rawValue]
             )
         }
+    }
+
+    /// The place of the tag `act` makes: below every face of its photo (ADR 0047, "Person
+    /// tags"); nil for an act that makes none. One transaction reads it for the record and
+    /// writes it.
+    private static func newTag(by act: PeopleAct, rowIDs: [LibraryRootPath: Int64], db: Database) throws -> FaceRowKey? {
+        let photo: MediaAssetID
+        switch act {
+        case let .tag(asset, _, _), let .tagNewPerson(asset, _, _, _):
+            photo = asset
+        default:
+            return nil
+        }
+        let key = try FaceRowKey(FaceID(asset: photo, index: 0), rowIDs: rowIDs)
+        let lowest = try Int.fetchOne(db, sql: PeopleSQL.lowestFaceIndexSQL, arguments: key.photo.arguments) ?? 0
+        return FaceRowKey(rootID: key.rootID, path: key.path, index: min(lowest, 0) - 1)
+    }
+
+    /// The person-tag acts of `perform`: the person given, and the one the act created.
+    private static func performTagAct(
+        _ act: PeopleAct, newTag: FaceRowKey?, rowIDs: [LibraryRootPath: Int64], db: Database
+    ) throws -> (given: PersonID?, created: PersonID?) {
+        switch act {
+        case let .tag(_, box, person):
+            guard let newTag else { throw PeopleRuleViolation.unknownFace }
+            try tag(newTag, box: box, person: person, db: db)
+            return (person, nil)
+        case let .tagNewPerson(_, box, name, birthday):
+            guard let newTag else { throw PeopleRuleViolation.unknownFace }
+            if try Int.fetchOne(db, sql: PeopleSQL.peopleNamedSQL, arguments: [name]) ?? 0 > 0 {
+                throw PeopleRuleViolation.nameTaken
+            }
+            let person = try insertPerson(name: name, birthday: birthday, db: db)
+            try tag(newTag, box: box, person: person, db: db)
+            return (person, person)
+        case let .removeTags(tags):
+            for tag in try tags.map({ try FaceRowKey($0, rowIDs: rowIDs) }) {
+                guard tag.index < 0 else { throw PeopleRuleViolation.unknownFace }
+                try db.execute(sql: PeopleSQL.deleteTagSQL, arguments: tag.photo.arguments + [tag.index])
+            }
+            return (nil, nil)
+        default:
+            return (nil, nil)
+        }
+    }
+
+    /// Tags `person` in the tag's photo on the user's word, held to `give`'s rules: refused for
+    /// a photo where the user already gave them a face or a tag, or one from before their
+    /// birthday.
+    private static func tag(_ key: FaceRowKey, box: CGRect, person: PersonID, db: Database) throws {
+        guard try Int.fetchOne(db, sql: PeopleSQL.photoCatalogedSQL, arguments: key.photo.arguments) ?? 0 > 0 else {
+            throw PeopleRuleViolation.unknownFace
+        }
+        try writeTag(key, box: box, person: nil, db: db)
+        try give([key], to: person, db: db)
+    }
+
+    /// Writes a tag whole: a new one, or one an undo brings back.
+    private static func writeTag(_ key: FaceRowKey, box: CGRect, person: PersonID?, db: Database) throws {
+        try db.execute(
+            sql: PeopleSQL.writeTagSQL,
+            arguments: key.photo.arguments + [
+                key.index, Double(box.minX), Double(box.minY), Double(box.width), Double(box.height), person?.rawValue,
+            ]
+        )
     }
 
     /// Sets a face's person and whose word it is; a face that changes person stops being its
@@ -2953,10 +3054,11 @@ extension CatalogStore {
         )
     }
 
-    /// The faces and people an act can change: every face of the photos it names, and every
-    /// face of a person it merges or edits.
+    /// The faces and people an act can change: every face of the photos it names (with the
+    /// place of the tag it makes), and every face of a person it merges or edits.
     private static func touched(
         by act: PeopleAct,
+        newTag: FaceRowKey?,
         rowIDs: [LibraryRootPath: Int64],
         db: Database
     ) throws -> (faces: [FaceRowKey], people: [PersonID]) {
@@ -2999,6 +3101,7 @@ extension CatalogStore {
                 ).map(FaceRowKey.init)
             }
         }
+        let tagKeys = newTag.map { [$0] } ?? []
         switch act {
         case let .move(named, person):
             let keys = try photos(named)
@@ -3016,10 +3119,22 @@ extension CatalogStore {
             return ([], [person])
         case let .makeKeyPhoto(face, person):
             return try ([FaceRowKey(face, rowIDs: rowIDs)] + keyPhotos(of: [person]), [person])
+        case let .tag(_, _, person):
+            let keys = try photosOf(tagKeys) + tagKeys
+            let involved = try [person] + people(of: keys)
+            return try (keys + keyPhotos(of: involved), involved)
+        case .tagNewPerson:
+            let keys = try photosOf(tagKeys) + tagKeys
+            let involved = try people(of: keys)
+            return try (keys + keyPhotos(of: involved), involved)
+        case let .removeTags(tags):
+            let keys = try tags.map { try FaceRowKey($0, rowIDs: rowIDs) }
+            return try (keys, people(of: keys))
         }
     }
 
-    /// The rows `faces` and `people` hold now, and every rejection naming either.
+    /// The rows `faces` and `people` hold now, and every rejection naming either; a key of a
+    /// person tag records the tag (`PeopleRestore.tags`).
     private static func restoreRecord(
         faces keys: [FaceRowKey],
         people: [PersonID],
@@ -3030,8 +3145,26 @@ extension CatalogStore {
             pathsByRowID[key.rootID].map { FaceID(asset: MediaAssetID(libraryRootPath: $0, relativePath: key.path), index: key.index) }
         }
         var rows: [PeopleRestore.FaceRow] = []
+        var tags: [FaceID: PeopleRestore.Tag?] = [:]
         var rejections: Set<PeopleRestore.Rejection> = []
-        for key in Set(keys) {
+        for key in Set(keys) where key.index < 0 {
+            guard let id = faceID(key) else { continue }
+            // `.some(nil)` keeps a tag that is not there in the record, for the restore to delete.
+            tags[id] = try .some(Row.fetchOne(
+                db,
+                sql: PeopleSQL.tagRecordSQL,
+                arguments: key.photo.arguments + [key.index]
+            ).flatMap { row in
+                (row["person_id"] as Int64?).map {
+                    PeopleRestore.Tag(
+                        box: CGRect(x: row["box_x"] as Double, y: row["box_y"] as Double,
+                                    width: row["box_width"] as Double, height: row["box_height"] as Double),
+                        person: PersonID(rawValue: $0)
+                    )
+                }
+            })
+        }
+        for key in Set(keys) where key.index >= 0 {
             guard let id = faceID(key), let row = try Row.fetchOne(
                 db,
                 sql: PeopleSQL.faceRestoreRecordSQL,
@@ -3067,7 +3200,9 @@ extension CatalogStore {
                 }
             }
         }
-        return PeopleRestore(people: record, faces: rows, rejections: rejections)
+        var restore = PeopleRestore(people: record, faces: rows, rejections: rejections)
+        restore.tags = tags
+        return restore
     }
 
     /// Deletes every rejection naming one of `faces` or one of `people`: the scope a

@@ -1289,6 +1289,16 @@ Validates tag sits on a test that can fail.
   Example: Given a grey ramp, Contrast ±100 keeps 0 at 0, 1 at 1 and 18 % grey at 18 %, +100 darkens 5 % and lifts 50 %; Contrast +60 puts a tone one stop under grey 1.3 stops under it; given an HLG frame, Exposure +2 lifts 0.01 by four times and keeps 4.93 at 4.93, and −1 halves every tone; a red at (3.6, 0.6, 0.5) lifted by 1.5 stops stays at or under the peak, red over green over blue.
   Implemented in: `OtosKit/Services/LuminanceCurve.swift`, `OtosKit/Services/ImageRenderer.swift`
 
+- **APP-112** In the loupe, Photo ▸ Tag Person and the context menu's `Tag Person` shall let the user say who is at a place in the photo with one click (`docs/design/people.md`, "Tag Person"; DES-113, DES-038; ENR-040). [verified]
+  - On a still it shall arm the next click on the image, under a crosshair, disarming the white balance picker; again, Escape, or another photo shall disarm it.
+  - The click shall be carried back through the edit the image shows (`EditGeometry`) onto the upright photo; on a face Otos found it shall open the Person sheet for that face, as `Someone Else…` does, the smallest such face first; anywhere else the Person sheet titled `Tag Person`, whose Save tags the person with the name typed there, or a new person with it and the birthday typed.
+  - On a video it shall open the sheet at once, the tag naming the whole video.
+  - The sheet shall refuse, with the reason, an empty name, a hidden person's name, a birthday typed for someone who has another, a person already in the photo (`Sam is already in this photo`) and, when a face read there dates it, a photo from before the birthday.
+  - A tag's entry in the photo menus shall offer `Change to ▸` and `Someone Else…`, and `Remove Tag` in place of `This Is Not <name>`, `This Is Not a Face` and Make Key Photo; the context menu shall offer `Tag Person` after the photo's faces.
+  - Each act shall go on the undo stack as `Tag <name>` or `Remove Tag`.
+  Example: Given a click inside an unidentified face's box, the sheet names that face; given a click elsewhere, the `Tag Person` sheet, and Save with a new name makes the person and tags them, undone by `Undo Tag Kai`; given Sam already in the photo, the sheet refuses Sam; given a photo with Sam's tag, its entry offers `Change to`, `Someone Else…` and `Remove Tag`, and Remove Tag is undone by `Undo Remove Tag`; given the loupe, the context menu holds `Tag Person` after the faces.
+  Implemented in: `OtosKit/ViewModels/CatalogWindowViewModelPeople.swift`, `OtosKit/ViewModels/CatalogWindowViewModelMediaItemMenu.swift`, `OtosKit/Models/MediaItemMenuModel.swift`, `OtosKit/ViewModels/CatalogWindowViewModelLoupeZoom.swift`, `OtosKit/OtosApp.swift`, `OtosKit/ContentView.swift`
+
 - **APP-050** When the video shown in the loupe is prepared there, Photo ▸ Trim Video… (⌘T) shall show `AVPlayerView`'s trim UI on it, and the menu item shall be enabled only while one is prepared there (ADR 0036). [verified]
   - Trim shall save the chosen range — read from the player item's reverse and forward playback end times — as the video's `trimStart` / `trimEnd` in one `Trim` undo step.
   - Cancel shall save nothing.
@@ -2195,7 +2205,8 @@ Validates tag sits on a test that can fail.
   - A new reading of a photo shall carry each face's person when it was the user's word or a seed, a held face, its rejections and the key photo (`is_key_photo`) to the new face it matches, and "not a face" on a reading of the same source (ENR-023); Otos's guesses are not carried.
   - Existing catalogs keep a confirmed face as the user's and an ignored face as held (v26); a stored birthday in another spelling of a valid date is rewritten in its form, and one naming no date is cleared and logged (v48).
   - Deleting a person shall open their faces in the same statement (v82 trigger; v82 opens what earlier deletes left), so no row names no one under a guess, a seed or the user's word.
-  - The People read shall leave out whole a photo with a face row no reading writes (no vector row, an assignment no case holds, no person under a guess, a seed or the user's word), log it and clear its faces stamp so it is read again.
+  - Deleting a person shall delete their person tags first, in the same statement (v92 trigger), so no tag names no one (ENR-040).
+  - The People read shall leave out whole a photo with a face row no reading writes (a face with no vector row, a person tag with one or with no person on the user's word, an assignment no case holds, no person under a guess, a seed or the user's word), log it and clear its faces stamp so it is read again.
   - A vector whose bytes hold no embedding shall be found as People reads the vectors, its face left out of assignment and its photo owed again the same way.
   - A person row with a malformed birthday shall still fail the read.
   - Acts and assignment writes shall be catalog changes, and a new reading of a photo holding a person's gallery cover shall name the gallery among its changes, since replacing the face rows clears the cover until People writes it again.
@@ -2206,7 +2217,7 @@ Validates tag sits on a test that can fail.
   - From the anchors (the user's faces and the seeds), faces shall be given out strongest first, round by round, each compared with a person's faces — all of them when the person was 18 or older on the face's date, otherwise (and when the age is unknown) those within ± 2 years.
   - A face whose best person reaches 0.434 and beats the runner-up by 0.16 shall join them and be evidence for the next round, so a child is followed year by year.
   - A face within the margin shall go to its best person but be evidence for nobody.
-  - A person shall never get a face of a photo they are already in, a face before their birthday, a face rejected for them, or a held face.
+  - A person shall never get a face of a photo they are already in, a person tag there included (ENR-040), a face before their birthday, a face rejected for them, or a held face.
   - A seed whose photo's date moved before its person's birthday shall lapse, while the user's face there keeps its person.
   - Faces left over, linked at 0.65 (ten strongest links each, never two faces of one photo), shall become a new person when they span two or more days, and chaining shall run again from scratch; a face like no one, or of one day, shall stay unidentified.
   - A face whose cosine with `FaceRecognisability.direction` (the mean embedding of face crops shrunk to 8 px) reaches 0.2 shall be unrecognisable: it is never guessed, grouped, or compared with, counts toward no likeness or ranking, and, given a person on the user's word, still keeps that person out of the rest of its photo.
@@ -2394,6 +2405,18 @@ Validates tag sits on a test that can fail.
   - Each video read shall log `op=metadata.videoExposure` with the read path and, for `phase=read`, the values and the read's transport reads; `phase=none` for a video that records none.
   Example: Given a generated clip recording 400, 800 and 600 lux, ISO 800 at 1/50 s and an F1.80 iris, its record holds 600 lux, ISO 800, F1.8, EV100 log2(1.8² × 50) − 3 and 3 samples; read as a camera item, it holds F1.8 and 0 samples; a record read before the library read exposure gains it when refreshed.
   Implemented in: `OtosKit/Models/AssetMetadata.swift`, `OtosKit/Services/MediaEnricher.swift`, `OtosKit/Services/CameraMetadataReader.swift`, `OtosKit/Services/MetadataRefresher.swift`
+
+- **ENR-040** A person tag shall put a person in a photo or video at a place the user chose, on the user's word, whether or not Otos found a face there (ADR 0047, "Person tags"). [verified]
+  - A tag shall be a `face` row below every face a reading writes (a negative `face_index`, one below the photo's lowest), with its box, no vector, no landmarks and its person on the user's word; a still's box is a square around the point clicked, a fifth of the photo's short side, kept inside the photo (`PersonTag.box`); a video's is the whole frame.
+  - A tag shall count for its person's photos, the People filter and the photo's people like a face the user named, and its tile shall be cut from the place; it is never compared, guessed, grouped, ranked or the gallery's cover, and it owes the photo no reading.
+  - The store shall hold a tag to the rules of a face the user names: refused in a photo where the user already gave the person a face or a tag, before their birthday, and for a new person's name another person has; tagging clears Otos's guess of the person in the photo.
+  - Remove Tag shall delete the tag; `Change to` shall move it to another person; `This Is Not <name>`, `This Is Not a Face` and Make Key Photo shall refuse it (`unknownFace`).
+  - Assignment shall give the tagged person no other face of the photo.
+  - A new reading of a photo shall keep its tags; a face it finds whose box holds a still's tag's point, that is no one's and that the user did not say is not the person or not a face, shall take the tag's person on the user's word, the nearest such face first, and the tag is deleted (`op=faces.write phase=tagsTaken`).
+  - A merge of two people tagged in one photo shall keep one tag there, the person merged into's when nothing ranks a face above it, and delete the other.
+  - Every tag act shall be one transaction whose record writes each tag back whole, or deletes it when the act made it, so undo and redo restore it exactly, with a person the act created.
+  Example: Given a photo with no face, a tag of a new person Sam makes her a photo, with no vector, and the photo owes no reading; given Sam's face in a photo, tagging her there is refused, and so are a tag before her birthday and a new person named Sam; given Sam tagged where a face like hers was guessed hers, the face is someone else's; given a reading after a tag, the tag stays, and a face around its point takes Sam and the tag goes; given a tag, a tag of a new person, Remove Tag and Change to, each undone and redone restores the catalog exactly; given two people tagged in one photo merged, one tag stays and undo brings the other back; given a person deleted by any statement, their tags go and their faces open.
+  Implemented in: `OtosKit/Models/PeopleModels.swift`, `OtosKit/Services/FaceAssignmentPolicy.swift`, `OtosKit/Stores/CatalogSchema.swift`, `OtosKit/Stores/CatalogStore.swift`, `OtosKit/Stores/CatalogStorePersistence.swift`, `OtosKit/Stores/PeopleSQL.swift`
 
 ## Media Metadata
 

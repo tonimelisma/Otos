@@ -39,8 +39,9 @@ settings, reassigning photos and its per-face editor; Lightroom desktop's drag t
 **Where Otos deviates:** a person's photos are a leaf under People in the ordinary
 browser, not a page of their own; a face
 with its name removed is never given a person again by Otos; Otos ranks the people a face
-or a selection of faces could be; no face is drawn by hand (Immich's `Tag People`); nothing
-is written into media folders (ADR 0008).
+or a selection of faces could be; a person is tagged with one click where they are, not a
+box drawn (Immich's `Tag People` draws one), and a tag need not be a face; nothing is written
+into media folders (ADR 0008).
 
 ## Terminology
 
@@ -48,6 +49,7 @@ is written into media folders (ADR 0008).
 | --- | --- | --- |
 | **Person** | A catalog row with an optional name, birthday, key photo, favourite and hidden mark, and the faces that are theirs. | "contact", "tag", "cluster" |
 | **Face** | One face Otos found in one photo. | "region", "detection", "embedding" |
+| **Tag** | A person the user said is at a place in a photo, or in a video as a whole, whether or not Otos found a face there: the back of a head, a figure far off. | "face", "region", "label" |
 | **Unidentified** | A face with no person. | "unassigned", "unknown", "unnamed" |
 | **Unnamed** | A person without a name: `Unnamed Person` where only text fits, a link-style `Add Name…` where a control fits, so it never reads as someone called Unnamed. | "unknown person", "group" |
 | **Key photo** | The face a person is shown by, as Photos calls it. | "feature photo", "cover" |
@@ -189,6 +191,7 @@ a list of people sits under the words its items complete (HIG Menus: `Sort by �
 | `Not the Same Person` | An unnamed person's faces, only in that person's own photos | The same act: there the user sees the photos the face was grouped with. Elsewhere an unnamed person is corrected by naming them first, then `This Is Not <name>`. |
 | `This Is Not a Face` | Every face | The detection leaves People until the photo's file changes: a face the finder saw in a print, a doll or a pattern. |
 | `Make Key Photo for Sam` | A named person, one photo targeted, not a video | That face is Sam's cover in the gallery (Photos' name for it). A video's face is one frame of many, so it is never offered there. |
+| `Remove Tag` | A person's tags | The tags are gone: the person is no longer in those photos unless a face says so. A tag is no face, so `This Is Not Sam`, `This Is Not a Face` and `Make Key Photo` are not offered on it. |
 
 **The lists** are short enough to read at a glance and need no typing in the usual case:
 the five people the faces most likely are, most likely first, filled in gallery order when
@@ -229,6 +232,28 @@ The grid, filmstrip, loupe and compare context menu, after `Reveal in Finder`:
   No other face's acts are there to be mistaken for them, and the heading says whose they
   are. With two or more entries, each is a submenu, in the order the faces come.
 - **In an unnamed person's own photos** their entry also offers `Not the Same Person`.
+- **A tag** shows in its person's entry like a face: `Change to` with the people and
+  `Someone Else…`, a separator, `Remove Tag`.
+- **In the loupe**, `Tag Person` follows the faces' entries (see Tag Person).
+
+### Tag Person
+
+Otos finds faces it can read; a person turned away, far off or behind a hat is not one, and
+the user still wants them in the photo. `Tag Person` (Photo menu, and the loupe's context
+menu) says who is at a place with one click, as Photos and Lightroom place a face by hand,
+but without drawing a box: the click is the place.
+- **On a still** it arms the next click on the loupe image, under a crosshair, as `Pick White
+  Balance` does, and disarms that picker; choosing it again, Escape or moving to another photo
+  disarms it. A click on a face Otos found opens the Person sheet for that face (the
+  `Someone Else…` act); anywhere else, the Person sheet titled `Tag Person`. Save tags the
+  person with the name typed, or a new person with it.
+- **On a video** the sheet opens at once: a video is many frames, so the tag names the video
+  as a whole and is never outlined.
+- **The tag** is a square around the point, a fifth of the photo's short side: its tile shows
+  that place and it is outlined like a face. When a later reading finds a face there, the face
+  becomes the person's and the tag goes.
+- **The rules** are a named face's (DES-038): the person once in a photo, never before their
+  birthday; the sheet says why before Save.
 
 ### Face outlines
 
@@ -319,7 +344,7 @@ Every act goes on the window's one undo stack (APP-039), named by the item that 
 how many photos it changed: `Undo Name 3 Photos` (Change to, Assign to, Someone Else…, and
 naming an unnamed person with Add Name… or New Name…; `Name This Person ▸` a person is
 `Undo Merge`), `Undo This Is Not Sam`, `Undo Not the Same Person`, `Undo This
-Is Not a Face`, `Undo Make Key Photo for Sam`, `Undo Edit Person`, `Undo Merge`, `Undo
+Is Not a Face`, `Undo Make Key Photo for Sam`, `Undo Tag Sam`, `Undo Remove Tag`, `Undo Edit Person`, `Undo Merge`, `Undo
 Hide`, `Undo Unhide`, `Undo Add to Favorites`, `Undo Remove from Favorites`. An undo writes
 back exactly what the act changed, and a redo writes back the state the act left, so a person
 the act created returns as themselves and the acts after it redo too; undoing several acts
@@ -327,6 +352,11 @@ and redoing one keeps the rest to redo. The guesses that followed are rebuilt by
 (ADR 0047). Entries live for the session.
 
 ## Decisions
+
+- 2026-12-06 (tags): a person can be tagged where Otos found no face (the back of a head);
+  one click places the tag, not a dragged box; a click on a face Otos found names that face
+  instead; a video is tagged as a whole; a tag is held to a named face's rules and offers
+  `Remove Tag` where a face offers its corrections.
 
 - 2026-11-15 (copies): a named face belongs to the photo, not the copy; a face on any copy
   counts for the photo. How a copy lists another copy's people (its own faces first, then the

@@ -68,6 +68,30 @@ struct MediaItemMenuModelTests {
         model.faces = FaceMenu(groups: [sam])
         #expect(Array(model.entries[(reveal + 2) ..< (reveal + 4)]) == [.faces(sam, flat: true), .separator])
     }
+
+    // Validates: APP-112
+    /// In the loupe, Tag Person follows the photo's faces, and stands alone in their place
+    /// on a photo with none.
+    @Test func tagPersonFollowsTheFacesInTheLoupe() throws {
+        let face = FaceID(asset: MediaAssetID(libraryRootPath: LibraryRootPath(rawValue: "/P"), relativePath: MediaRelativePath(rawValue: "a.jpg")), index: 0)
+        let sam = FaceMenu.Group(
+            kind: .named("Sam"), person: PersonID(rawValue: 1), faces: [face], tile: nil, media: nil,
+            listTitle: FaceActTitle.changeTo, list: [], corrections: []
+        )
+        var model = MediaItemMenuModel(
+            openWith: OpenWithMenuModel.make(targets: [], workspace: NoWorkspace()),
+            shareItems: [URL(fileURLWithPath: "/P/a.jpg")],
+            canReveal: true,
+            canTrash: true
+        )
+        model.canTagPerson = true
+        let tagPerson = MediaItemMenuModel.Entry.command(.tagPerson, title: "Tag Person", enabled: true)
+        let reveal = try #require(model.entries.firstIndex(of: .command(.revealInFinder, title: "Reveal in Finder", enabled: true)))
+        #expect(Array(model.entries[(reveal + 2) ..< (reveal + 4)]) == [tagPerson, .separator])
+
+        model.faces = FaceMenu(groups: [sam])
+        #expect(Array(model.entries[(reveal + 2) ..< (reveal + 5)]) == [.faces(sam, flat: true), tagPerson, .separator])
+    }
 }
 
 private struct NoWorkspace: WorkspaceOpening {

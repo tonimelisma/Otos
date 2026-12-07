@@ -645,8 +645,8 @@ struct DetailColumn: View {
                 loupeZoomCommand: viewModel.loupeZoomCommand,
                 onZoomReport: viewModel.reportLoupeZoom,
                 onZoomDoubleClick: { viewModel.toggleLoupeZoom(at: $0) },
-                isPickingNeutral: viewModel.editSession.isPickingNeutral,
-                onPickNeutral: viewModel.editSession.pickNeutral(at:),
+                isPicking: viewModel.isPickingInLoupe,
+                onPick: viewModel.pickInLoupe(at:),
                 faceOutlineBoxes: viewModel.outlinedFaceBoxes,
                 tileChoiceChange: viewModel.tileChoiceChange,
                 cropEditor: viewModel.editSession.isCropping

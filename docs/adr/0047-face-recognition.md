@@ -651,6 +651,35 @@ How a video's faces are read:
   name, birthday, hidden and favourite marks and key photo. A person Otos found is
   deleted once no face is theirs and the user said nothing about them.
 
+### Person tags
+
+A person the reader cannot see as a face — the back of a head, a figure far off, a face under
+a hat — is still in the photo, and the user says so with Tag Person (`docs/design/people.md`).
+- **A tag is a face row.** It holds a box and its person on the user's word, with no vector
+  and no landmarks, at a place below every face a reading writes: a negative `face_index`,
+  one below the photo's lowest. Everything that asks who is in a photo already reads `face`
+  rows — `person_photo`'s triggers, the People filter and counts, the photo menus, the Info
+  pane, the hard rules in `give` — so a tag is in all of them with no second source of who is
+  where. Rejected: a table of its own, which every one of those reads would have to union, and
+  would hold the one-person-once rule in two places.
+- **Assignment never sees a tag as a face.** A tag has no vector, so it is never compared,
+  guessed, grouped or ranked; it enters assignment only as its photo's occupancy
+  (`PeopleSnapshot.taggedPeople`, a `PhotoSlot` in `Fill`), which keeps its person off every
+  other face of the photo, as an unrecognisable face on the user's word does. It is never the
+  gallery's cover.
+- **A reading keeps tags.** A new reading replaces only the faces it writes
+  (`face_index >= 0`); a still's face whose box holds a tag's point, no one's and not refused
+  for that person, takes the person on the user's word and the tag is deleted, so a face read
+  later where the user tagged someone is theirs. A video's tag is its whole frame, so a
+  video's reading takes none.
+- **Acts.** `tag`, `tagNewPerson` and `removeTags` are `PeopleAct`s in the one write path; a
+  tag's undo record writes the row back whole or deletes it (`PeopleRestore.tags`), since an
+  act can make or remove it. A merge that leaves two of the merged person's anchors in one
+  photo deletes a losing tag instead of holding it. Remove Name, Not a Face and Make Key
+  Photo refuse a tag: it is no face.
+- **v92** recreates `person_deleted_opens_faces` so deleting a person deletes their tags in
+  the same statement, before opening their faces.
+
 ### Work and placement
 
 - **Owner:** `PreviewFaceReader`, one loop woken by the catalog's change notifications and by

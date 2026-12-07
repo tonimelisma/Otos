@@ -36,6 +36,10 @@ extension CatalogWindowViewModel {
     /// every writer — the story's own moves, Move to Trash's successor, a reorganization's
     /// remap — moves the story by moving focus, and the story starts the visit over.
     func setFocus(_ id: MediaAssetID?) {
+        if id != focusedAssetID {
+            // Tag Person is armed on one photo; moving on lets it go.
+            peopleSession.tagging = nil
+        }
         focusedAssetID = id
         focusVisit &+= 1
         let visit = focusVisit

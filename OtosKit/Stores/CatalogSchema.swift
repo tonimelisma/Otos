@@ -3914,6 +3914,23 @@ nonisolated enum CatalogSchema {
       AND abs(json_extract(edit_recipe_json, '$.exposure')) = 4
     """
 
+    /// v92 (ADR 0047, "Person tags"): a person tag is a face row that only says its person is
+    /// in the photo, so it goes with them. Deleting a person opened their faces for assignment;
+    /// it now deletes their tags first, in the deleting statement, whatever deletes it, so no
+    /// tag names no one.
+    static let personTagsMigrationIdentifier = "v92_person_tags"
+
+    static let personTagsStatements: [String] = [
+        "DROP TRIGGER person_deleted_opens_faces",
+        """
+        CREATE TRIGGER person_deleted_opens_faces BEFORE DELETE ON person
+        BEGIN
+            DELETE FROM face WHERE person_id = OLD.id AND face_index < 0;
+            UPDATE face SET person_id = NULL, assignment = 0, is_key_photo = 0 WHERE person_id = OLD.id;
+        END
+        """,
+    ]
+
     /// v90, and how many recipes it took back (`op=catalog.migration.exposureRange`).
     static func migrateToExposureRange(_ db: Database) throws {
         try db.execute(sql: exposureRangeStatement)

@@ -79,6 +79,7 @@ nonisolated struct PeopleFaces: RandomAccessCollection, Equatable, Sendable {
     private var index: [Int32] = []
     /// The capture time; NaN for none.
     private var capture: [Double] = []
+    /// The vector's number; 0, which no vector row has, for a person tag.
     private var vector: [Int64] = []
     /// `FaceAssignmentColumn`, with `videoFlag` set for a face read in a video.
     private var kind: [UInt8] = []
@@ -149,7 +150,7 @@ nonisolated struct PeopleFaces: RandomAccessCollection, Equatable, Sendable {
         return PeopleSnapshot.Face(
             id: FaceID(asset: photos[Int(photo[position])], index: Int(index[position])),
             captureSeconds: seconds.isNaN ? nil : seconds,
-            vector: vector[position],
+            vector: vector[position] == 0 ? nil : vector[position],
             assignment: assignment,
             rejected: rejected[Int32(position)] ?? [],
             isInVideo: row & Self.videoFlag != 0,
@@ -170,7 +171,7 @@ nonisolated struct PeopleFaces: RandomAccessCollection, Equatable, Sendable {
         photo.append(place)
         index.append(Int32(face.id.index))
         capture.append(face.captureSeconds ?? .nan)
-        vector.append(face.vector)
+        vector.append(face.vector ?? 0)
         kind.append(UInt8(FaceAssignmentColumn(face.assignment).rawValue) | (face.isInVideo ? Self.videoFlag : 0))
         person.append(face.assignment.person?.rawValue ?? 0)
         likeness.append(face.likeness ?? .nan)
@@ -199,7 +200,8 @@ nonisolated struct PeopleSnapshot: Sendable, Equatable {
         let id: FaceID
         /// The photo's local capture time (`CaptureLocalTime.seconds`); nil without a date.
         let captureSeconds: Double?
-        let vector: Int64
+        /// Nil for a person tag, which has none (`FaceID.isTag`).
+        let vector: Int64?
         let assignment: FaceAssignment
         /// People the user said this face is not (Remove Name).
         let rejected: Set<PersonID>
@@ -209,9 +211,9 @@ nonisolated struct PeopleSnapshot: Sendable, Equatable {
         var likeness: Float?
 
         /// The face as assignment compares it, with its vector; nil when the vector is not
-        /// held or holds no embedding.
+        /// held or holds no embedding, and for a person tag, which assignment never compares.
         func fact(with vectors: FaceVectors) -> FaceFact? {
-            vectors.vector(vector).map {
+            vector.flatMap(vectors.vector).map {
                 FaceFact(id: id, captureSeconds: captureSeconds, vector: $0, assignment: assignment, rejected: rejected)
             }
         }
@@ -355,14 +357,26 @@ nonisolated struct PeopleSnapshot: Sendable, Equatable {
     }
 
     /// The faces as assignment reads them, each with its vector; a face whose vector is not
-    /// held, or holds no embedding, is left out.
+    /// held, or holds no embedding, is left out, and so is every person tag.
     func facts(with vectors: FaceVectors) -> [FaceFact] {
         faces.compactMap { $0.fact(with: vectors) }
     }
 
+    /// The people tagged in each photo with a tag (ADR 0047, "Person tags"): each is in that
+    /// photo, so assignment gives them no other face of it.
+    var taggedPeople: [MediaAssetID: Set<PersonID>] {
+        var tagged: [MediaAssetID: Set<PersonID>] = [:]
+        for face in faces where face.id.isTag {
+            if let person = face.assignment.person {
+                tagged[face.id.asset, default: []].insert(person)
+            }
+        }
+        return tagged
+    }
+
     /// The vector numbers the faces name.
     var vectors: Set<Int64> {
-        Set(faces.map(\.vector))
+        Set(faces.compactMap(\.vector))
     }
 
     /// The vectors People holds for this snapshot: its faces' and the ones it sets aside, every
@@ -390,7 +404,8 @@ nonisolated struct PeopleSnapshot: Sendable, Equatable {
         for face in faces {
             guard let person = face.assignment.person else { continue }
             items[person, default: [:]][photoOf[face.id.asset] ?? face.id.asset] = face.isInVideo
-            if newest[person].map({ Self.isNewer(face, than: $0) }) ?? true {
+            // A tag counts for its person's photos but is no face to show them by.
+            if !face.id.isTag, newest[person].map({ Self.isNewer(face, than: $0) }) ?? true {
                 newest[person] = face
             }
         }
@@ -475,7 +490,7 @@ nonisolated struct AssignmentInputs: Equatable, Sendable {
         for face in read.faces {
             add(face.id.asset)
             add(face.id.index)
-            add(face.vector)
+            add(face.vector ?? 0)
             add(face.captureSeconds)
             switch face.assignment {
             case .open, .model: add(0)
@@ -568,9 +583,15 @@ nonisolated struct FaceAssignmentPlan: Sendable, Equatable {
     /// both take.
     /// A face of the snapshot missing from `facts` (its vector not yet read) is left as it is
     /// stored: assignment did not see it, so the plan neither guesses nor clears it.
+    /// A person tag is never among `facts`, and is seen as it is stored: it is the user's
+    /// word, and keeps its person out of the rest of its photo (`PeopleSnapshot.taggedPeople`).
     static func assignment(of snapshot: PeopleSnapshot, facts: [FaceFact]) -> FaceAssignmentPlan {
-        let seen = facts.count == snapshot.faces.count ? snapshot : snapshot.keeping(Set(facts.map(\.id)))
-        return changes(from: seen, to: FaceAssignmentPolicy.assign(faces: facts, people: snapshot.personFacts, photoOf: snapshot.photoOf))
+        let tags = snapshot.faces.lazy.filter(\.id.isTag).map(\.id)
+        let seen = facts.count + tags.count == snapshot.faces.count
+            ? snapshot : snapshot.keeping(Set(facts.map(\.id)).union(tags))
+        return changes(from: seen, to: FaceAssignmentPolicy.assign(
+            faces: facts, people: snapshot.personFacts, photoOf: snapshot.photoOf, tagged: snapshot.taggedPeople
+        ))
     }
 
     /// The changes that take the snapshot to `result`.
@@ -704,6 +725,13 @@ nonisolated enum FaceActTitle {
     /// An unnamed person's faces, in that person's own photos, are not theirs.
     static let notTheSamePerson = "Not the Same Person"
     static let notAFace = "This Is Not a Face"
+    /// A click on the photo says who is there (ADR 0047, "Person tags").
+    static let tagPerson = "Tag Person"
+    static let removeTag = "Remove Tag"
+
+    static func tag(_ name: String) -> String {
+        "Tag \(name)"
+    }
 
     static func notPerson(_ name: String) -> String {
         "This Is Not \(name)"
@@ -1103,6 +1131,13 @@ nonisolated enum PeopleAct: Equatable, Sendable {
     /// The face is its person's key photo, and theirs on the user's word: choosing a cover is
     /// saying who it shows (ADR 0047).
     case makeKeyPhoto(FaceID, of: PersonID)
+    /// The person is in the photo where the box is: a person tag on the user's word (Tag
+    /// Person; ADR 0047, "Person tags").
+    case tag(MediaAssetID, box: CGRect, to: PersonID)
+    /// The same, for one new person with this name and birthday.
+    case tagNewPerson(MediaAssetID, box: CGRect, name: String, birthday: PersonBirthday? = nil)
+    /// The person tags are gone (Remove Tag).
+    case removeTags([FaceID])
 
     /// The act's name in the log. The undo stack names it in the user's words, decided by
     /// the view model when the act is submitted (`FaceActTitle`).
@@ -1117,14 +1152,18 @@ nonisolated enum PeopleAct: Equatable, Sendable {
         case .setHidden: "setHidden"
         case .setFavorite: "setFavorite"
         case .makeKeyPhoto: "makeKeyPhoto"
+        case .tag: "tag"
+        case .tagNewPerson: "tagNewPerson"
+        case .removeTags: "removeTags"
         }
     }
 
     var faceCount: Int {
         switch self {
-        case let .move(faces, _), let .moveToNewPerson(faces, _, _), let .removeName(faces), let .notAFace(faces):
+        case let .move(faces, _), let .moveToNewPerson(faces, _, _), let .removeName(faces), let .notAFace(faces),
+             let .removeTags(faces):
             faces.count
-        case .makeKeyPhoto:
+        case .makeKeyPhoto, .tag, .tagNewPerson:
             1
         case .edit, .merge, .setHidden, .setFavorite:
             0
@@ -1148,11 +1187,54 @@ nonisolated struct PeopleRestore: Equatable, Sendable {
         let person: PersonID
     }
 
+    /// A person tag as it was: where it is and who.
+    nonisolated struct Tag: Equatable, Sendable {
+        let box: CGRect
+        let person: PersonID
+    }
+
     /// People as they were; nil for a person the act created.
     let people: [PersonID: PeopleSnapshot.Person?]
+    /// The faces Otos read the act could change, as they were; never a person tag.
     let faces: [FaceRow]
     /// Every rejection naming one of `faces` or one of `people`, as it was.
     let rejections: Set<Rejection>
+    /// The person tags the act could make, change or remove, as they were; nil for a tag
+    /// that was not there. A tag is a row the act can add or delete, so it is written back
+    /// whole, never only its person.
+    var tags: [FaceID: Tag?] = [:]
+}
+
+/// A person tag's place (ADR 0047, "Person tags"): the user clicks where the person is, and
+/// the tag is a square around that point, so its tile and its outline show the place. A video
+/// is many frames, so its tag is the whole frame and is never outlined.
+nonisolated enum PersonTag {
+    /// The square's side, as a fraction of the photo's short side: about a head at a portrait's
+    /// distance, enough for the tile to show who is there.
+    static let side: CGFloat = 0.2
+
+    /// A video's tag, and a still's whose size is not known.
+    static let wholeFrame = CGRect(x: 0, y: 0, width: 1, height: 1)
+
+    /// The square around `point` (a fraction of the upright photo, top-left origin) on a photo
+    /// of `size`, kept inside the photo, as fractions of it.
+    static func box(around point: CGPoint, uprightSize size: CGSize) -> CGRect {
+        guard size.width > 0, size.height > 0 else { return wholeFrame }
+        let edge = side * min(size.width, size.height)
+        let width = edge / size.width
+        let height = edge / size.height
+        let x = min(max(point.x - width / 2, 0), 1 - width)
+        let y = min(max(point.y - height / 2, 0), 1 - height)
+        return CGRect(x: x, y: y, width: width, height: height)
+    }
+}
+
+/// Where a person is being tagged: the photo, and the tag's box (`PersonTag`).
+nonisolated struct PersonTagPlace: Equatable, Sendable {
+    let photo: MediaAssetID
+    let box: CGRect
+    /// A video, tagged as a whole (`PersonTag.wholeFrame`).
+    var isVideo = false
 }
 
 /// What `CatalogStore.perform(_:)` did: what undoes it, and the person the faces went to
