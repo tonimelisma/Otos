@@ -113,7 +113,6 @@ struct ISOBMFFMetadataParser {
     private var sonyLogEncoding: LogEncoding?
     private var currentTrack = TrackScratch()
     private var sawVideoTrack = false
-    private var sawAudioTrack = false
     private var sawImageSequenceTrack = false
     /// Whether an `rtmd` track was read, and which Apple keys a `mebx` track already gave:
     /// the first track recording each is the one read.
@@ -250,8 +249,6 @@ struct ISOBMFFMetadataParser {
         switch currentTrack.handler {
         case "vide":
             sawVideoTrack = true
-        case "soun":
-            sawAudioTrack = true
         case "pict":
             // An image sequence (animated HEIF/AVIF) is still a picture, not a movie.
             sawImageSequenceTrack = true
@@ -2125,12 +2122,12 @@ struct ISOBMFFMetadataParser {
         return .isoBMFF
     }
 
-    /// Decides still/movie/sound from what was actually in the file, not its name.
+    /// Decides still or movie from what was actually in the file, not its name.
     ///
     /// A video track makes a movie even when a poster image item sits beside it; a primary
-    /// image item (or an image-sequence track) makes a still; a file whose only track is
-    /// sound is audio. `nil` when none of those was seen — a truncated or unusual file —
-    /// so the public kind falls back to what the family implies.
+    /// image item (or an image-sequence track) makes a still. `nil` when neither was seen —
+    /// a file holding only sound, a truncated or unusual file — so the public kind falls
+    /// back to what the family implies.
     private func structuralKind() -> FormatIdentity.Kind? {
         // Canon's CR3 is a still in a movie's clothing: its full-size raster, preview and
         // thumbnail are each a `vide` track. The `crx ` brand is the only reliable tell.
@@ -2142,9 +2139,6 @@ struct ISOBMFFMetadataParser {
         }
         if primaryItemID != nil || sawImageSequenceTrack {
             return .image
-        }
-        if sawAudioTrack {
-            return .audio
         }
         return nil
     }

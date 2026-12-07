@@ -1,17 +1,12 @@
 import Foundation
 import MediaMetadata
 
-/// The capture-timestamp roles Otos persists in `metadata_extra_json`: the library's own
-/// roles (`CaptureTimestamps.Role`, whose raw values are its field names and are stable to
-/// store), less the audio-only ones Otos never catalogs (MED-004).
+/// Otos persists every capture-timestamp role the library reports in `metadata_extra_json`,
+/// under `CaptureTimestamps.Role`'s raw values (its field names, stable to store).
 ///
 /// `CaptureTimestampRecord.role` stays a `String` on purpose — the persisted JSON must
 /// decode a role this build does not know rather than failing — but no code spells a role
 /// as a literal.
-nonisolated extension CaptureTimestamps.Role {
-    static let cataloged: [CaptureTimestamps.Role] = allCases.filter { !$0.isAudioOnly }
-}
-
 nonisolated extension CaptureTimestampRecord {
     /// The record of one library timestamp, under its role.
     init(role: CaptureTimestamps.Role, time: CaptureTime) {

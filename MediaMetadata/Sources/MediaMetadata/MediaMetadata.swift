@@ -52,7 +52,7 @@ public enum MediaMetadataReader {
         case .heif: 4
         case .jpeg, .tiff, .png, .webp: 3
         case .unknown: 2
-        case .gif, .riffAVI, .riffWAV, .id3: 0
+        case .gif, .riffAVI: 0
         }
     }
 
@@ -135,8 +135,6 @@ public enum MediaMetadataReader {
             MediaFormat.Family(rawValue: FormatIdentity.Family(riffFormType: formType).rawValue) ?? .unknown
         } else if isISOBMFF(source: source, initialData: magic) {
             .isoBMFF
-        } else if isID3(magic) {
-            .id3
         } else {
             .unknown
         }
@@ -150,7 +148,7 @@ public enum MediaMetadataReader {
 
     /// The type twelve bytes can prove, and nothing more: a TIFF might be an ARW until its
     /// IFD0 is read, and an ISO BMFF header does not say what it holds. A RIFF form type
-    /// does, so AVI, WAV and WebP are named here.
+    /// does, so AVI and WebP are named here.
     private static func identifiedFileType(family: MediaFormat.Family, magic: Data) -> MediaFileType? {
         switch family {
         case .jpeg:
@@ -163,10 +161,6 @@ public enum MediaMetadataReader {
             .gif
         case .riffAVI:
             .avi
-        case .riffWAV:
-            .wav
-        case .id3:
-            .mp3
         case .tiff:
             magic.count >= 11 && Data(magic[8 ..< 11]) == Data([0x43, 0x52, 0x02]) ? .cr2 : nil
         case .unknown:
@@ -390,29 +384,27 @@ public enum MediaMetadataReader {
         }
 
         if let formType = riffFormType(magic) {
-            // WebP is RIFF too; its form type sends it to its own parser, never the AVI path.
-            if FormatIdentity.Family(riffFormType: formType) == .webp {
+            // A RIFF form type names its parser: WebP's own, AVI's, and none for any other
+            // (WAV and every sound form type among them: MED-004).
+            switch FormatIdentity.Family(riffFormType: formType) {
+            case .webp:
                 var parser = WebPMetadataParser(source: source, fileExtension: fileExtension)
                 return measureParser(webPParserName) {
                     parser.parse()
                 }
-            }
-            var parser = RIFFMetadataParser(source: source, fileExtension: fileExtension)
-            return measureParser("MediaMetadata.RIFFMetadataParser") {
-                parser.parse()
+            case .riffAVI:
+                var parser = RIFFMetadataParser(source: source, fileExtension: fileExtension)
+                return measureParser("MediaMetadata.RIFFMetadataParser") {
+                    parser.parse()
+                }
+            default:
+                break
             }
         }
 
         if isISOBMFF(source: source, initialData: magic) {
             var parser = ISOBMFFMetadataParser(source: source, fileExtension: fileExtension, exposureSampleLimit: exposureSampleLimit)
             return measureParser("MediaMetadata.ISOBMFFMetadataParser") {
-                parser.parse()
-            }
-        }
-
-        if isID3(magic) {
-            var parser = ID3MetadataParser(source: source, fileExtension: fileExtension)
-            return measureParser("MediaMetadata.ID3MetadataParser") {
                 parser.parse()
             }
         }
@@ -574,10 +566,6 @@ public enum MediaMetadataReader {
 
     private static func bigEndianUInt64(_ data: Data, offset: Int) -> UInt64 {
         data[offset ..< (offset + 8)].reduce(0) { ($0 << 8) | UInt64($1) }
-    }
-
-    private static func isID3(_ data: Data) -> Bool {
-        data.count >= 3 && Data(data[0 ..< 3]) == Data("ID3".utf8)
     }
 
     private static func jpegEXIFTIFFOffset(source: MediaByteSource) -> UInt64? {
@@ -870,8 +858,6 @@ struct FormatIdentity: Equatable, Sendable {
         case gif
         case isoBMFF
         case riffAVI
-        case riffWAV
-        case id3
         case unknown
     }
 
@@ -880,7 +866,6 @@ struct FormatIdentity: Equatable, Sendable {
     enum Kind: String, Equatable, Sendable {
         case image
         case video
-        case audio
     }
 
     let family: Family
@@ -1123,8 +1108,6 @@ struct CaptureTimestampCandidate: Equatable, Sendable {
         case quickTimeContentCreateDate
         case quickTimeContainerCreationDate
         case gps
-        case id3RecordingDate
-        case waveRecordingDate
     }
 
     enum Authority: String, Equatable, Sendable {

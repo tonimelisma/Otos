@@ -77,11 +77,12 @@ final class ConsumerAPITests: XCTestCase {
         XCTAssertNil(result.camera, "no device identity in this file")
     }
 
-    // Validates: MM-018
-    func testSoundOnlyTrackIsAudio() throws {
+    // Validates: MM-018, MED-004
+    func testSoundOnlyTrackHoldsNoKindTheReaderNames() throws {
         let trak = box("trak", payload: trackHeader(matrix: .identity, width: 0, height: 0) + box("mdia", payload: handlerBox("soun")))
         let result = try MediaMetadataReader.read(url: write(ftyp("M4A ") + box("moov", payload: trak), "m4a"))
-        XCTAssertEqual(result.format.kind, .audio)
+        XCTAssertEqual(result.format.kind, .unknown)
+        XCTAssertNil(result.format.fileType, "an M4A brand names no type the reader knows")
         XCTAssertNil(result.geometry)
     }
 
@@ -114,7 +115,6 @@ final class ConsumerAPITests: XCTestCase {
     func testFamilyImpliesKindWhereItCan() {
         XCTAssertEqual(MediaFormat(family: .jpeg, fileExtension: "jpg", detectedByMagic: true).kind, .image)
         XCTAssertEqual(MediaFormat(family: .riffAVI, fileExtension: "avi", detectedByMagic: true).kind, .video)
-        XCTAssertEqual(MediaFormat(family: .riffWAV, fileExtension: "wav", detectedByMagic: true).kind, .audio)
         XCTAssertEqual(MediaFormat(family: .isoBMFF, fileExtension: "mp4", detectedByMagic: true).kind, .unknown)
     }
 
@@ -147,7 +147,7 @@ final class ConsumerAPITests: XCTestCase {
         for role in CaptureTimestamps.Role.allCases {
             XCTAssertEqual(CaptureTimestamps.Role(rawValue: role.rawValue), role)
         }
-        XCTAssertEqual(CaptureTimestamps.Role.allCases.count, 11, "one role per CaptureTimestamps field")
+        XCTAssertEqual(CaptureTimestamps.Role.allCases.count, 9, "one role per CaptureTimestamps field")
     }
 
     // Validates: MM-025

@@ -217,8 +217,9 @@ transport round trip per file.
   the quarter-turn rule. A movie's orientation comes from its track matrix, and only
   an exact rotation/mirror is translated — a scale or skew reports `nil`.
 - `MediaFormat.Kind` is decided structurally: a video track makes a movie, a
-  primary image item or image-sequence track makes a still, a sound-only file is
-  audio. The family alone cannot say — ISO BMFF is an MP4, an AVIF and an M4A.
+  primary image item or image-sequence track makes a still, and anything else (a
+  sound-only file among them) is unknown: the reader names no sound kind (MED-004).
+  The family alone cannot say — ISO BMFF is an MP4 and an AVIF.
 
 The internal evidence graph still exists and is the source of truth for the typed
 projection. It is reachable in-process via `MediaMetadataReader.extract(url:)`
@@ -244,13 +245,13 @@ Parser layers, deliberately boring:
 
 1. `ByteSource`: safe random-access reads over file handles and in-memory data.
 2. `FormatProbe`: magic-byte and container-structure detection.
-3. `ContainerParser`: TIFF, JPEG, PNG, WebP, GIF, ISO BMFF, RIFF, ID3, Matroska later.
-   RIFF is dispatched by form type: `AVI ` and `WAVE` to the RIFF parser, `WEBP` to the
-   WebP parser, one mapping shared by `identify` and a full parse. PNG `eXIf` and WebP
+3. `ContainerParser`: TIFF, JPEG, PNG, WebP, GIF, ISO BMFF, RIFF, Matroska later.
+   RIFF is dispatched by form type: `AVI ` to the RIFF parser, `WEBP` to the WebP parser,
+   any other (WAV among them) to none, one mapping shared by `identify` and a full parse.
+   No sound format is read (MED-004). PNG `eXIf` and WebP
    `EXIF` hold a TIFF structure and are read by the TIFF parser at that offset, as a
    JPEG's APP1 is.
-4. `MetadataInterpreter`: EXIF, GPS, XMP, QuickTime keys/user data, ID3 frames,
-   Broadcast WAV fields later.
+4. `MetadataInterpreter`: EXIF, GPS, XMP, QuickTime keys/user data.
 5. `Normalizer`: raw findings to typed timestamp/location/camera candidates while
    preserving provenance.
 6. `Resolver`: optional ranking helpers for consumers that want a default
@@ -466,7 +467,7 @@ case .readFailure:
 }
 
 // Detected container family (.tiff, .jpeg, .heif, .png, .webp, .gif, .isoBMFF,
-// .riffWAV, .riffAVI, .id3, .unknown) and what it holds — decided from structure, so an AVIF is an
+// .riffAVI, .unknown) and what it holds — decided from structure, so an AVIF is an
 // .image and an MP4 is a .video even though both are ISO BMFF.
 print(result.format.family, result.format.kind, result.format.brand ?? "")
 
@@ -506,7 +507,7 @@ if let gps = result.timestamps.gps {
     print(gps.instant ?? .distantPast) // UTC-anchored; captureLocalComponents is nil
 }
 // Other named fields: digitized, tiffDateTime, containerCreation, quickTimeCreation,
-// quickTimeLocation, quickTimeContentCreate, id3Recording, waveOrigination, riffRecording.
+// quickTimeLocation, quickTimeContentCreate, riffRecording.
 for (role, time) in result.timestamps.entries { print(role.rawValue, time.precision) }
 let myOrder: [CaptureTimestamps.Role] = [.digitized, .original]
 let mine = myOrder.lazy.compactMap { result.timestamps[$0] }.first
@@ -598,8 +599,6 @@ signature is not handled it is `.unsupported` (definitive); otherwise it is
 | GIF | ✅ | — | — | — | — | Logical screen size; GIF has no standard capture date |
 | ISO BMFF (MP4 / MOV) | ✅ | ✅ | ✅ | ✅ | ✅ | QuickTime metadata, GoPro GPMF, Sony NRTM; duration, frame rate, codec, log encoding (Apple `logs`, Sony NRTM), exposure (Sony `rtmd`, Apple `mebx` and camera keys); rotation from the track matrix; `com.apple.quicktime.content.identifier` |
 | RIFF AVI | ✅ | ✅ | — | — | ✅ | `LIST.INFO` `ICRD` / `IDIT`; `avih`/`strh` duration, frame rate, codec |
-| RIFF WAV | ✅ | ✅ | — | — | — | `LIST.INFO` `ICRD`, Broadcast Wave `bext` origination date |
-| ID3v2 | ✅ | ✅ | — | — | — | `TDRC`, `TDOR`, legacy `TYER`/`TDAT`/`TIME` |
 | Matroska, XMP | — | — | — | — | — | Not yet implemented |
 
 ## Design Philosophy

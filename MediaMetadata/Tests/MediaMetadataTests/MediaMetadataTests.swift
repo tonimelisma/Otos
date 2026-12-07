@@ -246,7 +246,7 @@ final class MediaMetadataTests: XCTestCase {
 
         let result = MediaMetadataReader.read(url: url)
 
-        XCTAssertEqual(result.format.family, .riffWAV)
+        XCTAssertEqual(result.format.family, .unknown)
         XCTAssertNil(result.video)
         XCTAssertNil(result.camera)
     }
@@ -472,173 +472,32 @@ final class MediaMetadataTests: XCTestCase {
         XCTAssertEqual(result.diagnostics.first { $0.code == "heifExifItemUnreadable" }?.severity, .warning)
     }
 
-    // Validates: MM-028
-    func testRead_ParsesID3RecordingDate() throws {
-        let url = try writeFixture(
-            id3Fixture(frameID: "TDRC", value: "2026-04-26T19:33:52"),
-            extension: "mp3"
-        )
+    // Validates: MED-004
+    func testRead_ID3TaggedSoundIsNotRead() throws {
+        let url = try writeFixture(id3Fixture(frameID: "TDRC", value: "2026-04-26T19:33:52"), extension: "mp3")
 
-        let result = MediaMetadataReader.extract(url: url)
-        let timestamp = try XCTUnwrap(result.timestamps.first { $0.role == .id3RecordingDate })
+        let result = MediaMetadataReader.read(url: url)
 
-        XCTAssertEqual(result.identity.family, .id3)
-        XCTAssertEqual(timestamp.dateComponents, CaptureDateComponents(year: 2026, month: 4, day: 26, hour: 19, minute: 33, second: 52))
-        XCTAssertEqual(timestamp.authority, .localWithoutOffset)
+        XCTAssertEqual(result.format.family, .unknown)
+        XCTAssertEqual(result.format.kind, .unknown)
+        XCTAssertNil(result.format.fileType)
+        XCTAssertEqual(result.outcome, .unsupported)
+        XCTAssertTrue(result.timestamps.all.isEmpty)
     }
 
-    // Validates: MM-028
-    func testRead_ParsesID3RecordingDateWithTimeZoneSuffixSeconds() throws {
-        let url = try writeFixture(
-            id3Fixture(frameID: "TDRC", value: "2026-04-26T19:33:52+02:00"),
-            extension: "mp3"
-        )
-
-        let result = MediaMetadataReader.extract(url: url)
-        let timestamp = try XCTUnwrap(result.timestamps.first { $0.role == .id3RecordingDate })
-
-        XCTAssertEqual(timestamp.dateComponents, CaptureDateComponents(year: 2026, month: 4, day: 26, hour: 19, minute: 33, second: 52))
-        XCTAssertEqual(timestamp.authority, .localWithoutOffset)
-    }
-
-    // Validates: MM-028
-    func testRead_RejectsMalformedDelimiterOnlyID3RecordingDateWithoutCrash() throws {
-        let url = try writeFixture(
-            id3Fixture(frameID: "TDRC", value: "-"),
-            extension: "mp3"
-        )
-
-        let result = MediaMetadataReader.extract(url: url)
-
-        XCTAssertEqual(result.identity.family, .id3)
-        XCTAssertTrue(result.timestamps.isEmpty)
-        XCTAssertEqual(result.findings.first { $0.key == "TDRC" }?.rawValue, "-")
-    }
-
-    // Validates: MM-028
-    func testRead_ID3ContinuesAfterMalformedRecordingDateToOriginalReleaseDate() throws {
-        let fixture = id3Fixture(frames: [
-            id3TextFrame(frameID: "TDRC", value: "-"),
-            id3TextFrame(frameID: "TDOR", value: "2026-04-26T19:33:52"),
-        ])
-        let url = try writeFixture(fixture, extension: "mp3")
-
-        let result = MediaMetadataReader.extract(url: url)
-        let timestamp = try XCTUnwrap(result.timestamps.first { $0.role == .id3RecordingDate })
-
-        XCTAssertEqual(result.findings.first { $0.key == "TDRC" }?.rawValue, "-")
-        XCTAssertEqual(result.findings.first { $0.key == "TDOR" }?.rawValue, "2026-04-26T19:33:52")
-        XCTAssertEqual(timestamp.rawTimestamp, "2026-04-26T19:33:52")
-        XCTAssertEqual(timestamp.dateComponents, CaptureDateComponents(year: 2026, month: 4, day: 26, hour: 19, minute: 33, second: 52))
-    }
-
-    // Validates: MM-028
-    func testRead_ID3ContinuesAfterMalformedRecordingDateToLegacyDateFrames() throws {
-        let fixture = id3Fixture(frames: [
-            id3TextFrame(frameID: "TDRC", value: "-"),
-            id3TextFrame(frameID: "TYER", value: "2026"),
-            id3TextFrame(frameID: "TDAT", value: "2604"),
-            id3TextFrame(frameID: "TIME", value: "1933"),
-        ])
-        let url = try writeFixture(fixture, extension: "mp3")
-
-        let result = MediaMetadataReader.extract(url: url)
-        let timestamp = try XCTUnwrap(result.timestamps.first { $0.role == .id3RecordingDate })
-
-        XCTAssertEqual(result.findings.first { $0.key == "TDRC" }?.rawValue, "-")
-        XCTAssertEqual(result.findings.first { $0.key == "TYER" }?.rawValue, "2026")
-        XCTAssertEqual(timestamp.rawTimestamp, "2026 2604 1933")
-        XCTAssertEqual(timestamp.dateComponents, CaptureDateComponents(year: 2026, month: 4, day: 26, hour: 19, minute: 33, second: 0))
-    }
-
-    // Validates: MM-011
-    func testRead_ID3SkipsIrrelevantPayloadsAndStopsAtRecordingDate() throws {
-        let fixture = id3Fixture(frames: [
-            id3Frame(frameID: "APIC", payload: Data(repeating: 0xAA, count: 4096)),
-            id3TextFrame(frameID: "TDRC", value: "2026-04-26T19:33:52"),
-            id3Frame(frameID: "TIT2", payload: Data(repeating: 0xBB, count: 4096)),
-        ])
-        let url = try writeFixture(fixture, extension: "mp3")
-
-        let result = MediaMetadataReader.extract(url: url)
-        let timestamp = try XCTUnwrap(result.timestamps.first { $0.role == .id3RecordingDate })
-
-        XCTAssertEqual(timestamp.dateComponents, CaptureDateComponents(year: 2026, month: 4, day: 26, hour: 19, minute: 33, second: 52))
-        XCTAssertNil(result.findings.first { $0.key == "APIC" })
-        XCTAssertNil(result.findings.first { $0.key == "TIT2" })
-        XCTAssertFalse(result.readMetrics.readWholeFile)
-        XCTAssertLessThan(result.readMetrics.uniqueByteReadCount, 512)
-        XCTAssertLessThan(result.readMetrics.largestReadLength, 64)
-    }
-
-    // Validates: MM-027
-    func testRead_ParsesWAVInfoDate() throws {
-        let url = try writeFixture(
+    // Validates: MED-004
+    func testRead_WAVDatesAreNotRead() throws {
+        for fixture in [
             wavRIFFInfoFixture(key: "ICRD", value: "2026:04:26 19:33:52"),
-            extension: "wav"
-        )
-
-        let result = MediaMetadataReader.extract(url: url)
-        let timestamp = try XCTUnwrap(result.timestamps.first { $0.role == .riff })
-
-        XCTAssertEqual(result.identity.family, .riffWAV)
-        XCTAssertEqual(timestamp.dateComponents, CaptureDateComponents(year: 2026, month: 4, day: 26, hour: 19, minute: 33, second: 52))
-        XCTAssertTrue(result.diagnostics.isEmpty)
-    }
-
-    // Validates: MM-050
-    func testRead_WAVReportsBroadcastWaveOriginationDate() throws {
-        let url = try writeFixture(
             wavBroadcastWaveFixture(originationDate: "2026-04-26", originationTime: "19:33:52"),
-            extension: "wav"
-        )
+        ] {
+            let result = try MediaMetadataReader.read(url: writeFixture(fixture, extension: "wav"))
 
-        let result = MediaMetadataReader.read(url: url)
-        let origination = try XCTUnwrap(result.timestamps.waveOrigination)
-
-        XCTAssertEqual(result.outcome, .parsed)
-        XCTAssertEqual(result.format.family, .riffWAV)
-        XCTAssertEqual(origination.year, 2026)
-        XCTAssertEqual(origination.month, 4)
-        XCTAssertEqual(origination.day, 26)
-        XCTAssertEqual(origination.hour, 19)
-        XCTAssertEqual(origination.minute, 33)
-        XCTAssertEqual(origination.second, 52)
-        XCTAssertEqual(origination.precision, .localFloating)
-        XCTAssertNil(origination.utcOffsetSeconds)
-        XCTAssertNil(origination.instant)
-        XCTAssertNil(result.timestamps.riffRecording)
-    }
-
-    // Validates: MM-050
-    func testRead_WAVIgnoresMalformedBroadcastWaveOriginationDate() throws {
-        let url = try writeFixture(
-            wavBroadcastWaveFixture(originationDate: "not-a-date", originationTime: "xx:yy:zz"),
-            extension: "wav"
-        )
-
-        let result = MediaMetadataReader.read(url: url)
-
-        XCTAssertEqual(result.outcome, .parsed)
-        XCTAssertEqual(result.format.family, .riffWAV)
-        XCTAssertNil(result.timestamps.waveOrigination)
-    }
-
-    // Validates: MM-050
-    func testRead_WAVIgnoresTruncatedBroadcastWaveChunk() throws {
-        let fixture = wavBroadcastWaveFixture(originationDate: "2026-04-26", originationTime: "19:33:52")
-        // A bext chunk whose declared payload ends inside the origination date.
-        let truncatedBext = riffChunk(id: "bext", payload: Data(fixture[20 ..< (20 + 256 + 32 + 32 + 4)]))
-        var data = Data("RIFF".utf8)
-        data.append(littleEndianUInt32(UInt32(4 + truncatedBext.count)))
-        data.append(Data("WAVE".utf8))
-        data.append(truncatedBext)
-        let url = try writeFixture(data, extension: "wav")
-
-        let result = MediaMetadataReader.read(url: url)
-
-        XCTAssertEqual(result.format.family, .riffWAV)
-        XCTAssertNil(result.timestamps.waveOrigination)
+            XCTAssertEqual(result.format.family, .unknown)
+            XCTAssertNil(result.format.fileType)
+            XCTAssertEqual(result.outcome, .unsupported)
+            XCTAssertTrue(result.timestamps.all.isEmpty)
+        }
     }
 
     // MARK: - Public typed contract
