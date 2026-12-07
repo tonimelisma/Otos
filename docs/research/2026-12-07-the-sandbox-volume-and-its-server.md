@@ -40,8 +40,7 @@ serving process as `hdid-pid`):
 | sparse bundle (`-type SPARSEBUNDLE`) | `diskutil image attach` | `diskimagesiod` | `_diskimagesiod` |
 
 - **When the server ends:** killing the `diskimages-helper` that held a scratch sparse image
-  unmounted its volume at once, with no unmount or eject asked for. That matches every
-  occurrence: the volume gone with its files, and no eject from Otos.
+  unmounted its volume at once, with no unmount or eject asked for.
 - **`diskimagesiod`:** a launchd daemon whose plist
   (`/System/Library/LaunchDaemons/com.apple.diskimagesiod.plist`) sets `ProcessType`
   `Interactive`: launchd.plist(5) says such jobs run "with the same resource limitations as
@@ -51,32 +50,64 @@ serving process as `hdid-pid`):
 - **Size:** a sparse bundle grows only as it is written: a 300 GB bundle took 31 MB on disk
   when made.
 
+## The eighth occurrence: an eject request
+
+PR #85's run 47784056852, light pass, came after the library moved to a sparse bundle served
+by `diskimagesiod` (below). The volume was lost again, and this time the new record showed how
+(`volume-events-light.txt`):
+
+- 09:01:45.46: `create` finished (`server=diskimagesiod`); the app launched 0.1 s later.
+- 09:01:58.220: Disk Arbitration queued an unmount of a volume (`options = 0x00000000`) for
+  a requester it logs only as `<private>`. It asked about 25 registered approval clients,
+  and every one approved.
+- 09:02:08.312: that unmount finished. At 09:02:08.390 came an unmount of the whole disk
+  (`options = 0x00000001`), then at 09:02:08.518 an eject.
+- 09:02:08.761: `diskimagesiod` logged `DiskImageSparseBundle::on_eject … Sparse bundle
+  ejected`, and its IO daemon for the disk shut down.
+- No kernel kill (`kills=0`), and Otos logged no eject (`op=catalog.removable.eject` is absent;
+  the library is not a removable source).
+
+The walk was on its first view, Library, at the time. Its visible tiles fell from 38 to 5
+between 09:01:57 and 09:02:00. The Edit view, selected at 09:02:15, is only where the loss
+first shows: the other views draw stored thumbnails, and Edit is the first to read an
+original's bytes. That explains why every occurrence surfaced at Edit.
+
+The request's shape matches none of the tools alone, on a scratch sparse bundle on macOS 27
+(Disk Arbitration's queued solicitations):
+
+| command | solicitations |
+| --- | --- |
+| `diskutil eject <mount>` or `<disk>` | unmount `0x0`, eject, eject |
+| `hdiutil detach <mount>` | unmount `0x1` four times, eject |
+| `diskutil unmount <mount>` | unmount `0x0` |
+| the runner's | unmount `0x0`; 10 s later unmount `0x1`, eject |
+
 ## What is established, and what is not
 
-- **Established:** the library's volume lasts only as long as a process of the account's own
-  user, and that process's end takes the volume with it, ejected by nobody.
-- **Not established:** that this process ended on the runner, or what ended it. The runner's
-  unified log goes with the runner, and the capture recorded nothing outside Otos. From now on
-  a failed walk writes beside the captures, for its launch:
-  - the kernel's `memorystatus: killing` lines;
-  - the disk image servers' own lines;
-  - Disk Arbitration's unmount and eject requests.
+- **Established:** the volume is taken by a Disk Arbitration unmount and eject that another
+  process asks for, outside Otos. A dying server is ruled out: the eighth loss came with the
+  volume served by `diskimagesiod`, and its server logged an eject.
+- **Established:** the loss happens well before the Edit view: in the eighth, 17 s before.
+- **Not established:** who asks. Disk Arbitration redacts the requester. From now on every
+  launch of the capture runs a watch over the library's volume
+  (`volume-watch-<appearance>.txt`). It records:
+  - each `diskutil`, `hdiutil` or `umount` process, with its parents (the unmount took 10 s,
+    so a command-line requester is still running when the watch looks);
+  - the whole process list when the volume goes.
 
-  It counts them in `op=appCapture phase=volumeEvents kills= diskImageServerLines=
-  unmountRequests= path=`, so a volume lost again names its actor.
+  A failed walk prints `op=appCapture phase=volumeWatch requesters= lost= path=` and the
+  requesters' lines. `volume-events-<appearance>.txt` now also keeps any other process's lines
+  about an unmount or an eject.
 
-## The change
+## The library's volume
 
 - `sandbox-library.sh create` makes a sparse bundle, which `diskutil image attach` serves from
-  `diskimagesiod`.
+  `diskimagesiod`, so the volume's life is not tied to a plain process of the account.
 - `create` reads the serving process from `hdiutil info` and refuses a volume served by a
   process of the account's own user, or by one it cannot find
   (`reason=volumeServedByAccountProcess` / `reason=volumeServerUnknown`). Its finish line
   names the server (`server=diskimagesiod serverUid=` the daemon's).
-- Before the change, `create` with that check refused the sparse image:
-  `reason=volumeServedByAccountProcess server=diskimages-helper`. After it, `create` finished
-  with `server=diskimagesiod`.
+- Neither change prevents the losses: the eighth came after both.
 
 `OtosTests/DiskImageTestSupport.swift` and `script/synthetic-card.sh` still attach their images
-with `hdiutil attach`, so a `diskimages-helper` serves them. Their images live for one test or
-one manual probe, and none has been lost.
+with `hdiutil attach`, so a `diskimages-helper` serves them.
