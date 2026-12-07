@@ -61,10 +61,12 @@ MM-048.
   package; there is no version to bump and nothing to release. Its sources import Foundation
   alone (ADR 0080, MM-001), checked by `script/guard-mediametadata-foundation-only.sh`.
 - **How it is verified.** CI's MediaMetadata (Linux) job runs `swift test --package-path
-  MediaMetadata` in a Swift container; the Xcode shards run the same tests on macOS, because
-  the package's test target is in the app's scheme (`script/check.sh --only
-  MediaMetadataTests/<Suite>` runs one suite locally). Any change under `MediaMetadata/` takes
-  the full tier. Otos's lint, format, time and Sendable gates cover it.
+  MediaMetadata` in a Swift container; `script/test.sh` runs the same suite on macOS with
+  the Xcode toolchain, in a full run and in CI's last shard (`script/check.sh --only
+  MediaMetadataTests/<Suite>` runs one suite). It is the package's own `swift test`, not part
+  of the app's scheme: xcodebuild builds a referenced package's products for the app but
+  refuses to run its test targets from the app's scheme. Any change under `MediaMetadata/`
+  takes the full tier. Otos's lint, format, time and Sendable gates cover it.
 - **How it is documented.** Its requirements are the MM rows of `docs/requirements.md`; its
   decisions are ADRs 0080–0084, moved as written; its design is `docs/mediametadata.md`; the
   rules for working on it are `.claude/rules/media.md`. Its tests stay XCTest.

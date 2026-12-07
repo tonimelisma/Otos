@@ -271,7 +271,7 @@ jobs:
 
   # MediaMetadata on Linux (ADR 0079): the byte parser imports Foundation alone, so its own
   # package builds and tests in a Swift container in about a minute, apart from the Xcode
-  # shards, which run the same tests on macOS as part of the app's scheme.
+  # shards, whose last runs the same tests on macOS (script/test.sh).
   mediametadata-linux:
     name: MediaMetadata (Linux)
     needs: [tested]

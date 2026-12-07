@@ -1,5 +1,5 @@
 --swiftversion 6.0
---exclude build,DerivedData,script
+--exclude build,DerivedData,script,MediaMetadata/.build
 --indent 4
 --linebreaks lf
 --semicolons never

@@ -2398,8 +2398,8 @@ Validates tag sits on a test that can fail.
 
 MediaMetadata is the byte parser under `MediaMetadata/` (ADR 0079). "The reader" is
 `MediaMetadataReader`; "a result" is the `MediaMetadataResult` it returns. Its tests are
-`MediaMetadata/Tests/MediaMetadataTests/`, run on Linux by `swift test --package-path MediaMetadata` and
-on macOS in the app's scheme.
+`MediaMetadata/Tests/MediaMetadataTests/`, run by `swift test --package-path MediaMetadata` on Linux
+and, through `script/test.sh`, on macOS.
 
 ### Platform and boundary
 

@@ -28,7 +28,7 @@ Otos.xcodeproj
                                           TEST_HOST
 MediaMetadata/    (local Swift package) — the byte parser OtosKit links: Sources/MediaMetadata
                                           (Foundation only), Tests/MediaMetadataTests (XCTest,
-                                          in the Otos scheme and on Linux), Tests/Fixtures
+                                          by swift test on macOS and Linux), Tests/Fixtures
 ```
 
 Each target compiles exactly one folder, through its own synchronized group, so a file's

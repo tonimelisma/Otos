@@ -27,6 +27,11 @@ echo "Capturing test output to $LOG_FILE"
 # identifiers (script/check.sh --only). A narrowed run is iteration feedback, not
 # verification evidence.
 #
+# MediaMetadata's tests run as its package's own (`swift test`, the Xcode toolchain): Xcode
+# builds the package for the app, but xcodebuild refuses a referenced package's test target
+# in the app's scheme (ADR 0079). A full run and CI's last shard run all of them;
+# `MediaMetadataTests/<Suite>` identifiers narrow them.
+#
 # macOS ships bash 3.2, where `"${ARR[@]}"` on a zero-element array is an unbound
 # -variable error under `set -u`; the argument array therefore always starts
 # non-empty and only grows.
@@ -142,7 +147,7 @@ run_tests_with_footprint_guard() {
     test-without-building
   )
   local identifier
-  for identifier in ${OTOS_ONLY_TESTING:-}; do
+  for identifier in $APP_ONLY_TESTING; do
     args+=("-only-testing:$identifier")
   done
   # OTOS_TEST_ITERATIONS=<n> with `check.sh --only` runs the named suites up to n times and
@@ -150,7 +155,7 @@ run_tests_with_footprint_guard() {
   # only Mac is CI, reproduces a failure that shows only sometimes. It never retries a
   # failure into a pass.
   if [[ -n "${OTOS_TEST_ITERATIONS:-}" ]]; then
-    if [[ ! "$OTOS_TEST_ITERATIONS" =~ ^[1-9][0-9]*$ || -z "${OTOS_ONLY_TESTING:-}" ]]; then
+    if [[ ! "$OTOS_TEST_ITERATIONS" =~ ^[1-9][0-9]*$ || -z "$APP_ONLY_TESTING" ]]; then
       echo "op=test.iterations phase=refused value=$OTOS_TEST_ITERATIONS reason=needsAPositiveCountAndOnly" >&2
       return 1
     fi
@@ -208,7 +213,7 @@ run_tests_with_footprint_guard() {
   # test case is a wrong name, never a pass. Only a case that passed, failed or recorded
   # an expected failure (a `withKnownIssue` that held) ran: a gated suite reports every
   # case `skipped on`, and a skip executed nothing.
-  for identifier in ${OTOS_ONLY_TESTING:-}; do
+  for identifier in $APP_ONLY_TESTING; do
     local suite="${identifier#*/}"
     if ! grep -qE "Test case '${suite}/[^']*' (passed|failed|recorded an expected failure) on " "$LOG_FILE"; then
       echo "op=test.scope phase=noTestsRan suite=$suite — no test of a suite by that name passed or failed: the name matches no suite (suites are type names, not file names), or every case in it was skipped" >&2
@@ -224,4 +229,57 @@ run_tests_with_footprint_guard() {
   return "$test_status"
 }
 
-run_tests_with_footprint_guard
+# The package's suite on macOS: built under build/MediaMetadata, its output in its own log.
+# OTOS_TEST_ITERATIONS repeats it as it repeats the app's suites, stopping at the first failure.
+run_mediametadata_tests() {
+  local log_file args=(test --package-path "$ROOT_DIR/MediaMetadata" --scratch-path "$ROOT_DIR/build/MediaMetadata")
+  log_file="$(otos_log_file "$ROOT_DIR" test mediametadata)"
+  local identifier
+  for identifier in $PACKAGE_ONLY_TESTING; do
+    args+=(--filter "MediaMetadataTests.${identifier#*/}")
+  done
+  local iterations="${OTOS_TEST_ITERATIONS:-1}" iteration=0 status=0
+  echo "op=test.mediametadata phase=start iterations=$iterations log=$log_file"
+  while (( status == 0 && iteration < iterations )); do
+    iteration=$((iteration + 1))
+    xcrun swift "${args[@]}" > "$log_file" 2>&1 || status=$?
+    cat "$log_file"
+  done
+  # A filter that matches no test case runs nothing and succeeds: a wrong name, never a pass.
+  for identifier in $PACKAGE_ONLY_TESTING; do
+    local suite="${identifier#*/}"
+    if ! grep -qE "Test Case '-\[MediaMetadataTests\.${suite} [^]]*\]' (passed|failed)" "$log_file"; then
+      echo "op=test.scope phase=noTestsRan suite=$suite — no test of a suite by that name passed or failed in MediaMetadata" >&2
+      status=1
+    fi
+  done
+  echo "op=test.mediametadata phase=$([[ $status == 0 ]] && echo pass || echo failed) iterations=$iteration"
+  return "$status"
+}
+
+# Which runs this invocation makes: the app's suites, the package's, or both.
+APP_ONLY_TESTING=""
+PACKAGE_ONLY_TESTING=""
+for identifier in ${OTOS_ONLY_TESTING:-}; do
+  case "$identifier" in
+    MediaMetadataTests/*) PACKAGE_ONLY_TESTING="${PACKAGE_ONLY_TESTING:+$PACKAGE_ONLY_TESTING }$identifier" ;;
+    *) APP_ONLY_TESTING="${APP_ONLY_TESTING:+$APP_ONLY_TESTING }$identifier" ;;
+  esac
+done
+run_app=yes
+run_package=yes
+if [[ -n "${OTOS_ONLY_TESTING:-}" ]]; then
+  [[ -n "$APP_ONLY_TESTING" ]] || run_app=no
+  [[ -n "$PACKAGE_ONLY_TESTING" ]] || run_package=no
+elif [[ -n "${OTOS_TEST_SHARD:-}" && "${OTOS_TEST_SHARD%/*}" != "${OTOS_TEST_SHARD#*/}" ]]; then
+  run_package=no
+fi
+
+overall_status=0
+if [[ "$run_app" == yes ]]; then
+  run_tests_with_footprint_guard || overall_status=$?
+fi
+if [[ "$run_package" == yes ]]; then
+  run_mediametadata_tests || overall_status=1
+fi
+exit "$overall_status"

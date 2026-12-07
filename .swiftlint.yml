@@ -8,6 +8,7 @@ included:
 excluded:
   - build
   - DerivedData
+  - MediaMetadata/.build
   - OtosTests/Fixtures
 
 line_length:
