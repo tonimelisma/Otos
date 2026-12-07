@@ -122,7 +122,7 @@ final class ParserRobustnessTests: XCTestCase {
         var result: [(String, Data)] = []
         for case let url as URL in enumerator {
             let ext = url.pathExtension.lowercased()
-            guard ["heic", "jpg", "jpeg", "mp4", "mov", "avi", "wav", "tiff"].contains(ext) else {
+            guard ["heic", "jpg", "jpeg", "mp4", "mov", "avi", "tiff"].contains(ext) else {
                 continue
             }
             let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0

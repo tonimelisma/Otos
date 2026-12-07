@@ -78,8 +78,6 @@ final class RealFixtureGoldenTests: XCTestCase {
             ("quickTimeLocation", expected.quickTimeLocation, actual.quickTimeLocation),
             ("quickTimeContentCreate", expected.quickTimeContentCreate, actual.quickTimeContentCreate),
             ("containerCreation", expected.containerCreation, actual.containerCreation),
-            ("id3Recording", expected.id3Recording, actual.id3Recording),
-            ("waveOrigination", expected.waveOrigination, actual.waveOrigination),
             ("riffRecording", expected.riffRecording, actual.riffRecording),
         ]
         for (name, expectedTime, actualTime) in fields {
@@ -266,8 +264,6 @@ private struct GoldenTimestamps: Decodable {
     let quickTimeLocation: GoldenTime?
     let quickTimeContentCreate: GoldenTime?
     let containerCreation: GoldenTime?
-    let id3Recording: GoldenTime?
-    let waveOrigination: GoldenTime?
     let riffRecording: GoldenTime?
 }
 

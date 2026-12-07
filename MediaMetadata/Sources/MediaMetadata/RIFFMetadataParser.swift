@@ -15,8 +15,6 @@ extension FormatIdentity.Family {
         switch riffFormType {
         case "AVI ":
             self = .riffAVI
-        case "WAVE":
-            self = .riffWAV
         case "WEBP":
             self = .webp
         default:
@@ -175,10 +173,6 @@ struct RIFFMetadataParser {
                 parseAVIHeaderChunk(startOffset: payloadOffset, endOffset: payloadEnd, path: "\(path).avih")
             } else if family == .riffAVI, chunkID == "strh" {
                 parseStreamHeaderChunk(startOffset: payloadOffset, endOffset: payloadEnd, path: "\(path).strh")
-            } else if chunkID == "bext" {
-                if parseBroadcastWaveChunk(startOffset: payloadOffset, endOffset: payloadEnd, path: "\(path).bext") {
-                    foundParseableTimestamp = true
-                }
             }
 
             if shouldStopWalking() {
@@ -192,47 +186,18 @@ struct RIFFMetadataParser {
         }
     }
 
-    /// WAV can stop after the first parseable timestamp. AVI must keep walking
-    /// until video facts are complete even when an INFO date appears first; once
-    /// both a timestamp and video facts are known it may stop. AVI without a
-    /// date still walks the rest of the container (skipping `movi` payloads) so
-    /// a late `LIST.INFO` is not missed.
+    /// AVI must keep walking until video facts are complete even when an INFO date appears
+    /// first; once both a timestamp and video facts are known it may stop. AVI without a
+    /// date still walks the rest of the container (skipping `movi` payloads) so a late
+    /// `LIST.INFO` is not missed.
     private func shouldStopWalking() -> Bool {
         switch family {
-        case .riffWAV:
-            return foundParseableTimestamp
         case .riffAVI:
             let hasVideo = rawVideo.durationSeconds != nil && rawVideo.codecFourCC != nil
             return hasVideo && foundParseableTimestamp
         default:
             return foundParseableTimestamp
         }
-    }
-
-    @discardableResult
-    private mutating func parseBroadcastWaveChunk(startOffset: UInt64, endOffset: UInt64, path: String) -> Bool {
-        let minimumLength: UInt64 = 256 + 32 + 32 + 10 + 8
-        guard endOffset >= startOffset + minimumLength,
-              let dateData = try? source.data(offset: startOffset + 256 + 32 + 32, length: 10),
-              let timeData = try? source.data(offset: startOffset + 256 + 32 + 32 + 10, length: 8)
-        else {
-            return false
-        }
-        let date = String(data: dateData.prefix { $0 != 0 }, encoding: .ascii)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let time = String(data: timeData.prefix { $0 != 0 }, encoding: .ascii)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !date.isEmpty, !time.isEmpty else {
-            return false
-        }
-        appendFinding(
-            namespace: "riff.bext",
-            key: "OriginationDateTime",
-            value: "\(date) \(time)",
-            sourcePath: "\(path).OriginationDateTime",
-            byteRange: (startOffset + 256 + 32 + 32) ..< (startOffset + 256 + 32 + 32 + 10 + 8)
-        )
-        return true
     }
 
     private mutating func parseAVIHeaderChunk(startOffset: UInt64, endOffset: UInt64, path: String) {
@@ -437,14 +402,13 @@ struct RIFFMetadataParser {
     }
 
     private func timestampCandidate(from finding: MetadataFinding) -> CaptureTimestampCandidate? {
-        guard timestampInfoChunkIDs.contains(finding.key) || finding.key == "OriginationDateTime",
+        guard timestampInfoChunkIDs.contains(finding.key),
               let components = CaptureDateComponents(riffTimestamp: finding.rawValue)
         else {
             return nil
         }
-        let role: CaptureTimestampCandidate.Role = finding.namespace == "riff.bext" ? .waveRecordingDate : .riff
         return CaptureTimestampCandidate(
-            role: role,
+            role: .riff,
             rawTimestamp: finding.rawValue,
             dateComponents: components,
             instant: nil,

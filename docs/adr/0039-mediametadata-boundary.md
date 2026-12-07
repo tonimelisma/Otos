@@ -154,8 +154,8 @@ what those facts mean. That covers:
   - the file type's name (`format.fileType`, else the extension's `MediaFileType`) as
     the format token, so `HEIC`, `HEIF` and `HIF` are one token, `HEIF`.
 
-  Otos's role set is the library's `CaptureTimestamps.Role`, less the audio-only roles
-  (`Role.isAudioOnly`, MED-004). The upright size is `PixelGeometry`'s.
+  Otos's role set is the library's `CaptureTimestamps.Role`, which names no sound
+  format's date (MED-004). The upright size is `PixelGeometry`'s.
 - **Selections are the library's, asked of the stored records.** The persisted records
   are put back into the library's value (`CaptureTimestamps(records:)`, through
   `CaptureTimestamps(entries:)`, 0.8.1) and Otos asks it, restating no precedence. A

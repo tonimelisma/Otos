@@ -139,9 +139,23 @@ final class RawAndFileTypeTests: XCTestCase {
         XCTAssertEqual(try type("isom").fileType, .mp4)
         XCTAssertEqual(try type("3gp4").fileType, .threeGPP)
         XCTAssertEqual(try type("M4V ").fileType, .m4v)
-        let audio = try type("M4A ", track: "soun")
-        XCTAssertEqual(audio.fileType, .m4a)
-        XCTAssertEqual(audio.kind, .audio)
+        let sound = try type("M4A ", track: "soun")
+        XCTAssertNil(sound.fileType, "never an MP4 movie")
+        XCTAssertEqual(sound.kind, .unknown)
+    }
+
+    // Validates: MED-004
+    func testTheVocabularyNamesNoSound() {
+        XCTAssertEqual(MediaFormat.Kind.allCases.map(\.rawValue), ["image", "video", "unknown"])
+        let families = Set(MediaFormat.Family.allCases.map(\.rawValue))
+        XCTAssertTrue(families.isDisjoint(with: ["riffWAV", "id3"]), "\(families)")
+        let types = Set(MediaFileType.allCases.map(\.rawValue))
+        XCTAssertTrue(types.isDisjoint(with: ["m4a", "mp3", "wav"]), "\(types)")
+        let roles = Set(CaptureTimestamps.Role.allCases.map(\.rawValue))
+        XCTAssertTrue(roles.isDisjoint(with: ["id3Recording", "waveOrigination"]), "\(roles)")
+        for soundExtension in ["mp3", "wav", "m4a"] {
+            XCTAssertNil(MediaFileType(fileExtension: soundExtension), soundExtension)
+        }
     }
 
     // Validates: MM-014
@@ -185,17 +199,10 @@ final class RawAndFileTypeTests: XCTestCase {
         XCTAssertEqual(MediaFileType.allCases.filter(\.isCameraRaw),
                        [.dng, .arw, .cr2, .cr3, .nef, .orf, .rw2, .raf, .pef, .srw, .otherRaw])
         XCTAssertEqual(MediaFileType.mov.kind, .video)
-        XCTAssertEqual(MediaFileType.wav.kind, .audio)
         XCTAssertEqual(MediaFileType.arw.kind, .image)
     }
 
     // MARK: - Roles and revisions
-
-    // Validates: MM-017
-    func testOnlySoundFileRolesAreAudioOnly() {
-        XCTAssertEqual(CaptureTimestamps.Role.allCases.filter(\.isAudioOnly), [.id3Recording, .waveOrigination])
-        XCTAssertFalse(CaptureTimestamps.Role.riffRecording.isAudioOnly, "RIFF also carries AVI video")
-    }
 
     // Validates: MM-046
     func testRevisionsMoveOnlyForTheFamiliesThatChanged() {
@@ -208,7 +215,6 @@ final class RawAndFileTypeTests: XCTestCase {
         XCTAssertEqual(MediaMetadataReader.extractionRevision(for: .webp), 3, "Continuous-shooting frame (0.9.5)")
         XCTAssertEqual(MediaMetadataReader.extractionRevision(for: .gif), 0)
         XCTAssertEqual(MediaMetadataReader.extractionRevision(for: .riffAVI), 0)
-        XCTAssertEqual(MediaMetadataReader.extractionRevision(for: .riffWAV), 0)
         XCTAssertEqual(
             MediaMetadataReader.extractionRevision,
             MediaFormat.Family.allCases.map(MediaMetadataReader.extractionRevision(for:)).max()

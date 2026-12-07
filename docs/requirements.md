@@ -635,7 +635,7 @@ Validates tag sits on a test that can fail.
   Implemented in: `OtosKit/Models/CatalogModels.swift`, `OtosKit/Services/CatalogProjection.swift`
 
 - **MED-004** Otos is an image/video product and shall never add audio-specific playback, metadata, thumbnails, icons, classification, or workflows. [verified]
-  Example: Given an audio file exists on disk under a library root, it is not cataloged by scan; given future media features are proposed, they do not add audio-specific product behavior.
+  Example: Given an audio file exists on disk under a library root, it is not cataloged by scan; given an MP3 or WAV handed to MediaMetadata, it reads as an unknown family with no dates, and MediaMetadata names no sound kind, file type or timestamp role; given future media features are proposed, they do not add audio-specific product behavior.
   Implemented in: `OtosKit/Services/MediaEligibility.swift`
 
 - **MED-005** When a video whose one video track is HEVC in BT.2020 HLG without Dolby Vision is exported unedited (its recipe neutral), with its location kept and a format other than Original, Otos shall write the original byte for byte with Dolby Vision 8.4 added: after each video sample, one RPU NAL unit (type 62) carrying the metadata Apple generates for that frame, and in the sample entry, after its last child box (ahead of a QuickTime terminator), a `dvvC` box for profile 8, base-layer compatibility 4 (HLG) and the lowest level of Dolby's table whose pixel rate, width and bitrate cover the stream; every other track, box, edit list and byte of media stays the original's (ADR 0067). [verified]
@@ -2475,10 +2475,10 @@ and, through `script/test.sh`, on macOS.
   Implemented in: `MediaMetadata/Sources/MediaMetadata/CachingByteSource.swift`
 
 - **MM-011** The parsers shall skip media payloads and metadata they do not report (AVI `movi`
-  lists, unused INFO and ID3 frames, unused QuickTime `mdta` values), and stop once the decisive
+  lists, unused INFO chunks, unused QuickTime `mdta` values), and stop once the decisive
   evidence is found. [verified]
   Example: Given an AVI with a large `movi` list, the reader never reads its payload.
-  Implemented in: `MediaMetadata/Sources/MediaMetadata/RIFFMetadataParser.swift`, `MediaMetadata/Sources/MediaMetadata/ID3MetadataParser.swift`, `MediaMetadata/Sources/MediaMetadata/ISOBMFFMetadataParser.swift`
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/RIFFMetadataParser.swift`, `MediaMetadata/Sources/MediaMetadata/ISOBMFFMetadataParser.swift`
 
 ### Format identity
 
@@ -2488,8 +2488,8 @@ and, through `script/test.sh`, on macOS.
   Implemented in: `MediaMetadata/Sources/MediaMetadata/MediaMetadata.swift`
 
 - **MM-013** The reader shall decide a RIFF file's family from its form type: `AVI ` is AVI,
-  `WAVE` is WAV, `WEBP` is WebP, any other is unknown. [verified]
-  Example: Given a RIFF with form type `RMID`, the family is unknown; given `WEBP`, WebP.
+  `WEBP` is WebP, and any other, `WAVE` among them, is unknown and not parsed (MED-004). [verified]
+  Example: Given a RIFF with form type `RMID` or `WAVE`, the family is unknown and the outcome `.unsupported`; given `WEBP`, WebP.
   Implemented in: `MediaMetadata/Sources/MediaMetadata/MediaMetadata.swift`, `MediaMetadata/Sources/MediaMetadata/RIFFMetadataParser.swift`
 
 - **MM-014** The reader shall name the file type from the bytes (an ISO brand, a signature),
@@ -2513,9 +2513,9 @@ and, through `script/test.sh`, on macOS.
   Implemented in: `MediaMetadata/Sources/MediaMetadata/MediaMetadataResult.swift`
 
 - **MM-018** The reader shall decide a file's kind from its structure: a video track makes a
-  movie, a primary image item or image-sequence track a still, a sound-only file audio.
-  [verified]
-  Example: Given an MP4 with a video track, the kind is movie; given an AVIF image sequence, still.
+  movie, a primary image item or image-sequence track a still, and anything else, a sound-only
+  file among them, is unknown (MED-004). [verified]
+  Example: Given an MP4 with a video track, the kind is movie; given an AVIF image sequence, still; given an M4A holding only sound, unknown with no file type.
   Implemented in: `MediaMetadata/Sources/MediaMetadata/ISOBMFFMetadataParser.swift`, `MediaMetadata/Sources/MediaMetadata/MediaMetadataResult.swift`
 
 ### Timestamps
@@ -2565,18 +2565,8 @@ and, through `script/test.sh`, on macOS.
   Implemented in: `MediaMetadata/Sources/MediaMetadata/TIFFMetadataParser.swift`, `MediaMetadata/Sources/MediaMetadata/PNGMetadataParser.swift`
 
 - **MM-027** The reader shall report AVI `LIST.INFO` `ICRD`/`IDIT` dates (also nested in the
-  header list) and WAV `LIST.INFO` dates, moving past malformed ones. [verified]
+  header list), moving past malformed ones. [verified]
   Example: Given an AVI whose `ICRD` is malformed and `IDIT` valid, the `IDIT` date is reported.
-  Implemented in: `MediaMetadata/Sources/MediaMetadata/RIFFMetadataParser.swift`
-
-- **MM-028** The reader shall report ID3v2 `TDRC`, then `TDOR`, then legacy `TYER`/`TDAT`/`TIME`
-  dates, moving past malformed ones. [verified]
-  Example: Given an MP3 with `TDRC` and `TYER`, the `TDRC` date is reported.
-  Implemented in: `MediaMetadata/Sources/MediaMetadata/ID3MetadataParser.swift`
-
-- **MM-050** When a WAV file has a Broadcast Wave `bext` chunk, the reader shall report its
-  origination date and time as `timestamps.waveOrigination`. [verified]
-  Example: Given a WAV whose `bext` records 2024-05-01 10:00:00, `timestamps.waveOrigination` is that time.
   Implemented in: `MediaMetadata/Sources/MediaMetadata/RIFFMetadataParser.swift`
 
 - **MM-029** The reader shall report QuickTime metadata dates and locations in MP4/MOV files,

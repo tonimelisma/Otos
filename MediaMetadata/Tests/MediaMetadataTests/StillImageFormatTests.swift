@@ -118,7 +118,7 @@ final class StillImageFormatTests: XCTestCase {
         let wav = Fixtures.riff(Fixtures.riffChunk("fmt ", Data(count: 16)), formType: "WAVE")
         let cases: [FamilyCase] = [
             FamilyCase(avi, .riffAVI, .avi, .parsed),
-            FamilyCase(wav, .riffWAV, .wav, .parsed),
+            FamilyCase(wav, .unknown, nil, .unsupported),
             FamilyCase(Fixtures.webpLossy(width: 8, height: 8), .webp, .webp, .parsed),
             FamilyCase(Fixtures.riff(Data(), formType: "RMID"), .unknown, nil, .unsupported),
         ]

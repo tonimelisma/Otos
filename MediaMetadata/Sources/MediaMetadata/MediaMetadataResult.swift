@@ -237,23 +237,21 @@ public struct MediaFormat: Equatable, Sendable {
         case gif
         case isoBMFF
         case riffAVI
-        case riffWAV
-        case id3
         case unknown
     }
 
     /// What the file holds, as opposed to how it is packaged.
     ///
     /// ``Family`` names the container, and one container can carry very different things:
-    /// ISO BMFF is a movie in an MP4 and a still in an AVIF, and an M4A is audio. `Kind` is
+    /// ISO BMFF is a movie in an MP4 and a still in an AVIF. `Kind` is
     /// decided from the structure the parser saw — a video track makes a movie, a primary
     /// image item makes a still — and from the family only where the family settles it.
     public enum Kind: String, Equatable, Sendable, CaseIterable {
         case image
         case video
-        case audio
-        /// Not determinable from what was read — including an ISO BMFF file that was only
-        /// identified (``MediaMetadataReader/identify(source:filenameHint:)``), not parsed.
+        /// Not a still or a movie, or not determinable from what was read — including an ISO
+        /// BMFF file that holds only sound (MED-004), and one that was only identified
+        /// (``MediaMetadataReader/identify(source:filenameHint:)``), not parsed.
         case unknown
 
         /// The kind a family implies on its own, or ``unknown`` when the family is a
@@ -264,8 +262,6 @@ public struct MediaFormat: Equatable, Sendable {
                 self = .image
             case .riffAVI:
                 self = .video
-            case .riffWAV, .id3:
-                self = .audio
             case .isoBMFF, .unknown:
                 self = .unknown
             }
@@ -274,13 +270,13 @@ public struct MediaFormat: Equatable, Sendable {
 
     /// Container family detected from the file's bytes.
     public let family: Family
-    /// What the file holds — still, movie or sound.
+    /// What the file holds — a still or a movie.
     public let kind: Kind
     /// Lower-cased file extension observed on the URL.
     public let fileExtension: String
     /// `true` when the family was confirmed by magic bytes (not just the extension).
     public let detectedByMagic: Bool
-    /// Container brand when available (e.g. ISO BMFF major brand, `ID3v2.4`).
+    /// Container brand when available (e.g. ISO BMFF major brand, RIFF form type).
     public let brand: String?
     /// The file type the bytes identify — e.g. ``MediaFileType/arw`` for a Sony RAW, which
     /// is a TIFF by family. `nil` when the bytes do not settle it (an ISO BMFF file that was
@@ -303,8 +299,8 @@ public struct MediaFormat: Equatable, Sendable {
     ) {
         var resolvedKind = kind ?? Kind(family: family)
         // A type the bytes named can settle a kind the family could not — a Fujifilm RAF the
-        // library recognises but does not parse, an audio-only M4A brand — but a generic MP4
-        // brand says nothing about whether the file holds pictures or only sound.
+        // library recognises but does not parse — but a generic MP4 brand says nothing about
+        // whether the file holds pictures or only sound.
         if resolvedKind == .unknown, let fileType, fileType != .mp4 {
             resolvedKind = fileType.kind
         }
@@ -358,10 +354,6 @@ public enum MediaFileType: String, Equatable, Hashable, Sendable, CaseIterable {
     case m4v
     case threeGPP = "3gp"
     case avi
-    // Sound.
-    case m4a
-    case mp3
-    case wav
 
     /// The type an extension conventionally names, or `nil` for one this table does not know.
     /// Case- and dot-insensitive: `"JPG"`, `".jpe"` and `"jpeg"` are all ``jpeg``.
@@ -396,11 +388,10 @@ public enum MediaFileType: String, Equatable, Hashable, Sendable, CaseIterable {
         }
     }
 
-    /// Still, movie or sound.
+    /// Still or movie.
     public var kind: MediaFormat.Kind {
         switch self {
         case .mov, .mp4, .m4v, .threeGPP, .avi: .video
-        case .m4a, .mp3, .wav: .audio
         default: .image
         }
     }
@@ -439,10 +430,6 @@ extension MediaFileType {
             self = .gif
         case .riffAVI:
             self = .avi
-        case .riffWAV:
-            self = .wav
-        case .id3:
-            self = .mp3
         case .heif:
             // AVIF's major brand is usually `avif`; a generic MIAF brand (`mif1`) leaves the
             // codec unstated in the brand, and only then does the extension break the tie.
@@ -462,7 +449,8 @@ extension MediaFileType {
             switch brand {
             case "qt  ": self = .mov
             case "crx ": self = .cr3
-            case "M4A ", "M4B ", "M4P ": self = .m4a
+            // Sound-only brands name no type the reader knows, never an MP4 movie (MED-004).
+            case "M4A ", "M4B ", "M4P ": return nil
             case "M4V ", "M4VH", "M4VP": self = .m4v
             default:
                 self = brand.hasPrefix("3g") ? .threeGPP : .mp4
@@ -533,11 +521,7 @@ public struct CaptureTimestamps: Equatable, Sendable {
     /// so this field is classified `absolute` and must not be used as
     /// capture-local naming input.
     public let containerCreation: CaptureTime?
-    /// ID3v2 recording date (`TDRC`/`TDOR`/legacy frames).
-    public let id3Recording: CaptureTime?
-    /// Broadcast Wave `bext` origination date/time.
-    public let waveOrigination: CaptureTime?
-    /// RIFF AVI/WAV `LIST.INFO` `ICRD`/`IDIT` recording date.
+    /// RIFF AVI `LIST.INFO` `ICRD`/`IDIT` recording date.
     public let riffRecording: CaptureTime?
 
     public init(
@@ -549,8 +533,6 @@ public struct CaptureTimestamps: Equatable, Sendable {
         quickTimeLocation: CaptureTime? = nil,
         quickTimeContentCreate: CaptureTime? = nil,
         containerCreation: CaptureTime? = nil,
-        id3Recording: CaptureTime? = nil,
-        waveOrigination: CaptureTime? = nil,
         riffRecording: CaptureTime? = nil
     ) {
         self.original = original
@@ -561,8 +543,6 @@ public struct CaptureTimestamps: Equatable, Sendable {
         self.quickTimeLocation = quickTimeLocation
         self.quickTimeContentCreate = quickTimeContentCreate
         self.containerCreation = containerCreation
-        self.id3Recording = id3Recording
-        self.waveOrigination = waveOrigination
         self.riffRecording = riffRecording
     }
 
@@ -580,19 +560,7 @@ public struct CaptureTimestamps: Equatable, Sendable {
         case quickTimeLocation
         case quickTimeContentCreate
         case containerCreation
-        case id3Recording
-        case waveOrigination
         case riffRecording
-
-        /// `true` for roles only sound files carry (ID3 tags, Broadcast Wave), so a consumer
-        /// that catalogs pictures and movies can drop them without naming them.
-        /// ``riffRecording`` is not one: RIFF also carries AVI video.
-        public var isAudioOnly: Bool {
-            switch self {
-            case .id3Recording, .waveOrigination: true
-            default: false
-            }
-        }
     }
 
     /// The timestamp a role names, or `nil` when the file does not express it.
@@ -610,8 +578,6 @@ public struct CaptureTimestamps: Equatable, Sendable {
         case .quickTimeLocation: quickTimeLocation
         case .quickTimeContentCreate: quickTimeContentCreate
         case .containerCreation: containerCreation
-        case .id3Recording: id3Recording
-        case .waveOrigination: waveOrigination
         case .riffRecording: riffRecording
         }
     }
@@ -639,8 +605,6 @@ public struct CaptureTimestamps: Equatable, Sendable {
             quickTimeLocation: byRole[.quickTimeLocation],
             quickTimeContentCreate: byRole[.quickTimeContentCreate],
             containerCreation: byRole[.containerCreation],
-            id3Recording: byRole[.id3Recording],
-            waveOrigination: byRole[.waveOrigination],
             riffRecording: byRole[.riffRecording]
         )
     }
@@ -672,7 +636,7 @@ public extension CaptureTimestamps {
     /// UTC-anchored value can never become a local wall clock.
     static let wallClockPrecedence: [Role] = [
         .original, .digitized, .quickTimeCreation, .quickTimeContentCreate,
-        .riffRecording, .waveOrigination, .id3Recording,
+        .riffRecording,
     ]
 
     /// Roles consulted for ``captureInstant``, most trustworthy first.
@@ -683,7 +647,7 @@ public extension CaptureTimestamps {
     /// reason given there; it stays on ``containerCreation`` for a caller that accepts it.
     static let instantPrecedence: [Role] = [
         .original, .digitized, .quickTimeCreation, .quickTimeContentCreate,
-        .gps, .riffRecording, .waveOrigination, .id3Recording,
+        .gps, .riffRecording,
     ]
 
     /// The local wall clock when and where the item was captured: what to name, folder and
@@ -741,8 +705,6 @@ extension CaptureTimestamps {
             quickTimeLocation: preferred(.quickTimeLocationDate),
             quickTimeContentCreate: preferred(.quickTimeContentCreateDate),
             containerCreation: preferred(.quickTimeContainerCreationDate),
-            id3Recording: preferred(.id3RecordingDate),
-            waveOrigination: preferred(.waveRecordingDate),
             riffRecording: preferred(.riff)
         )
     }

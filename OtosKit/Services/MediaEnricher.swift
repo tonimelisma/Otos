@@ -882,7 +882,7 @@ nonisolated struct MediaEnricher {
 
     /// The catalog kind for what was read, as MediaMetadata decides it (ADR 0039): the type
     /// the bytes settled, camera RAW included; else the kind the bytes showed; else the type
-    /// the extension names. Audio and the unrecognisable are not catalog kinds.
+    /// the extension names. What is neither a still nor a movie is not a catalog kind.
     static func normalizedKind(_ format: MediaFormat) -> MediaKind? {
         func kind(_ type: MediaFileType) -> MediaKind? {
             type.isCameraRaw ? .raw : kind(type.kind)
@@ -891,7 +891,7 @@ nonisolated struct MediaEnricher {
             switch kind {
             case .image: .image
             case .video: .video
-            case .audio, .unknown: nil
+            case .unknown: nil
             }
         }
         if let type = format.fileType {
@@ -953,9 +953,7 @@ nonisolated struct MediaEnricher {
             family: result.format.family.rawValue,
             fileExtension: result.format.fileExtension,
             brand: result.format.brand,
-            timestamps: result.timestamps.entries
-                .filter { CaptureTimestamps.Role.cataloged.contains($0.role) }
-                .map { CaptureTimestampRecord(role: $0.role, time: $0.time) },
+            timestamps: result.timestamps.entries.map { CaptureTimestampRecord(role: $0.role, time: $0.time) },
             locations: result.locations.entries.map {
                 GeoRecord(
                     source: $0.source.rawValue,
