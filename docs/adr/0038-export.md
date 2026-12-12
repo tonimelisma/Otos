@@ -68,7 +68,7 @@ of the user-initiated file operations CLAUDE.md lists, beside import and reorgan
 
 ## Decision
 
-- **File ▸ Export… (⇧⌘E)** opens a sheet for the current targets: Format, Size (Full Size
+- **File ▸ Export… (⇧⌘E)** opens a sheet for the hand-off targets (ADR 0085): Format, Size (Full Size
   or Long Edge, in pixels), Quality, Remove location, and Folder with Choose…. Size,
   Quality and Remove location shape a rendered file, so Original disables them. The
   choices are remembered in preferences (`ExportSettingsStore`).

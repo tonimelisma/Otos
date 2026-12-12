@@ -363,6 +363,8 @@ everything expensive happens on an actor off the main thread.
   ordered IDs); `CatalogWindowViewModel.applyState` carries selection, focus and
   `TileContentStore` across each one before comparing orders, then acknowledges it.
 - **Curation**: `CatalogWindowViewModelCuration.swift` is the single target resolver
+  (`targetIDs`: `.current` for judging, editing and Trash, `.handOff` for Copy, Share, Open,
+  Export and Reveal, which in the loupe take the filmstrip's selection, ADR 0085)
   and lossless serial choice-command owner. `CatalogStore.setMediaChoice` is the one
   transaction; `MediaFilter.choices` is a query descriptor dimension, not selection
   or a second ViewModel truth. `MediaChoice` stays in tile/pane detail values so Grid,

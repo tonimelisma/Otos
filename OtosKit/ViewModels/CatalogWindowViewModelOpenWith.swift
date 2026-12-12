@@ -7,9 +7,8 @@ import UniformTypeIdentifiers
 ///
 /// File ▸ `Open in <Default>` (⌘E) and File ▸ Open With ▸ hand the current targets'
 /// file URLs to LaunchServices and read no bytes in Otos (ADR 0012's rule for ⌘C,
-/// extended to opening). Targets are the same current-item resolver curation and
-/// Trash use: the grid's ordered selection, the loupe's focused asset, compare's
-/// active pane.
+/// extended to opening). Targets are the hand-off targets (`MediaTarget.handOff`): the
+/// grid's ordered selection, the loupe's filmstrip selection, compare's active pane.
 ///
 /// The menu model is recomputed by a `@concurrent` function on a queue of its own, off the
 /// MainActor and the cooperative pool, whenever a target writer changes
@@ -23,18 +22,27 @@ import UniformTypeIdentifiers
 /// writes ViewModel state, and a failure is logged rather than shown — LaunchServices
 /// refusing an app it just listed is not a user-actionable state.
 extension CatalogWindowViewModel {
-    /// File URLs of the current targets in display order; empty when nothing is targeted.
-    func resolveCurrentTargetFileURLs() -> [URL] {
-        targetIDs(.current).map(\.fileURL)
+    /// Puts `currentTargetFileURLs` in step with the hand-off targets. True when they
+    /// changed, told by identity: an unchanged selection is the same array, so a loupe step
+    /// under a whole library's selection rebuilds no URL.
+    @discardableResult
+    func resolveHandOffTargets() -> Bool {
+        let ids = targetIDs(.handOff)
+        guard ids != handOffTargetIDs else { return false }
+        handOffTargetIDs = ids
+        currentTargetFileURLs = ids.map(\.fileURL)
+        return true
     }
 
     /// Resolves the targets once per writer change into `currentTargetFileURLs` (read
     /// synchronously by Share and the toolbar) and rebuilds the Open With model in a `@concurrent` function.
     func refreshOpenWithMenu() {
-        let targets = resolveCurrentTargetFileURLs()
-        let changed = currentTargetFileURLs != targets
-        if changed {
-            currentTargetFileURLs = targets
+        let changed = resolveHandOffTargets()
+        let targets = currentTargetFileURLs
+        // The choice shown is the judged photos', which in the loupe move on their own.
+        let judged = targetIDs(.current)
+        if judged != currentTargetChoiceIDs {
+            currentTargetChoiceIDs = judged
             refreshCurrentTargetChoice()
         }
         // Every writer, not only a target change: leaving the loupe with the same photo

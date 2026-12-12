@@ -245,12 +245,16 @@ final class CatalogWindowViewModel {
         didSet { refreshOpenWithMenu() }
     }
 
-    /// The current targets' original file URLs in display order — what Open, Open
-    /// With and Share act on. Written only by `refreshOpenWithMenu()`
+    /// The hand-off targets' original file URLs in display order — what Open, Open
+    /// With and Share act on. Written only by `resolveHandOffTargets()`
     /// (`CatalogWindowViewModelOpenWith.swift`), which the five target writers above
     /// trigger from `didSet`, so toolbar and menus render a stored value rather than
     /// re-resolving the selection on every body evaluation.
     var currentTargetFileURLs: [URL] = []
+    /// The photos `currentTargetFileURLs` was resolved from, and those `currentTargetChoice`
+    /// was last asked for: what tells a writer that changed neither.
+    @ObservationIgnored var handOffTargetIDs: [MediaAssetID] = []
+    @ObservationIgnored var currentTargetChoiceIDs: [MediaAssetID] = []
     /// The one curation choice every current target holds, for the toolbar control;
     /// nil when targets differ, exceed `currentTargetChoiceLimit`, are none, or their
     /// choices could not be read. Written only by `refreshCurrentTargetChoice()`.

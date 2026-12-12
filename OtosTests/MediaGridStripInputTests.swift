@@ -109,14 +109,20 @@ extension AppKitWindowTests {
             #expect(boundsBefore.origin == boundsAfter.origin)
         }
 
+        /// The keys a single row has no use for do nothing, ⌘A's native path included, and an
+        /// arrow reaches the surface, saying whether ⇧ is held, rather than AppKit's own selection.
         @Test func stripConsumesVerticalAndExtensionKeys() throws {
             let harness = try StripHarness(itemCount: 12, windowWidth: 640)
             harness.seedSelection(harness.ids[2])
             #expect(harness.controller.selectedIdentities() == [harness.ids[2]])
             #expect(harness.modelSelection.selection == [harness.ids[2]])
 
+            var arrows: [(Int, Bool)] = []
+            harness.controller.onArrowKey = { arrows.append(($0, $1)) }
             harness.sendKey(keyCode: 126) // up
             harness.sendKey(keyCode: 124, modifiers: [.shift]) // ⇧→
+            #expect(arrows.map(\.0) == [1])
+            #expect(arrows.map(\.1) == [true])
             harness.controller.collectionView.selectAll(nil)
 
             #expect(harness.controller.selectedIdentities() == [harness.ids[2]])

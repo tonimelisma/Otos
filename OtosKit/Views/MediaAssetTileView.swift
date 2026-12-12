@@ -136,6 +136,11 @@ final class MediaAssetTileView: NSView, NSCollectionViewElement {
     /// re-asserts it on every render, as it does hover.
     private(set) var stackPresentation: TileStackPresentation = .none
 
+    /// The mark on the loupe's shown photo (DES-126): a ring inside the face's edge, above
+    /// the picture and inside the selection's, so one tile can carry both.
+    private let shownMark = CALayer()
+    private(set) var isShown = false
+
     /// Aspect-fit face size for the currently painted image; nil while placeholder.
     var paintedImagePixelSize: CGSize? {
         thumbnailView.image.map { CGSize(width: CGFloat($0.width), height: CGFloat($0.height)) }
@@ -191,6 +196,10 @@ final class MediaAssetTileView: NSView, NSCollectionViewElement {
         addSubview(contentView)
 
         contentView.addSubview(thumbnailView)
+        shownMark.borderWidth = MediaAssetTilePresentation.shownMarkWidth
+        shownMark.zPosition = 1
+        shownMark.isHidden = true
+        contentView.layer?.addSublayer(shownMark)
 
         kindBadge.wantsLayer = true
         kindBadge.layer?.backgroundColor = DesignPalette.badgeNSColor.cgColor
@@ -349,7 +358,7 @@ extension MediaAssetTileView {
         setAccessibilityLabel(
             MediaAssetTilePresentation.accessibilityLabel(detail: detail, badgeContent: content, stack: stackPresentation)
         )
-        setAccessibilityValue(MediaAssetTilePresentation.accessibilityValue(detail: detail))
+        setAccessibilityValue(MediaAssetTilePresentation.accessibilityValue(detail: detail, isShown: isShown))
         for button in choiceButtons {
             button.setOn(button.toggle.choice == detail.mediaChoice)
         }
@@ -410,6 +419,7 @@ extension MediaAssetTileView {
         choiceControl.isHidden = true
         stackPresentation = .none
         applyStackBand()
+        setShown(false)
         for button in choiceButtons {
             button.setOn(false)
         }
@@ -483,6 +493,7 @@ extension MediaAssetTileView {
             bounds: bounds
         )
         thumbnailView.frame = contentView.bounds
+        layoutShownMark()
         updatePlaceholderPresentation()
         layoutCornerBadges()
         let choiceButtonSize = Layout.choiceButtonSize
@@ -499,6 +510,26 @@ extension MediaAssetTileView {
                 height: choiceButtonSize
             )
         }
+    }
+
+    /// Marks the photo the loupe shows among a selection that is more, or other, than it.
+    func setShown(_ shown: Bool) {
+        guard isShown != shown else { return }
+        isShown = shown
+        layoutShownMark()
+        if let renderedDetail {
+            setAccessibilityValue(MediaAssetTilePresentation.accessibilityValue(detail: renderedDetail, isShown: shown))
+        }
+    }
+
+    /// No implicit animation: the mark moves with the photo shown, which changes at once.
+    private func layoutShownMark() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let inset = MediaAssetTilePresentation.selectionBorderWidth
+        shownMark.frame = contentView.bounds.insetBy(dx: inset, dy: inset)
+        shownMark.isHidden = !isShown
+        CATransaction.commit()
     }
 
     func setSelected(_ selected: Bool, animated: Bool) {
@@ -534,6 +565,7 @@ extension MediaAssetTileView {
     private func applyAppearanceColors() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             contentView.layer?.borderColor = NSColor.controlAccentColor.cgColor
+            shownMark.borderColor = NSColor.labelColor.cgColor
             contentView.layer?.backgroundColor = paintedImagePixelSize == nil
                 ? NSColor.secondaryLabelColor.withAlphaComponent(0.12).cgColor
                 : nil

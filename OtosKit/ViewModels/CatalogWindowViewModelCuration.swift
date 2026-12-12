@@ -28,7 +28,12 @@ import OSLog
 /// the selection and register their opposite entry synchronously at fire time, so the manager
 /// files it on the other stack. Move to Trash is not registered here (ADR 0022).
 nonisolated enum MediaTarget: Equatable {
+    /// What judging, editing, Info and Move to Trash act on: the grid's selection, the photo
+    /// the loupe shows, Compare's active pane.
     case current
+    /// What Copy, Share, Open, Export and Reveal in Finder hand over (ADR 0085): the same,
+    /// but in the loupe every photo selected in its filmstrip.
+    case handOff
     case item(MediaAssetID)
     case compare(PanePosition)
 }
@@ -336,6 +341,11 @@ extension CatalogWindowViewModel {
             case .compare:
                 return compareID(for: activeComparePane).map { [$0] } ?? []
             }
+        case .handOff:
+            // With nothing selected, the photo shown.
+            return viewMode == .loupe && !showsDuplicatesList && !orderedSelectedAssetIDs.isEmpty
+                ? orderedSelectedAssetIDs
+                : targetIDs(.current)
         case let .item(id):
             return parts.mediaGrid.content.contains(id) ? [id] : []
         case let .compare(position):

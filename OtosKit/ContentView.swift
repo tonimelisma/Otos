@@ -635,13 +635,7 @@ struct DetailColumn: View {
                 stallMonitor: viewModel.uiStallMonitor,
                 selectionHandlers: .from(viewModel),
                 onViewportChanged: viewModel.viewportChanged,
-                onStripArrow: { delta in
-                    if delta < 0 {
-                        viewModel.focusPrevious()
-                    } else {
-                        viewModel.focusNext()
-                    }
-                },
+                onStripArrow: viewModel.stepInFilmstrip,
                 onEscape: viewModel.loupeEscape,
                 onMediaChoiceKey: { viewModel.submitMediaChoice($0, origin: .keyboard) },
                 onMediaChoice: { id, choice in

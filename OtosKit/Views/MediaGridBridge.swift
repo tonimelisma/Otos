@@ -74,7 +74,7 @@ struct MediaGridBridgeView: NSViewControllerRepresentable {
     var onItemDoubleClick: (MediaAssetID) -> Void = { _ in }
     var onReturnKey: () -> Void = {}
     var onEscapeKey: () -> Void = {}
-    var onArrowKey: (Int) -> Void = { _ in }
+    var onArrowKey: (_ delta: Int, _ extends: Bool) -> Void = { _, _ in }
     var onMediaChoiceKey: (MediaChoice) -> Void = { _ in }
     var onMediaChoice: (MediaAssetID, MediaChoice) -> Void = { _, _ in }
     /// A click on a tile's stack badge (DES-116).
@@ -87,6 +87,9 @@ struct MediaGridBridgeView: NSViewControllerRepresentable {
     var tileChoiceChange = TileChoiceChange()
     /// Asset to keep centered (loupe focus, compare newest member, or grid return focus).
     var focusTargetID: MediaAssetID?
+    /// The loupe's filmstrip: the photo shown large, whose tile is marked while the
+    /// selection is anything but that photo alone (DES-126).
+    var shownItemID: MediaAssetID?
 
     func makeNSViewController(context _: Context) -> MediaGridViewController {
         MediaGridViewController(presentation: presentation)
@@ -109,6 +112,7 @@ struct MediaGridBridgeView: NSViewControllerRepresentable {
         controller.onReturnKey = onReturnKey
         controller.onEscapeKey = onEscapeKey
         controller.onArrowKey = onArrowKey
+        controller.shownItemID = shownItemID
         controller.onMediaChoiceKey = onMediaChoiceKey
         controller.onMediaChoice = onMediaChoice
         controller.onStackBadge = onStackBadge
@@ -246,7 +250,16 @@ final class MediaGridViewController: NSViewController {
     var onItemDoubleClick: (MediaAssetID) -> Void = { _ in }
     var onReturnKey: () -> Void = {}
     var onEscapeKey: () -> Void = {}
-    var onArrowKey: (Int) -> Void = { _ in }
+    var onArrowKey: (_ delta: Int, _ extends: Bool) -> Void = { _, _ in }
+    /// The photo the loupe shows, whose tile carries the shown mark (DES-126).
+    var shownItemID: MediaAssetID? {
+        didSet {
+            if shownItemID != oldValue {
+                applyShownMarkToVisibleTiles()
+            }
+        }
+    }
+
     var onMediaChoiceKey: (MediaChoice) -> Void = { _ in }
     var onMediaChoice: (MediaAssetID, MediaChoice) -> Void = { _, _ in }
     var onStackBadge: (MediaAssetID) -> Void = { _ in }
@@ -585,8 +598,11 @@ extension MediaGridViewController {
         collectionView.onEscapeKey = { [weak self] in
             self?.onEscapeKey()
         }
-        collectionView.onArrowKey = { [weak self] delta in
-            self?.onArrowKey(delta)
+        // A key's selection change is rendered as its last operation, as a click's is.
+        collectionView.onArrowKey = { [weak self] delta, extends in
+            guard let self else { return }
+            onArrowKey(delta, extends)
+            renderSelectionFromModel(reason: "arrowKey")
         }
         collectionView.onMediaChoiceKey = { [weak self] choice in
             self?.onMediaChoiceKey(choice)
@@ -1197,6 +1213,24 @@ extension MediaGridViewController {
         stallMonitor?.completeChoiceToResult(rendered: assetID, in: collectionView)
         applyHover(to: item, assetID: assetID)
         item.setStackPresentation(TileStackPresentation.of(assetID, in: gridStacks))
+        item.setShown(marksShown(assetID))
+    }
+
+    /// The shown mark says which tile is on screen large once the selection alone does not:
+    /// with the photo shown as the only one selected, the ring already says it (DES-126).
+    private func marksShown(_ id: MediaAssetID) -> Bool {
+        id == shownItemID && selectionHandlers.currentSelection().selection != [id]
+    }
+
+    /// Re-asserts the shown mark after the photo shown or the selection changed.
+    func applyShownMarkToVisibleTiles() {
+        guard presentation.isStrip else { return }
+        for case let item as MediaGridItem in collectionView.visibleItems() {
+            guard let id = collectionView.indexPath(for: item).flatMap({ structure.id(at: $0) }) else {
+                continue
+            }
+            item.setShown(marksShown(id))
+        }
     }
 
     /// Re-asserts every visible tile's stack presentation after the stacks changed.

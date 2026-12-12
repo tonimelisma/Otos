@@ -24,7 +24,7 @@ struct LoupeView: View {
     var stallMonitor: MainRunLoopStallMonitor?
     var selectionHandlers: MediaGridSelectionHandlers = .init()
     var onViewportChanged: ([MediaAssetID]) -> Void = { _ in }
-    var onStripArrow: (Int) -> Void = { _ in }
+    var onStripArrow: (_ delta: Int, _ extends: Bool) -> Void = { _, _ in }
     var onEscape: () -> Void = {}
     var onMediaChoiceKey: (MediaChoice) -> Void = { _ in }
     var onMediaChoice: (MediaAssetID, MediaChoice) -> Void = { _, _ in }
@@ -230,7 +230,8 @@ struct LoupeView: View {
             onMediaChoice: onMediaChoice,
             contextMenu: contextMenu,
             tileChoiceChange: tileChoiceChange,
-            focusTargetID: focusedAssetID
+            focusTargetID: focusedAssetID,
+            shownItemID: focusedAssetID
         )
     }
 }

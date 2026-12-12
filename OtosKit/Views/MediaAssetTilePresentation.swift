@@ -294,8 +294,9 @@ nonisolated enum MediaAssetTilePresentation {
         return "\(base)\(stackSuffix)\(editedSuffix)\(emptySuffix), \(detail.mediaChoice.accessibilityValue)"
     }
 
-    static func accessibilityValue(detail: MediaTileDetail) -> String {
-        detail.mediaChoice.accessibilityValue
+    /// The choice, and `shown` on the photo the loupe shows among others (DES-126).
+    static func accessibilityValue(detail: MediaTileDetail, isShown: Bool = false) -> String {
+        isShown ? "\(detail.mediaChoice.accessibilityValue), shown" : detail.mediaChoice.accessibilityValue
     }
 
     /// SF Symbol for the centered placeholder glyph. Loading uses kind glyphs
@@ -340,6 +341,8 @@ nonisolated enum MediaAssetTilePresentation {
     /// The selection outline's width, on a grid tile and on Compare's active pane alike
     /// (DES-061): one mark for "this is what the commands act on".
     static let selectionBorderWidth: CGFloat = 3
+    /// The shown mark's width, inside the selection outline (DES-126).
+    static let shownMarkWidth: CGFloat = 2
 
     static func contentRect(imagePixelSize: CGSize?, bounds: CGRect) -> CGRect {
         guard bounds.width > 0, bounds.height > 0 else {

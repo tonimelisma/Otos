@@ -96,6 +96,31 @@ extension CatalogWindowViewModel {
         return gridSelection
     }
 
+    /// ← or → in the loupe's filmstrip. The photo arrived at is shown and, plain, is the one
+    /// selected; with ⇧ (`extends`) the range grows or shrinks by one from its moving end, as
+    /// a ⇧-click there would (ADR 0085).
+    ///
+    /// Synchronous from the press, against the order on screen (`focusNeighbor`).
+    func stepInFilmstrip(by delta: Int, extends: Bool) {
+        guard viewMode == .loupe, extends else {
+            focusNeighbor(delta: delta)
+            return
+        }
+        let ordered = parts.mediaGrid.orderedAssetIDs
+        let from = gridSelection.rangeEnd ?? focusedAssetID
+        guard let next = BrowserModePolicy.neighbor(of: from, in: ordered, delta: delta), next != from else {
+            return
+        }
+        // With nothing selected the range starts at the photo shown.
+        let started = gridSelection.anchor == nil ? focusedAssetID.map(gridSelection.plainClick) : nil
+        let extended = (started ?? gridSelection).shiftClick(next, orderedIDs: ordered)
+        setFocus(next)
+        gridSelection = extended
+        OtosLog.ui.debugOperation("filmstrip.step", phase: "extended", fields: [
+            "selected": "\(gridSelection.selection.count)",
+        ])
+    }
+
     /// Adopts a live AppKit selection written by native keyboard handling (⌘A,
     /// ⇧-arrows). Idempotent when `live` already equals `gridSelection.selection`.
     /// Compare ignores native multi-selection writes — the pair is model-owned and
@@ -150,8 +175,8 @@ extension CatalogWindowViewModel {
         setFocus(ids.first)
     }
 
-    /// Reveals the current targets' originals in Finder — the Grid selection, the Loupe
-    /// focus, or the active Compare pane, the same targets Open, Share and Copy act on. A
+    /// Reveals the hand-off targets' originals in Finder (`MediaTarget.handOff`), the same
+    /// photos Open, Share and Copy act on. A
     /// hand-off to Finder, so it travels the hand-off lane: an original a source stages and
     /// has not copied yet is fetched first, and a source that cannot send one fails the
     /// reveal with the alert that names it. A cloud placeholder is revealed as it is, so a

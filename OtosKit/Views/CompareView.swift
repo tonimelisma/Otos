@@ -196,7 +196,7 @@ struct CompareView: View {
             selectionHandlers: selectionHandlers,
             presentation: .strip(tileEdge: stripTileEdge),
             onEscapeKey: onEscape,
-            onArrowKey: onStripArrow,
+            onArrowKey: { delta, _ in onStripArrow(delta) },
             onMediaChoiceKey: onMediaChoiceKey,
             onMediaChoice: onMediaChoice,
             contextMenu: contextMenu,
