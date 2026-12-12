@@ -112,6 +112,7 @@ extension MediaGridViewController {
             let paths = Set(delta.toSelect.compactMap { structure.indexPath(of: $0) })
             collectionView.selectItems(at: paths, scrollPosition: [])
         }
+        applyShownMarkToVisibleTiles()
     }
 }
 

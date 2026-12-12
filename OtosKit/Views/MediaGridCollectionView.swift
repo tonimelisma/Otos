@@ -15,8 +15,8 @@ import AppKit
 /// Double-click (`clickCount == 2`) on an unmodified hit forwards `onDoubleClickHit`
 /// after the selection write so loupe entry sees the updated selection. Return opens
 /// loupe from grid; Escape / arrows in strip mode are forwarded via key handlers.
-/// In strip mode vertical/extension keys and select-all are consumed so native
-/// multi-selection cannot corrupt focus/pair invariants.
+/// In strip mode vertical keys and select-all are consumed so native multi-selection
+/// cannot corrupt focus/pair invariants.
 final class MediaGridCollectionView: NSCollectionView {
     /// Delivered from `mouseDown(with:)` with the item under the click location (`nil` for
     /// empty space) and the click's modifier flags. The controller wires this to
@@ -31,7 +31,8 @@ final class MediaGridCollectionView: NSCollectionView {
     /// Grid: Return opens loupe. Strip: Esc exits; arrows move focus when forwarded.
     var onReturnKey: (() -> Void)?
     var onEscapeKey: (() -> Void)?
-    var onArrowKey: ((Int) -> Void)?
+    /// Strip: ← (-1) or → (1), and whether ⇧ is held to extend the selection.
+    var onArrowKey: ((_ delta: Int, _ extends: Bool) -> Void)?
     var onMediaChoiceKey: ((MediaChoice) -> Void)?
     /// Strip only: Z toggles loupe zoom, I toggles the info overlay — fallbacks for the
     /// View-menu items that own those keys (APP-040/041).
@@ -253,10 +254,10 @@ final class MediaGridCollectionView: NSCollectionView {
         if forwardsArrowKeys {
             switch event.keyCode {
             case 123: // left
-                onArrowKey?(-1)
+                onArrowKey?(-1, modifiers.contains(.shift))
                 return
             case 124: // right
-                onArrowKey?(1)
+                onArrowKey?(1, modifiers.contains(.shift))
                 return
             case 125, 126: // down, up — meaningless in a single row
                 return

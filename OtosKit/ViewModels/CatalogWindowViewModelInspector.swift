@@ -78,7 +78,7 @@ extension CatalogWindowViewModel {
     /// current targets (`copyCurrentTargets`).
     func copyCommand(focus: KeyboardFocus = .live) {
         OtosLog.ui.noticeOperation("editCommand", phase: "copy", fields: [
-            "route": focus.diagnosticName, "targets": "\(targetIDs(.current).count)",
+            "route": focus.diagnosticName, "targets": "\(targetIDs(.handOff).count)",
         ])
         switch focus {
         case .text:

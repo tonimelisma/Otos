@@ -382,7 +382,8 @@ extension CatalogWindowViewModel {
     /// Synchronous from the press to the focus: the neighbour is read from the order the
     /// window shows in the same step that moves to it, so an order published later (a capture
     /// date arriving) cannot come between the two.
-    private func focusNeighbor(delta: Int) -> MediaAssetID? {
+    @discardableResult
+    func focusNeighbor(delta: Int) -> MediaAssetID? {
         if viewMode == .compare {
             slideCompare(delta)
             return nil

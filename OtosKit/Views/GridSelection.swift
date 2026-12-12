@@ -26,13 +26,34 @@ import Foundation
 /// anchor and snapshots the base; a ⇧-click ranges from the anchor without moving it, so
 /// a chain of ⇧-clicks from the same anchor grows and shrinks the range instead of
 /// accumulating intermediate clicks; ⌘⇧ extends the range while keeping existing
-/// islands.
+/// islands. The range's other end (`rangeEnd`) is the one that moves: the filmstrip's
+/// ⇧-arrow takes it one photo on, from wherever the last ⇧-click or arrow left it.
 nonisolated struct GridSelection: Equatable {
     private(set) var selection: Set<MediaAssetID>
     private(set) var anchor: MediaAssetID?
     /// The "islands" a ⇧-range unions with — snapshotted at the last plain/⌘-click, so a
     /// chain of ⇧-clicks from the same anchor recomputes against the same origin.
     private(set) var base: Set<MediaAssetID>
+    /// The end a ⇧-arrow moves, once a ⇧-range took it off the anchor; nil while it
+    /// is the anchor itself.
+    private var movedEnd: MediaAssetID?
+
+    /// Where the next ⇧-arrow steps from: the range's moving end, else the anchor.
+    var rangeEnd: MediaAssetID? {
+        movedEnd ?? anchor
+    }
+
+    init(
+        selection: Set<MediaAssetID>,
+        anchor: MediaAssetID?,
+        base: Set<MediaAssetID>,
+        movedEnd: MediaAssetID? = nil
+    ) {
+        self.selection = selection
+        self.anchor = anchor
+        self.base = base
+        self.movedEnd = movedEnd == anchor ? nil : movedEnd
+    }
 
     static let empty = GridSelection(selection: [], anchor: nil, base: [])
 
@@ -61,7 +82,7 @@ nonisolated struct GridSelection: Equatable {
             return plainClick(id)
         }
         let range = Set(orderedIDs[min(anchorIndex, clickedIndex) ... max(anchorIndex, clickedIndex)])
-        return GridSelection(selection: base.union(range), anchor: anchor, base: base)
+        return GridSelection(selection: base.union(range), anchor: anchor, base: base, movedEnd: id)
     }
 
     /// ⌘⇧-click: extend the range from the anchor to `id` while keeping existing
@@ -76,7 +97,7 @@ nonisolated struct GridSelection: Equatable {
             return plainClick(id)
         }
         let range = Set(orderedIDs[min(anchorIndex, clickedIndex) ... max(anchorIndex, clickedIndex)])
-        return GridSelection(selection: selection.union(range), anchor: anchor, base: base)
+        return GridSelection(selection: selection.union(range), anchor: anchor, base: base, movedEnd: id)
     }
 
     /// Empty-space plain click: clear selection, anchor, and base.
@@ -125,7 +146,12 @@ nonisolated struct GridSelection: Equatable {
         guard let anchor, order.contains(anchor) else {
             return GridSelection(selection: prunedSelection, anchor: nil, base: [])
         }
-        return GridSelection(selection: prunedSelection, anchor: anchor, base: base.filter(order.contains))
+        return GridSelection(
+            selection: prunedSelection,
+            anchor: anchor,
+            base: base.filter(order.contains),
+            movedEnd: movedEnd.flatMap { order.contains($0) ? $0 : nil }
+        )
     }
 
     /// Applies a catalog identity remap batch atomically (ARC-051).
@@ -144,7 +170,8 @@ nonisolated struct GridSelection: Equatable {
         return GridSelection(
             selection: Set(selection.map(mapID)),
             anchor: anchor.map(mapID),
-            base: Set(base.map(mapID))
+            base: Set(base.map(mapID)),
+            movedEnd: movedEnd.map(mapID)
         )
     }
 

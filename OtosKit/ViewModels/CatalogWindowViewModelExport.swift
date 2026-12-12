@@ -83,9 +83,9 @@ nonisolated struct ExportSheet: Equatable, Sendable {
 }
 
 extension CatalogWindowViewModel {
-    /// File ▸ Export…: opens the sheet for the current targets.
+    /// File ▸ Export…: opens the sheet for the hand-off targets.
     func beginExport() {
-        let ids = targetIDs(.current)
+        let ids = targetIDs(.handOff)
         guard !ids.isEmpty else { return }
         exportSheet = ExportSheet(ids: ids)
     }

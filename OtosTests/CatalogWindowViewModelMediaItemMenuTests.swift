@@ -59,8 +59,8 @@ struct CatalogWindowViewModelMediaItemMenuTests {
     }
 
     // Validates: APP-037
-    /// Reveal acts on the same targets as Open, Share and Copy: in Loupe that is the
-    /// focused item, never a grid multi-selection left behind it (APP-037).
+    /// Reveal acts on the same targets as Open, Share and Copy. Opening a photo that was not
+    /// selected makes it the selection, so a grid multi-selection is never left behind it.
     @Test func revealUsesTheCurrentTargetsInEveryMode() async throws {
         let workspace = MenuRecordingWorkspace()
         let model = makeMenuModel(workspace: workspace)

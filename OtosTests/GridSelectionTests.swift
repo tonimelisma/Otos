@@ -8,9 +8,12 @@ import Testing
 /// `A B C D E F G H` are in display order throughout.
 @MainActor
 struct GridSelectionTests {
-    /// A selection of `selection` with `anchor` and `base`.
-    private func sel(_ selection: Set<MediaAssetID>, _ anchor: MediaAssetID?, _ base: Set<MediaAssetID>) -> GridSelection {
-        GridSelection(selection: selection, anchor: anchor, base: base)
+    /// A selection of `selection` with `anchor` and `base`, its range ending at `end`, else
+    /// at the anchor.
+    private func sel(
+        _ selection: Set<MediaAssetID>, _ anchor: MediaAssetID?, _ base: Set<MediaAssetID>, end: MediaAssetID? = nil
+    ) -> GridSelection {
+        GridSelection(selection: selection, anchor: anchor, base: base, movedEnd: end)
     }
 
     // MARK: - Clicks
@@ -22,7 +25,7 @@ struct GridSelectionTests {
     /// removes only that item. A ⇧-click selects the range from the anchor either way, a
     /// contracting one keeps the clicked tile, the base outside the range stays as islands,
     /// and with no anchor in the order it falls back to a plain click. A ⌘⇧-click extends the
-    /// range keeping the islands.
+    /// range keeping the islands. A range ends at the clicked tile, whichever way it went.
     @Test func eachClickMovesTheSelectionAnchorAndBase() {
         let goneAnchor = id("/Pictures", "gone.jpg")
         let clicks: [(name: String, after: GridSelection, expected: GridSelection)] = [
@@ -37,22 +40,22 @@ struct GridSelectionTests {
             (
                 "⇧-click forward",
                 sel([itemC], itemC, [itemC]).shiftClick(itemF, orderedIDs: ordered),
-                sel([itemC, itemD, itemE, itemF], itemC, [itemC])
+                sel([itemC, itemD, itemE, itemF], itemC, [itemC], end: itemF)
             ),
             (
                 "⇧-click backward",
                 sel([itemF], itemF, [itemF]).shiftClick(itemC, orderedIDs: ordered),
-                sel([itemC, itemD, itemE, itemF], itemF, [itemF])
+                sel([itemC, itemD, itemE, itemF], itemF, [itemF], end: itemC)
             ),
             (
                 "⇧-click contracting",
                 sel([itemC, itemD, itemE, itemF], itemC, [itemC]).shiftClick(itemD, orderedIDs: ordered),
-                sel([itemC, itemD], itemC, [itemC])
+                sel([itemC, itemD], itemC, [itemC], end: itemD)
             ),
             (
                 "⇧-click keeps islands",
                 sel([itemB, itemE], itemE, [itemB, itemE]).shiftClick(itemG, orderedIDs: ordered),
-                sel([itemB, itemE, itemF, itemG], itemE, [itemB, itemE])
+                sel([itemB, itemE, itemF, itemG], itemE, [itemB, itemE], end: itemG)
             ),
             ("⇧-click with no anchor", GridSelection.empty.shiftClick(itemD, orderedIDs: ordered), sel([itemD], itemD, [itemD])),
             (
@@ -63,7 +66,7 @@ struct GridSelectionTests {
             (
                 "⌘⇧-click",
                 sel([itemB, itemE], itemE, [itemB, itemE]).commandShiftClick(itemH, orderedIDs: ordered),
-                sel([itemB, itemE, itemF, itemG, itemH], itemE, [itemB, itemE])
+                sel([itemB, itemE, itemF, itemG, itemH], itemE, [itemB, itemE], end: itemH)
             ),
         ]
         for click in clicks {
@@ -76,9 +79,10 @@ struct GridSelectionTests {
     // Validates: APP-011
     /// The selection follows changes made outside the clicks. A prune keeps the surviving
     /// selection and base while the anchor survives, and clears anchor and base when it does
-    /// not. A live selection that differs (after ⌘A) becomes the base, so a later ⇧-click
-    /// unions against it rather than a stale base; a live selection of one item (an arrow
-    /// key) moves the anchor too, since the anchor is the item loupe entry focuses.
+    /// not; a range whose end is gone ends at its anchor again. A live selection that differs
+    /// (after ⌘A) becomes the base, so a later ⇧-click unions against it
+    /// rather than a stale base; a live selection of one item (an arrow key) moves the anchor
+    /// too, since the anchor is the item loupe entry focuses.
     @Test func pruningAndLiveSelectionsCarryTheAnchorAndBase() {
         let live = Set(ordered)
         let changes: [(name: String, after: GridSelection, expected: GridSelection)] = [
@@ -91,6 +95,16 @@ struct GridSelectionTests {
                 "prune removing the anchor",
                 sel([itemC, itemD], itemC, [itemC, itemD]).pruned(to: [itemA, itemB, itemD, itemE, itemF, itemG, itemH]),
                 sel([itemD], nil, [])
+            ),
+            (
+                "prune keeping the range's end",
+                sel([itemC, itemD], itemC, [itemC], end: itemD).pruned(to: [itemA, itemC, itemD]),
+                sel([itemC, itemD], itemC, [itemC], end: itemD)
+            ),
+            (
+                "prune removing the range's end",
+                sel([itemC, itemD], itemC, [itemC], end: itemD).pruned(to: [itemA, itemB, itemC, itemE]),
+                sel([itemC], itemC, [itemC])
             ),
             ("live selection of all", sel([itemC], itemC, [itemC]).reconcilingSelection(live), sel(live, itemC, live)),
             ("live selection of one", sel([itemC], itemC, [itemC]).reconcilingSelection([itemD]), sel([itemD], itemD, [itemD])),

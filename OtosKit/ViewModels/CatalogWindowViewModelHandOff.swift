@@ -4,7 +4,8 @@ import OSLog
 
 /// Hand-off intents guide
 ///
-/// Copy (⌘C), Share and Open / Open With hand the current targets to another app as one
+/// Copy (⌘C), Share and Open / Open With hand their targets (`MediaTarget.handOff`: in the
+/// loupe, every photo selected in its filmstrip, ADR 0085) to another app as one
 /// full-size file per photo, on this Mac (ADR 0012, ADR 0037; `HandOffPreparer`). Reveal in
 /// Finder hands Finder the originals themselves, never a rendered file. An edited photo or a
 /// RAW needs a file rendered first, a cloud-only original needs downloading, and an original
@@ -130,7 +131,7 @@ extension CatalogWindowViewModel {
         handOff(.copy(pasteboard.name))
     }
 
-    /// Submits a hand-off of the current targets to the lane. A Copy claims the pasteboard
+    /// Submits a hand-off of the hand-off targets to the lane. A Copy claims the pasteboard
     /// here, at the command, and supersedes every older Copy.
     func handOff(_ action: HandOffAction) {
         // Reveal in Finder shows every file a collapsed stack is made of; every other
@@ -138,9 +139,9 @@ extension CatalogWindowViewModel {
         let stacks = parts.gridStacks
         let ids: [MediaAssetID] = switch action {
         case .revealInFinder:
-            targetIDs(.current).flatMap(stacks.files(reachedThrough:))
+            targetIDs(.handOff).flatMap(stacks.files(reachedThrough:))
         case .copy, .share, .openDefault, .openWith:
-            targetIDs(.current)
+            targetIDs(.handOff)
         }
         guard !ids.isEmpty else { return }
         handOffRequested &+= 1
@@ -158,7 +159,7 @@ extension CatalogWindowViewModel {
         ))
         OtosLog.ui.noticeOperation("handOff.submit", phase: "submitted", fields: [
             "count": "\(ids.count)", "action": action.verb, "generation": "\(handOffRequested)",
-            "mode": viewMode.rawValue,
+            "mode": viewMode.rawValue, "selected": "\(gridSelection.selection.count)",
         ])
     }
 

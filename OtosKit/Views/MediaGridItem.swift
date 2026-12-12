@@ -50,6 +50,11 @@ final class MediaGridItem: NSCollectionViewItem {
         tileView?.setStackPresentation(presentation)
     }
 
+    /// Owned by `MediaGridBridge`, as the stack presentation is.
+    func setShown(_ shown: Bool) {
+        tileView?.setShown(shown)
+    }
+
     func hitTestsStackBadge(at pointInWindow: CGPoint) -> Bool {
         tileView?.hitTestsStackBadge(at: pointInWindow) ?? false
     }

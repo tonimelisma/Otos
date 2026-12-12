@@ -10,8 +10,8 @@ import Testing
 @MainActor
 struct CatalogWindowViewModelShareTests {
     // Validates: APP-036
-    /// The shareable list is the current-item resolver's answer in each mode: the Grid's
-    /// selection in display order, the Loupe's focus alone, and only Compare's active pane.
+    /// The shareable list is the hand-off targets' files in each mode: the Grid's selection in
+    /// display order, the Loupe's filmstrip selection, and only Compare's active pane.
     @Test func eachModeSharesItsCurrentTargets() {
         let model = makeShareModel()
         let ids = makeIDs(count: 4)
@@ -30,7 +30,9 @@ struct CatalogWindowViewModelShareTests {
         model.selectAll()
         #expect(model.currentTargetFileURLs.count == 4)
         model.openLoupe(id: ids[1])
-        #expect(model.currentTargetFileURLs == [ids[1].fileURL])
+        #expect(model.currentTargetFileURLs.count == 4)
+        model.focusNext()
+        #expect(model.currentTargetFileURLs == [ids[2].fileURL])
     }
 
     // Validates: APP-036

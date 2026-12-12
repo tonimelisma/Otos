@@ -17,10 +17,11 @@ import OSLog
 /// not layout, and Finder pays the same cost on every right-click.
 extension CatalogWindowViewModel {
     func mediaItemMenuModel() -> MediaItemMenuModel {
-        let targets = resolveCurrentTargetFileURLs()
+        let changed = resolveHandOffTargets()
+        let targets = currentTargetFileURLs
         guard !targets.isEmpty else { return .empty }
         let openWith: OpenWithMenuModel
-        if currentTargetFileURLs == targets, openWithMenuTask == nil {
+        if !changed, openWithMenuTask == nil {
             openWith = openWithMenu
         } else {
             let span = OtosSignpost.ui.beginInterval("OpenWithMenuSync")
@@ -28,7 +29,6 @@ extension CatalogWindowViewModel {
             OtosSignpost.ui.endInterval("OpenWithMenuSync", span)
             openWithMenuTask?.cancel()
             openWithMenuTask = nil
-            currentTargetFileURLs = targets
             applyOpenWithMenu(openWith)
             OtosLog.ui.notice("op=ui.contextMenu.openWithSync count=\(targets.count, privacy: .public)")
         }
