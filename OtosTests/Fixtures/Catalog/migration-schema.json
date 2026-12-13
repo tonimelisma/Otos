@@ -804,5 +804,11 @@
     "triggers": {
       "person_deleted_opens_faces": "CREATE TRIGGER person_deleted_opens_faces BEFORE DELETE ON person\nBEGIN\n    DELETE FROM face WHERE person_id = OLD.id AND face_index < 0;\n    UPDATE face SET person_id = NULL, assignment = 0, is_key_photo = 0 WHERE person_id = OLD.id;\nEND"
     }
+  },
+  {
+    "migration": "v93_no_erase_journal",
+    "tables": {
+      "active_source_erase": null
+    }
   }
 ]

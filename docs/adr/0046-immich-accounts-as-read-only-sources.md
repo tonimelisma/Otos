@@ -160,7 +160,7 @@ unreachable is never a deletion.
   a camera's root too. A root stored elsewhere — by another build, or under the one shared
   container before containers were named by bundle identifier — moves into this build's own:
   its row stays, so every overlay keyed by row and relative path moves with it, derived images
-  take the new names, and an import or erase journaled against the old path follows; nothing
+  take the new names, and an import journaled against the old path follows; nothing
   on disk moves, the staged bytes being a cache fetched again on demand and the old folder
   its own build's to sweep. While Otos holds the account, signed in or not,
   it claims the tree with the same `flock` a camera's tree carries, so another instance's

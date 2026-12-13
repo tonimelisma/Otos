@@ -168,6 +168,9 @@ nonisolated struct DestinationOccupantFacts: Equatable, Sendable {
     let relativePath: MediaRelativePath
     let byteSize: Int64?
     let contentModifiedAt: Date?
+    /// The path on its card or camera of the file an import copied here, nil for a file no
+    /// import of this catalog brought.
+    let importedFrom: MediaRelativePath?
 }
 
 nonisolated enum MediaOperationDisposition: Equatable, Sendable {
@@ -978,7 +981,9 @@ nonisolated struct ImportPlanningSnapshot: Equatable, Sendable {
     let destinationNamespaceRevision: UInt64
     let sourceMedia: [PlanningFileFacts]
     let destinationOccupants: [MediaRelativePath: DestinationOccupantFacts]
-    let destinationOccupantKeys: Set<FilesystemNameKey>
+    /// The occupants by the name the destination volume compares. Two that share a key are
+    /// not told apart: either one answers, and a wrong answer only copies a file again.
+    let destinationOccupantsByKey: [FilesystemNameKey: DestinationOccupantFacts]
     /// Every current digest the fixed libraries hold, and one library holding it — only rows
     /// in an available library, not pending trash, with a digest current for their file.
     let libraryContent: [ContentDigest: LibraryRootPath]
@@ -1010,9 +1015,9 @@ nonisolated struct ImportPlanningSnapshot: Equatable, Sendable {
         self.destinationNamespaceRevision = destinationNamespaceRevision
         self.sourceMedia = sourceMedia
         self.destinationOccupants = destinationOccupants
-        destinationOccupantKeys = Set(destinationOccupants.keys.map {
-            FilesystemNamespaceSemantics.nameKey(relativePath: $0, capabilities: destinationCapabilities)
-        })
+        destinationOccupantsByKey = Dictionary(destinationOccupants.map { path, facts in
+            (FilesystemNamespaceSemantics.nameKey(relativePath: path, capabilities: destinationCapabilities), facts)
+        }, uniquingKeysWith: { first, _ in first })
         self.libraryContent = libraryContent
         self.policy = policy
         self.calendar = calendar

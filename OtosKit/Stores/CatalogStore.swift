@@ -10206,40 +10206,25 @@ extension CatalogStore {
         }
     }
 
-    func activeSourceEraseOperations(lane: CatalogReadLane) async throws -> [ActiveSourceEraseOperation] {
-        try await reader(for: lane).readFreeingConnection { db in
-            try Self.fetchAllActiveSourceErases(db: db)
+    /// Takes a file a card erase found gone out of the catalog: its row in one durable
+    /// transaction, with its derived images after. The erase is the proof of deletion
+    /// (ADR 0008), so the catalog follows the card as each file goes rather than waiting for
+    /// a rescan the user's Eject usually cancels. A root that is no longer registered has no
+    /// row to remove.
+    func recordSourceFileErased(_ relativePath: MediaRelativePath, in rootPath: LibraryRootPath) async throws {
+        guard let rootState = roots[rootPath] else {
+            return
         }
-    }
-
-    func beginSourceEraseOperation(_ operation: ActiveSourceEraseOperation) async throws {
         let dbWriter = try database()
-        try writeJournal(dbWriter) { db in
-            try Self.insertActiveSourceErase(operation, db: db)
-        }
-    }
-
-    /// Settles an erase whose file the source no longer holds: the journal row and the
-    /// item's catalog row go in one durable transaction, with its derived images after.
-    /// The erase is the proof of deletion (ADR 0008), so the catalog follows the card as
-    /// each file goes rather than waiting for a rescan the user's Eject usually cancels.
-    /// A root that is no longer registered has no row to remove; its journal still clears.
-    func recordSourceFileErased(_ operation: ActiveSourceEraseOperation) async throws {
-        let dbWriter = try database()
-        let rootState = roots[operation.sourceRootPath]
         let derivedFolder = derivedFolder
-        let erased = try writeJournal(dbWriter) { db -> (paths: [String], removal: DerivedRemoval)? in
-            try Self.deleteActiveSourceErase(key: operation.key, db: db)
-            guard let rootState else {
-                return nil
-            }
+        let erased = try Self.writeWithJournalDurability(dbWriter) { db -> (paths: [String], removal: DerivedRemoval)? in
             let target = try Self.catalogedFileDeletionTarget(
-                relativePath: operation.sourceRelativePath,
+                relativePath: relativePath,
                 rootRowID: rootState.rowID,
                 db: db
             )
             let removed = try Self.purgeGonePath(
-                relativePath: operation.sourceRelativePath,
+                relativePath: relativePath,
                 rootRowID: rootState.rowID,
                 capabilities: rootState.capabilities,
                 db: db
@@ -10255,11 +10240,11 @@ extension CatalogStore {
         }
         let derivedImagePaths = erased.paths
         OtosLog.catalog.noticeOperation("import.erase.catalog", phase: "removed", fields: [
-            "rootPath": operation.sourceRootPath.rawValue,
-            "relativePath": operation.sourceRelativePath.rawValue,
+            "rootPath": rootPath.rawValue,
+            "relativePath": relativePath.rawValue,
             "derivedImages": "\(derivedImagePaths.count)",
         ])
-        bumpNamespaceRevision(for: operation.sourceRootPath)
+        bumpNamespaceRevision(for: rootPath)
         // The erased file's row and its companion went (`purgeGonePath`); the Live Photo
         // partner it leaves is not named.
         notifyCatalogChanged(.changed(.presence))

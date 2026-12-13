@@ -3931,6 +3931,12 @@ nonisolated enum CatalogSchema {
         """,
     ]
 
+    /// v93 (ADR 0026): a card erase is never resumed, so it keeps no journal. A row an earlier
+    /// build left goes with the table; its file stays on the card.
+    static let noEraseJournalMigrationIdentifier = "v93_no_erase_journal"
+
+    static let noEraseJournalStatement = "DROP TABLE active_source_erase"
+
     /// v90, and how many recipes it took back (`op=catalog.migration.exposureRange`).
     static func migrateToExposureRange(_ db: Database) throws {
         try db.execute(sql: exposureRangeStatement)

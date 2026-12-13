@@ -27,7 +27,7 @@ decision serves ARC-046, ARC-057 and APP-032.
   the plan and never grows by enumerating the volume.
 - Bad: a source with unread rows waits for enrichment before it is offered.
 - Failure modes: a genuine I/O read failure stays non-terminal; an erase that cannot prove
-  deletion keeps the row and its journal entry for the next attempt.
+  deletion keeps the row and the file.
 
 ### Name from the filesystem modification date before enrichment has read the file
 
@@ -133,15 +133,23 @@ because a batch landing mid-build is not replayed by the catalog-change wake.
 
 The catalog follows the card as each file is erased. `SourceEraser` reporting a file
 deleted, or already gone, is proof of its deletion (ADR 0008), so its catalog row —
-media or companion, with its companions re-paired — and its derived images go in the
-same durable write that clears its `active_source_erase` journal entry
-(`CatalogStore.recordSourceFileErased`, sharing `purgeGonePath` with filesystem-event
-reconciliation). Recovery settles both together. Because `.alreadyGone` now removes
+media or companion, with its companions re-paired — and its derived images go in one
+durable write (`CatalogStore.recordSourceFileErased`, sharing `purgeGonePath` with
+filesystem-event reconciliation). Because `.alreadyGone` now removes
 overlay, it needs proof: the card's root is a mounted directory and the path answers
 `ENOENT`. An unmounted card or any other `lstat` error is a failed erase, which keeps
-the row and the journal entry for the next attempt. Leaving the rows to a rescan was the
+the row. Leaving the rows to a rescan was the
 earlier arrangement: the rescan was deferred behind the erase lease and usually lost
 the race with Eject, so the card's next attachment showed files it no longer held.
+
+An erase is never resumed. One that failed, was cancelled or was cut off by a quit ends with
+its run, and what it did not delete stays on the card, where the next plan shows it as
+imported and the user can erase again. The earlier arrangement journaled each erase
+(`active_source_erase`) and deleted every leftover at the next launch by its path alone: a
+camera reuses its file names, so by then the path could hold a photo no library had, and a
+test reproduced its loss. Checking the file's facts before resuming was rejected: nobody asks
+for a card to be erased at a launch, so the safe resumption is none. Schema v93 drops the
+journal.
 
 Source deletion has exactly one implementation. `SourceEraser` is it, every
 caller routes through it, and it refuses fixed library roots. The previous
@@ -160,8 +168,7 @@ a busy root from an absent one. It now returns a typed result that can.
 A source plan can wait on enrichment, bounded on removable volumes because their bytes are
 always local. Erase is the one permanent deletion of media Otos performs outside Trash
 (ADR 0022), and only through `SourceEraser`; unknown files on a card are never touched. An
-erased file's row, companions and derived images leave the catalog in the write that clears its
-journal entry, so recovery settles both together.
+erased file's row, companions and derived images leave the catalog in one write as it goes.
 
 ## Confirmation
 
@@ -184,5 +191,5 @@ or if Otos stops erasing cards; either needs a superseding ADR and changed ARC-0
 
 Naming from an unread mtime would bring back the duplicate copies recorded above, so a reversal
 of the naming rule means a different dedupe key, designed in a superseding ADR. Removing card
-Erase deletes `SourceEraser`, the `EraseManifest`, the `active_source_erase` journal and the
+Erase deletes `SourceEraser`, the `EraseManifest` and the
 erase outcome UI, and retires APP-032.

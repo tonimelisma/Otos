@@ -55,48 +55,6 @@ nonisolated struct LandedImport {
 }
 
 extension CatalogStore {
-    nonisolated static func insertActiveSourceErase(_ operation: ActiveSourceEraseOperation, db: Database) throws {
-        try db.execute(sql: ImportJournalSQL.writeEraseSQL, arguments: [
-            operation.key.rawValue,
-            operation.sourceKind.rawValue,
-            operation.sourceDeviceIdentity,
-            operation.sourceRootPath.rawValue,
-            operation.sourceRelativePath.rawValue,
-            operation.sourceByteSize,
-            operation.updatedAt.timeIntervalSince1970,
-        ])
-    }
-
-    nonisolated static func deleteActiveSourceErase(key: ActiveSourceEraseKey, db: Database) throws {
-        try db.execute(sql: ImportJournalSQL.deleteEraseSQL, arguments: [key.rawValue])
-    }
-
-    /// A row whose source kind this build does not know is kept and reported, never
-    /// read as some other kind: an erase acts on the source it names.
-    nonisolated static func fetchAllActiveSourceErases(db: Database) throws -> [ActiveSourceEraseOperation] {
-        try Row.fetchAll(db, sql: ImportJournalSQL.erasesSQL).compactMap { row in
-            let key = ActiveSourceEraseKey(rawValue: row["operation_key"])
-            guard let kind = LibraryRootKind(rawValue: row["source_kind"]) else {
-                OtosLog.catalog.faultOperation("import.erase.journal", phase: "unknownSourceKind", fields: [
-                    "key": key.rawValue,
-                    "sourceKind": row["source_kind"] ?? "",
-                ])
-                return nil
-            }
-            return ActiveSourceEraseOperation(
-                key: key,
-                sourceKind: kind,
-                sourceDeviceIdentity: row["source_device_identity"],
-                sourceRootPath: LibraryRootPath(rawValue: row["source_root_path"]),
-                sourceRelativePath: MediaRelativePath(rawValue: row["source_relative_path"]),
-                sourceByteSize: row["source_byte_size"],
-                updatedAt: Date(timeIntervalSince1970: row["updated_at"])
-            )
-        }
-    }
-}
-
-extension CatalogStore {
     static func insertActiveFileOperation(_ operation: ActiveFileOperation, db: Database) throws {
         try db.execute(
             sql: ImportJournalSQL.insertOperationSQL,
@@ -327,23 +285,12 @@ extension CatalogStore {
 
 /// Import journal SQL guide (ADR 0002)
 ///
-/// The statements of the file-operation journals: `active_file_operation` (an import's or
-/// export's copies, with the staging of their companions) and `active_source_erase` (a card
-/// Erase), which let interrupted work recover at launch. The rows an import settles are
+/// The statements of the file-operation journal, `active_file_operation` (an import's or
+/// export's copies, with the staging of their companions), which lets interrupted work
+/// recover at launch. The rows an import settles are
 /// `AssetRowSQL`'s. `CatalogStore` owns when each runs; this enum owns only the text.
 nonisolated enum ImportJournalSQL {
     static let setPhaseSQL = "UPDATE active_file_operation SET phase = ?, updated_at = ? WHERE operation_key = ?"
-
-    static let writeEraseSQL = """
-    INSERT OR REPLACE INTO active_source_erase
-        (operation_key, source_kind, source_device_identity, source_root_path,
-         source_relative_path, source_byte_size, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-    """
-
-    static let deleteEraseSQL = "DELETE FROM active_source_erase WHERE operation_key = ?"
-
-    static let erasesSQL = "SELECT * FROM active_source_erase ORDER BY operation_key"
 
     static let insertOperationSQL = """
     INSERT INTO active_file_operation (
@@ -376,9 +323,6 @@ nonisolated enum ImportJournalSQL {
 
     static let operationsSQL = "SELECT * FROM active_file_operation ORDER BY updated_at"
 
-    /// Points `table`'s journal rows that name a source root (bound: new, then old) at its new
-    /// path. `table` is `active_file_operation` or `active_source_erase`.
-    static func moveSourceRootSQL(in table: String) -> String {
-        "UPDATE \(table) SET source_root_path = ? WHERE source_root_path = ?"
-    }
+    /// Points the journal rows that name a source root (bound: new, then old) at its new path.
+    static let moveSourceRootSQL = "UPDATE active_file_operation SET source_root_path = ? WHERE source_root_path = ?"
 }

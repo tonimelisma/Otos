@@ -127,7 +127,7 @@ nonisolated enum MediaOperationGateway {
         let rows = try Row.fetchAll(
             db,
             sql: """
-            SELECT relative_path, byte_size, content_modified_at_unix
+            SELECT relative_path, byte_size, content_modified_at_unix, import_source_relative_path
             FROM media_asset
             WHERE library_root_id = ?
             """,
@@ -136,10 +136,12 @@ nonisolated enum MediaOperationGateway {
         for row in rows {
             let relative = MediaRelativePath(rawValue: row["relative_path"])
             let modified: Double? = row["content_modified_at_unix"]
+            let importedFrom: String? = row["import_source_relative_path"]
             occupants[relative] = DestinationOccupantFacts(
                 relativePath: relative,
                 byteSize: row["byte_size"],
-                contentModifiedAt: modified.map(Date.init(timeIntervalSince1970:))
+                contentModifiedAt: modified.map(Date.init(timeIntervalSince1970:)),
+                importedFrom: importedFrom.map(MediaRelativePath.init(rawValue:))
             )
         }
         return occupants

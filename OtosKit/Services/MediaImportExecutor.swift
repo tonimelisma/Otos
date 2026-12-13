@@ -16,19 +16,11 @@ nonisolated enum SourceEraseOutcome: Equatable, Sendable {
     case refused
     /// Present and permitted, and the delete did not succeed.
     case failed
-
-    /// Whether the source no longer holds the file.
-    var isSettled: Bool {
-        switch self {
-        case .deleted, .alreadyGone: true
-        case .refused, .failed: false
-        }
-    }
 }
 
 /// The sole owner of destructive source deletion, in fact and not only in a
-/// comment: import execution, the erase sweep, and journal recovery all route
-/// here, and none of them implements a second delete. Library roots are
+/// comment: a landed entry's erase and the erase sweep both route here, and
+/// neither implements a second delete. Library roots are
 /// read-only, so there is exactly one place that decides it.
 /// Frees cached camera bytes once an item is durably in the library.
 ///
@@ -803,21 +795,6 @@ actor MediaImportExecutor: ImportExecuting {
         var logged = 0
         for candidate in candidates {
             guard !cancelFlag.isCancelled else { break }
-            let journal = ActiveSourceEraseOperation(
-                key: .make(),
-                sourceKind: context.sourceKind,
-                sourceDeviceIdentity: context.sourceDeviceIdentity,
-                sourceRootPath: sourceRoot,
-                sourceRelativePath: candidate.relativePath,
-                sourceByteSize: candidate.byteSize,
-                updatedAt: Date()
-            )
-            do {
-                try await store.beginSourceEraseOperation(journal)
-            } catch {
-                failed += 1
-                continue
-            }
             let result = await eraseSourceFile(
                 candidate: candidate,
                 sourceRoot: sourceRoot,
@@ -840,10 +817,10 @@ actor MediaImportExecutor: ImportExecuting {
                     ])
                     logged += 1
                 }
-                await ImportStaging.recordErased(journal, store: store)
+                await recordErased(candidate.relativePath, in: sourceRoot)
             case .alreadyGone:
                 skipped += 1
-                await ImportStaging.recordErased(journal, store: store)
+                await recordErased(candidate.relativePath, in: sourceRoot)
             case .refused, .failed:
                 failed += 1
             }
@@ -892,11 +869,9 @@ actor MediaImportExecutor: ImportExecuting {
     }
 
     /// Erases one landed entry's source as soon as it settled (ADR 0027), under the
-    /// card's namespace lease and journaled exactly as the sweep journals, so a crash
-    /// between the two is recovered. A card another owner holds keeps the file; the
-    /// end-of-run sweep tries again under its own lease.
-    /// Returns what the erase did, or `nil` when it was not attempted: another owner held
-    /// the card, or the journal could not record it.
+    /// card's namespace lease. A card another owner holds keeps the file; the end-of-run
+    /// sweep tries again under its own lease.
+    /// Returns what the erase did, or `nil` when another owner held the card.
     private func eraseLandedSource(
         _ entry: MediaOperationPlanEntry,
         context: EntryExecutionContext
@@ -911,48 +886,41 @@ actor MediaImportExecutor: ImportExecuting {
             ])
             return nil
         }
-        let journal = ActiveSourceEraseOperation(
-            key: .make(),
+        let outcome = await eraseSourceFile(
+            candidate: EraseManifestEntry(
+                relativePath: entry.source.relativePath,
+                byteSize: entry.source.byteSize,
+                fileClass: .classify(relativePath: entry.source.relativePath)
+            ),
+            sourceRoot: sourceRoot,
             sourceKind: context.sourceKind,
-            sourceDeviceIdentity: context.sourceDeviceIdentity,
-            sourceRootPath: sourceRoot,
-            sourceRelativePath: entry.source.relativePath,
-            sourceByteSize: entry.source.byteSize,
-            updatedAt: Date()
+            sourceDeviceIdentity: context.sourceDeviceIdentity
         )
-        let outcome: SourceEraseOutcome?
-        do {
-            try await store.beginSourceEraseOperation(journal)
-            let erased = await eraseSourceFile(
-                candidate: EraseManifestEntry(
-                    relativePath: entry.source.relativePath,
-                    byteSize: entry.source.byteSize,
-                    fileClass: .classify(relativePath: entry.source.relativePath)
-                ),
-                sourceRoot: sourceRoot,
-                sourceKind: context.sourceKind,
-                sourceDeviceIdentity: context.sourceDeviceIdentity
-            )
-            switch erased {
-            case .deleted, .alreadyGone:
-                await ImportStaging.recordErased(journal, store: store)
-            case .refused, .failed:
-                OtosLog.mediaIO.errorOperation("import.erase", phase: "landedNotErased", fields: [
-                    "run": context.runID,
-                    "relativePath": entry.source.relativePath.rawValue,
-                ])
-            }
-            outcome = erased
-        } catch {
-            OtosLog.mediaIO.errorOperation("import.erase", phase: "landedJournalFailed", fields: [
+        switch outcome {
+        case .deleted, .alreadyGone:
+            await recordErased(entry.source.relativePath, in: sourceRoot)
+        case .refused, .failed:
+            OtosLog.mediaIO.errorOperation("import.erase", phase: "landedNotErased", fields: [
                 "run": context.runID,
                 "relativePath": entry.source.relativePath.rawValue,
-                "error": String(describing: error),
             ])
-            outcome = nil
         }
         _ = await store.releaseNamespaceMutationLease(lease)
         return outcome
+    }
+
+    /// Takes an erased file out of the catalog. A failed write is logged; the card's next
+    /// scan finds the file gone and removes the row.
+    private func recordErased(_ relativePath: MediaRelativePath, in sourceRoot: LibraryRootPath) async {
+        do {
+            try await store.recordSourceFileErased(relativePath, in: sourceRoot)
+        } catch {
+            OtosLog.catalog.errorOperation("import.erase.catalog", phase: "removeFailed", fields: [
+                "rootPath": sourceRoot.rawValue,
+                "relativePath": relativePath.rawValue,
+                "error": String(describing: error),
+            ])
+        }
     }
 
     /// Validates containment, then delegates to `SourceEraser`, the one deletion path,
@@ -2024,19 +1992,5 @@ nonisolated enum ImportStaging {
             }
         }
         return allGone
-    }
-
-    /// Records that an erased file is gone: its journal row and its catalog row clear
-    /// together. A failed write is logged; the journal row is found again at startup,
-    /// where the file is already gone and both settle.
-    static func recordErased(_ operation: ActiveSourceEraseOperation, store: CatalogStore) async {
-        do {
-            try await store.recordSourceFileErased(operation)
-        } catch {
-            OtosLog.catalog.errorOperation("import.erase.journal", phase: "completeFailed", fields: [
-                "key": operation.key.rawValue,
-                "error": String(describing: error),
-            ])
-        }
     }
 }

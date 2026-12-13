@@ -19,14 +19,23 @@
     @Suite(.testScope, .serialized)
     struct CatalogMigrationCostTests {
         /// The newest migration, and the statements that put a catalog it migrated back to the
-        /// schema before it: v92 only recreates one trigger, so the v82 trigger comes back and
-        /// its record goes. The pass recreates a trigger whatever the catalog holds.
-        static let newest = CatalogSchema.personTagsMigrationIdentifier
+        /// schema before it: v93 only drops the card-erase journal, so the empty table comes back
+        /// and its record goes.
+        static let newest = CatalogSchema.noEraseJournalMigrationIdentifier
 
         static func schemaBeforeNewest() throws -> [String] {
             [
-                "DROP TRIGGER person_deleted_opens_faces",
-                CatalogSchema.personDeletionOpensFacesStatements[0],
+                """
+                CREATE TABLE active_source_erase (
+                    operation_key TEXT PRIMARY KEY NOT NULL,
+                    source_kind TEXT NOT NULL,
+                    source_device_identity TEXT,
+                    source_root_path TEXT NOT NULL,
+                    source_relative_path TEXT NOT NULL,
+                    source_byte_size INTEGER,
+                    updated_at DOUBLE NOT NULL
+                )
+                """,
                 "DELETE FROM grdb_migrations WHERE identifier = '\(newest)'",
             ]
         }
