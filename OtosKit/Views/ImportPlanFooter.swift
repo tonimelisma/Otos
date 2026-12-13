@@ -59,10 +59,10 @@ struct ImportPlanFooter: View {
     }
 
     /// The primary button's fully-derived render intent: title, enabled
-    /// state, default-keyboard-shortcut eligibility, and destructive tint —
+    /// state, and destructive tint —
     /// computed once here and consumed by every `primaryAction` case in
     /// `primaryButton`, rather than each case independently re-deriving its
-    /// own title/shortcut/tint. One owner forces every case through the same
+    /// own title/tint. One owner forces every case through the same
     /// derivation, so no case can ignore `drawn.primaryEnabled` and render a
     /// live button in the cancelling state (`primaryEnabled: false`). A pure
     /// value type — not a rendered SwiftUI view — lets tests cover the
@@ -75,18 +75,15 @@ struct ImportPlanFooter: View {
         /// no act, and the act zone renders nothing at all.
         let title: String
         let isEnabled: Bool
-        let isDefault: Bool
         let isDestructive: Bool
     }
 
     nonisolated static func renderedPrimary(for drawn: ImportBarDrawnState) -> RenderedPrimary {
         let title: String
-        var isDefault = true
         var isDestructive = false
         switch drawn.primaryAction {
         case .none:
             title = ""
-            isDefault = false
         case .importNewItems:
             title = "Import"
         case .ejectCard:
@@ -96,14 +93,12 @@ struct ImportPlanFooter: View {
             isDestructive = true
         case .cancel:
             title = "Cancel"
-            isDefault = false
         case .tryAgain:
             title = "Try Again"
         }
         return RenderedPrimary(
             title: title,
             isEnabled: drawn.primaryEnabled,
-            isDefault: isDefault,
             isDestructive: isDestructive
         )
     }
@@ -399,10 +394,11 @@ struct ImportPlanFooter: View {
         }
     }
 
+    /// No keyboard shortcut (DES-052): the bar stays under the grid, the loupe and the edit
+    /// panel, where Return and Escape belong to the photos. Tab and Space press the button.
     private func styledPrimary(_ content: some View, hint: String? = nil) -> some View {
         let styled = content
             .buttonStyle(.borderedProminent)
-            .keyboardShortcut(renderedPrimary.isDefault ? .defaultAction : .cancelAction)
             .frame(height: 30)
         return Group {
             if let hint {

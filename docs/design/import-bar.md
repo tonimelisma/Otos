@@ -155,7 +155,7 @@ act* is drawn only here, to mark the zone.
   Row 1: destination pop-up button. Row 2: `Eject the card`, `Erase the card`.
   Above row 1, a 12 pt slot for state A's small linear track; every other state
   holds it blank, so the rows never move when the plan lands (DES-053).
-- **The act** — one prominent 30 pt push button, Return default (DES-052).
+- **The act** — one prominent 30 pt push button, with no Return or Escape equivalent (DES-052).
 
 Both checkboxes take their initial value from the Settings → Import preferences
 each time the surface appears for a source; changing one applies to this run only
@@ -611,7 +611,7 @@ the controls' subject does not exist (DES-053 exception).
 
 Where: `.library(card)`, or the run's batch row — the bar and its Cancel are on both.
 
-1. `Cancel` (or Escape). No confirmation: copies are additive, originals read-only.
+1. `Cancel`. No confirmation: copies are additive, originals read-only.
 2. **E, cancelling** — `Stopping…` / `Finishing the current item`. Indicator stays determinate and moving; button disabled.
 3. **F, Stopped** — `Stopped — 12 of 42 items copied` / `They’re in Summer Photos`. Never auto-dismisses. The partial batch remains a real batch in the sidebar; selecting it shows the 12 under the same bar.
 4. The bar offers `Import` for what is left, once the re-plan has counted it. Pressing it creates a *second* batch. Nothing is duplicated.
@@ -686,8 +686,8 @@ checkmark scales from 0.6 with overshoot (DES-073). All of it becomes a 0.15 s c
 
 ## Accessibility
 
-Tab order left to right: destination pop-up, eject, erase, primary button. Return
-imports; Escape cancels during E. L1 is a live region announced on state change
+Tab order left to right: destination pop-up, eject, erase, primary button,
+which Space presses; Return and Escape never act on the bar. L1 is a live region announced on state change
 only (DES-083). The determinate indicator exposes value and total, never a
 synthesized percentage. Every measured contrast pair for this surface is recorded
 in `hig-validation.md`.

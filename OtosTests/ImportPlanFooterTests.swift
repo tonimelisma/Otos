@@ -1,12 +1,13 @@
-import Foundation
+import AppKit
 @testable import OtosKit
+import SwiftUI
 import Testing
 
 /// `RenderedPrimary` is the render-intent seam that puts the renderer under test,
 /// not only the mapper: covering `ImportBarPresentation` alone cannot catch a
 /// `primaryAction` case in `ImportPlanFooter` that forgets `.disabled` and renders a
 /// live button. These tests assert what the renderer actually derives —
-/// title, enabled state, default-shortcut eligibility, destructive tint — as
+/// title, enabled state, destructive tint — as
 /// a pure value, not a rendered SwiftUI view.
 struct ImportPlanFooterRenderedPrimaryTests {
     private static func drawn(
@@ -50,15 +51,88 @@ struct ImportPlanFooterRenderedPrimaryTests {
     }
 
     // Validates: APP-029
-    /// Only Erase is tinted destructive, and every action but Cancel is the default one.
-    @Test func onlyEraseIsDestructiveAndOnlyCancelIsNotDefault() {
+    /// Only Erase is tinted destructive.
+    @Test func onlyEraseIsDestructive() {
         for action in Self.allActions {
             let rendered = ImportPlanFooter.renderedPrimary(for: Self.drawn(
                 primaryAction: action,
                 primaryEnabled: true
             ))
             #expect(rendered.isDestructive == (action == .eraseItems(count: 3)), "\(action) destructive")
-            #expect(rendered.isDefault == (action != .cancel), "\(action) default")
+        }
+    }
+}
+
+extension AppKitWindowTests {
+    @MainActor
+    struct ImportBarKeyTests {
+        private static let summary = MediaOperationPlanTotals(
+            copyCount: 2, skipCount: 0, blockedCount: 0, companionCopyCount: 0, copyBytes: 10
+        )
+
+        /// The acts of a bar drawing `state` that Return and Escape fire in its window.
+        private static func acts(pressingKeysOver state: MediaOperationSourceState) -> [String] {
+            var acts: [String] = []
+            let footer = ImportPlanFooter(
+                presentation: MediaOperationSourcePresentation(
+                    sourcePath: LibraryRootPath(rawValue: "/Volumes/CAMERA"),
+                    sourceKind: .removableVolume,
+                    destinationPath: LibraryRootPath(rawValue: "/tmp/library"),
+                    destinationDisplayName: "Pictures",
+                    state: state,
+                    importRequested: false,
+                    attachToReadyMs: nil,
+                    runBatchID: nil,
+                    copiedJustNow: nil,
+                    isFullyClean: nil,
+                    stopReason: nil,
+                    plannedCount: nil,
+                    destinationAvailableBytes: nil,
+                    sessionPreferences: .default,
+                    incompleteItems: [],
+                    eraseOutcome: nil
+                ),
+                fixedLibraries: [],
+                sourceDisplayName: "CAMERA",
+                isCancelling: false,
+                importPreferences: .default,
+                setDestination: { _ in },
+                queueImport: { acts.append("import") },
+                cancelImport: { acts.append("cancel") },
+                ejectCard: { acts.append("eject") },
+                retryPlanning: { acts.append("retry") },
+                revealAttentionItems: nil,
+                sessionPreferences: nil,
+                setSessionPreferences: nil
+            )
+            let host = NSHostingView(rootView: footer)
+            let window = orderedInTestWindow(width: 900, height: 100, contentView: host)
+            defer { window.close() }
+            host.layoutSubtreeIfNeeded()
+            for (characters, keyCode) in [("\r", UInt16(36)), ("\u{1b}", UInt16(53))] {
+                guard let event = NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                    windowNumber: window.windowNumber, context: nil, characters: characters,
+                    charactersIgnoringModifiers: characters, isARepeat: false, keyCode: keyCode
+                ) else {
+                    Issue.record("no key event")
+                    continue
+                }
+                _ = window.performKeyEquivalent(with: event)
+            }
+            return acts
+        }
+
+        // Validates: APP-029
+        /// The bar stays under the photos while the user works in them, so a Return meant for
+        /// the grid, a crop or a field never starts, retries or erases, and an Escape never
+        /// cancels: its act is pressed on purpose, by a click or with the button focused.
+        @Test func returnAndEscapeNeverActOnTheImportBar() {
+            #expect(Self.acts(pressingKeysOver: .ready(summary: Self.summary, generation: 1, skippedPackageCount: 0)).isEmpty)
+            #expect(Self.acts(pressingKeysOver: .planningFailed(reason: .destinationUnavailable)).isEmpty)
+            #expect(Self.acts(pressingKeysOver: .executing(progress: MediaOperationProgress(
+                completedCount: 1, totalCount: 2, completedBytes: 5, totalBytes: 10, elapsedMs: 0
+            ))).isEmpty)
         }
     }
 }
