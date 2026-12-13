@@ -20,6 +20,16 @@ nonisolated enum CopyfileTransfer {
         let completedBytes: Int64
     }
 
+    /// Which side of a copy failed, for the log. copyfile reports a refused write of the
+    /// data, or of an attribute, through the status callback; a read that fails, like a file
+    /// that will not open, ends the copy with no callback (`copyfile_data` in Apple's
+    /// published copyfile.c).
+    private enum FailedSide: String, Sendable {
+        case writing
+        case attributes
+        case readingOrOpening
+    }
+
     /// The queue every blocking copy runs on. A copy holds its thread for as long as the
     /// volume takes — seconds for a card's video — so it never runs on the cooperative pool:
     /// that pool is one thread per core, and an import's eight copies on it took every
@@ -74,6 +84,12 @@ nonisolated enum CopyfileTransfer {
             // The failed step's own errno, read in the callback where copyfile set it; a
             // quit leaves it as it was, but nothing between that callback and here owns it.
             let code = context.failedErrno ?? errno
+            OtosLog.mediaIO.errorOperation("mediaOperation.transfer", phase: "failed", fields: [
+                "errno": "\(code)",
+                "side": context.failedSide?.rawValue ?? FailedSide.readingOrOpening.rawValue,
+                "copiedBytes": "\(copiedBytes(state))",
+                "path": source.path(percentEncoded: false),
+            ])
             removePartialCopy(at: destination)
             return .failed(errno: code)
         }
@@ -117,6 +133,7 @@ nonisolated enum CopyfileTransfer {
                 return COPYFILE_QUIT
             case .fail:
                 context.failedErrno = errno
+                context.failedSide = what == COPYFILE_COPY_DATA ? .writing : .attributes
                 return COPYFILE_QUIT
             case .proceed:
                 if what == COPYFILE_COPY_DATA, stage == COPYFILE_PROGRESS {
@@ -158,6 +175,7 @@ nonisolated enum CopyfileTransfer {
         let shouldContinue: @Sendable () -> Bool
         private let cancelledFlag = Mutex(false)
         private let failedErrnoValue = Mutex<Int32?>(nil)
+        private let failedSideValue = Mutex<FailedSide?>(nil)
         var cancelled: Bool {
             get { cancelledFlag.withLock { $0 } }
             set { cancelledFlag.withLock { $0 = newValue } }
@@ -167,6 +185,12 @@ nonisolated enum CopyfileTransfer {
         var failedErrno: Int32? {
             get { failedErrnoValue.withLock { $0 } }
             set { failedErrnoValue.withLock { $0 = newValue } }
+        }
+
+        /// The side the failed step was on, when the callback reported one.
+        var failedSide: FailedSide? {
+            get { failedSideValue.withLock { $0 } }
+            set { failedSideValue.withLock { $0 = newValue } }
         }
 
         init(

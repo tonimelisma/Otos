@@ -179,7 +179,7 @@ one of those seven.
 | 8 | `executing` | **E · Working** | ✅ |
 | 9 | cancel requested, still winding down | E, cancelling variant | folds into E |
 | 10 | `completed`, clean | **F · Done** | ✅ |
-| 11 | `completed` with failures or skips | F, incomplete variant — its `Show them` reveal selects the items that did not land, in the card's grid | folds into F |
+| 11 | `completed` with failures or skips | F, incomplete variant — its `Show them` reveal selects the items that did not land, in the card's grid, and `Try Again` copies them | folds into F |
 | 12 | `failed` — a run the user started ended in failure | **G · Failed** | ✅ actionable |
 | 12a | `planningFailed` — no plan could be made, nothing was attempted | G, planning variant: `Couldn’t prepare the import` | folds into G |
 | 13 | `executionUnavailable` | treated as C or D by its totals; the build condition is never shown (DES-039) | no |
@@ -396,13 +396,16 @@ screen, and it is the only "show" the bar offers. It is offered on the card's ro
 on the batch row those items are not in the grid, so the bar states the clause there
 without the reveal, and the card's row — one click away — reveals them.
 
-F-incomplete's act zone is empty: the reveal is the one useful act, and eject and
-erase wait for the card's next plan. That is DES-053's stated exception ("a control
-whose subject no longer exists may be omitted") applied to an act with nothing left
-to decide. The surface's height and the zone's
-width do not change (DES-018), so nothing shifts when the act disappears; and
-DES-052 is an upper bound, not a quota — zero prominent buttons is a legitimate
-answer for a state that is pure report.
+**F · Incomplete.** The run tried every item, tried the failed ones a second time once
+the rest were done, and some still could not be copied. L1 `697 of 698 items copied` with
+the attention badge · L3 `1 item couldn’t be copied · Show them`. The act is **`Try
+Again`**: it runs the import again for what is left, in the *same* batch, because it is the
+same import (ADR 0086). It is disabled until the re-plan says what can be copied, and held
+like `Import` once pressed. The message stays until that run starts: the re-plan would
+otherwise draw the photo as an ordinary `1 new item` and the failure would be gone before
+anyone read it. No choices are drawn. When the re-plan has nothing left to copy (a sidecar
+whose photo is already in the library) the act zone is empty, DES-053's stated exception:
+the surface's height and the zone's width do not change (DES-018).
 
 **Erase-only run.** Reached by checking `Erase the card` in attached-F, or from a card
 that was already fully imported. Deletion with no copies is the one uncommon,
@@ -622,6 +625,7 @@ Where: `.library(card)`, or the run's batch row — the bar and its Cancel are o
 2. **G** — `Couldn’t finish the import` / `Summer Photos isn’t available · 12 items were copied before it stopped`. Primary `Try Again`. Never auto-dismisses.
 3. If instead the card is pulled, its row is gone and the bar with it; the selection resolves through the ordinary default. The batch row remains, holding the 12 that landed. Nothing already copied is lost.
 4. `Try Again` re-plans against what is now reachable.
+5. A single file that fails is none of this: the run goes on, tries that file again at the end, and usually nobody hears of it. If it fails again, **F, Incomplete** — `697 of 698 items copied` / ⚠ `1 item couldn’t be copied · Show them`, primary `Try Again`, which adds it to the *same* batch.
 
 ### J10 · Looking away mid-import
 

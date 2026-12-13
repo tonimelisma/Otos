@@ -1326,6 +1326,186 @@ struct ImportExecutionProgressTests {
         #expect(tally.publishedCount == MediaImportExecutor.workerCount)
     }
 
+    // MARK: - A copy that fails is tried again in its own run
+
+    /// Refuses the copies of chosen files a set number of times, as a library volume that
+    /// timed out does, and records every copy asked for.
+    private final class FlakyTransfer: Sendable {
+        private let state: Mutex<(refusals: [String: Int], asked: [String])>
+
+        init(refusing refusals: [String: Int]) {
+            state = Mutex((refusals, []))
+        }
+
+        var asked: [String] {
+            state.withLock(\.asked)
+        }
+
+        func copy(
+            from source: URL,
+            to destination: URL,
+            onProgress: @escaping @Sendable (CopyfileTransfer.Progress) -> Void,
+            shouldContinue: @escaping @Sendable () -> Bool
+        ) -> CopyfileTransfer.Outcome {
+            let name = source.lastPathComponent
+            let refuses = state.withLock { state in
+                state.asked.append(name)
+                guard let left = state.refusals[name], left > 0 else { return false }
+                state.refusals[name] = left - 1
+                return true
+            }
+            guard refuses else {
+                return CopyfileTransfer.copy(from: source, to: destination, onProgress: onProgress, shouldContinue: shouldContinue)
+            }
+            onProgress(CopyfileTransfer.Progress(completedBytes: 512))
+            return .failed(errno: ETIMEDOUT)
+        }
+    }
+
+    private func executeRun(
+        _ fixture: CardFixture,
+        plan: MediaOperationPlan? = nil,
+        batch: ImportBatchID,
+        deleteSourceRequested: Bool = false,
+        transfer: FlakyTransfer,
+        onProgress: @escaping @Sendable (MediaOperationProgress) -> Void = { _ in }
+    ) async -> MediaImportExecutionResult {
+        await MediaImportExecutor(store: fixture.store, volumeCapacity: { _ in nil }, transfer: transfer.copy).execute(
+            plan: plan ?? fixture.plan,
+            batch: batch,
+            sourceKind: .removableVolume,
+            sourceDeviceIdentity: .volume(uuid: "retry"),
+            deleteSourceRequested: deleteSourceRequested,
+            runID: UUID().uuidString,
+            onProgress: onProgress
+        )
+    }
+
+    // Validates: ARC-048
+    /// A copy that fails before its file is in the library waits for every other file, then
+    /// is tried again in the same run, so one timed-out write neither ends as a failure nor
+    /// leaves its photo for a second import. Progress never runs backwards over it, and its
+    /// source is erased only once it has landed.
+    @Test func aCopyThatFailsIsTriedAgainOnceTheOthersHaveLanded() async throws {
+        let fixture = try await makeCardFixture(count: 12, bytesEach: 1024)
+        let transfer = FlakyTransfer(refusing: ["IMG_1.jpg": 1])
+        let samples = Mutex<[MediaOperationProgress]>([])
+        let batch = ImportBatchID()
+        let result = await executeRun(fixture, batch: batch, deleteSourceRequested: true, transfer: transfer) { sample in
+            samples.withLock { $0.append(sample) }
+        }
+        guard case let .completed(tally, incompleteItems, erase?) = result else {
+            Issue.record("Expected a completed erase run, got \(result)")
+            return
+        }
+        #expect(tally.publishedCount == 12)
+        #expect(tally.failedCount == 0)
+        #expect(!tally.hasEntryFailures)
+        #expect(incompleteItems.isEmpty)
+        #expect(erase == EraseOutcome(deletedCount: 12, skippedCount: 0, failedCount: 0))
+        #expect(transfer.asked.count == 13)
+        #expect(transfer.asked.last == "IMG_1.jpg", "the others go first")
+        #expect(try await fixture.store.windowReads.importBatchAssetCount(batch) == 12)
+        let seen = samples.withLock { $0 }
+        let last = try #require(seen.last)
+        #expect(last.completedCount == 12)
+        #expect(last.completedBytes == last.totalBytes)
+        #expect(try Self.stagingLeftovers(under: fixture.destinationRoot).isEmpty)
+    }
+
+    // Validates: ARC-048
+    /// A copy that fails again is reported and never tried a third time; its photo stays on
+    /// the card, and everything else lands.
+    @Test func aCopyThatFailsTwiceIsReportedAndStaysOnTheCard() async throws {
+        let fixture = try await makeCardFixture(count: 3, bytesEach: 1024)
+        let transfer = FlakyTransfer(refusing: ["IMG_1.jpg": .max])
+        let result = await executeRun(fixture, batch: ImportBatchID(), deleteSourceRequested: true, transfer: transfer)
+        guard case let .completed(tally, incompleteItems, .some) = result else {
+            Issue.record("Expected a completed erase run, got \(result)")
+            return
+        }
+        #expect(tally.publishedCount == 2)
+        #expect(tally.failedCount == 1)
+        #expect(incompleteItems.map(\.relativePath.rawValue) == ["IMG_1.jpg"])
+        #expect(transfer.asked.count { $0 == "IMG_1.jpg" } == 2)
+        #expect(FileManager.default.fileExists(atPath: fixture.sourceRoot.appending(path: "IMG_1.jpg").path))
+        #expect(!FileManager.default.fileExists(atPath: fixture.sourceRoot.appending(path: "IMG_0.jpg").path))
+        #expect(try Self.stagingLeftovers(under: fixture.destinationRoot).isEmpty)
+    }
+
+    // Validates: ARC-048
+    /// A run the disk floor ends before the second attempts counts the copy that failed: it was
+    /// tried, unlike the entry the floor refused.
+    @Test func aRunStoppedBeforeTheSecondAttemptStillCountsTheFailure() async throws {
+        let fixture = try await makeCardFixture(count: 2, bytesEach: 1024)
+        let transfer = FlakyTransfer(refusing: ["IMG_0.jpg": 1])
+        let result = await MediaImportExecutor(
+            store: fixture.store,
+            volumeCapacity: { _ in FreeSpaceFloor.bytes + 1500 },
+            transfer: transfer.copy
+        ).execute(
+            plan: fixture.plan,
+            batch: ImportBatchID(),
+            sourceKind: .removableVolume,
+            sourceDeviceIdentity: .volume(uuid: "retry"),
+            deleteSourceRequested: false,
+            runID: UUID().uuidString
+        ) { _ in }
+        guard case let .stopped(.diskFloor, tally) = result else {
+            Issue.record("Expected the disk floor, got \(result)")
+            return
+        }
+        #expect(tally.failedCount == 1)
+        #expect(tally.publishedCount == 0)
+        #expect(transfer.asked == ["IMG_0.jpg"])
+    }
+
+    // Validates: ARC-048
+    /// A sidecar whose copy fails once takes its photo with it to the second attempt, so the
+    /// two land together.
+    @Test func aCompanionThatFailsOnceLandsWithItsPhotoOnTheSecondAttempt() async throws {
+        let fixture = try await makeCompanionFixture()
+        let transfer = FlakyTransfer(refusing: ["IMG_0.xmp": 1])
+        let result = await executeCompanionRun(fixture, transfer: transfer.copy)
+        guard case let .completed(tally, incompleteItems, .some) = result else {
+            Issue.record("Expected a completed erase run, got \(result)")
+            return
+        }
+        #expect(tally.publishedCount == 1)
+        #expect(incompleteItems.isEmpty)
+        #expect(FileManager.default.fileExists(atPath: fixture.destinationRoot.appending(path: "IMG_0.xmp").path))
+        #expect(try Self.stagingLeftovers(under: fixture.destinationRoot).isEmpty)
+    }
+
+    // Validates: ARC-044
+    /// A run that continues a batch checks the rows it added, not the rows the batch already
+    /// held, so finishing yesterday's one missing photo is a clean run.
+    @Test func aRunThatContinuesABatchCountsOnlyWhatItAdded() async throws {
+        let fixture = try await makeCardFixture(count: 3, bytesEach: 1024)
+        let batch = ImportBatchID()
+        _ = await executeRun(fixture, batch: batch, transfer: FlakyTransfer(refusing: ["IMG_1.jpg": .max]))
+        _ = try await waitForCatalogStoreState(fixture.store) { !$0.isScanning }
+        var policy = ImportPolicy.from(.default)
+        policy.destinationFolderPolicy = .none
+        policy.destinationNamePolicy = .original
+        let snapshot = try #require(await fixture.store.windowReads.importPlanningSnapshot(
+            source: CatalogPath.normalizedDirectoryPath(for: fixture.sourceRoot),
+            destination: fixture.destinationPath,
+            policy: policy,
+            generation: 2
+        ))
+        let plan = MediaTransferPlanner.buildImportPlan(snapshot: snapshot)
+        #expect(plan.totals.copyCount == 1)
+        let result = await executeRun(fixture, plan: plan, batch: batch, transfer: FlakyTransfer(refusing: [:]))
+        guard case let .completed(tally, _, _) = result else {
+            Issue.record("Expected a completed run, got \(result)")
+            return
+        }
+        #expect(tally.publishedCount == 1)
+        #expect(!tally.hasEntryFailures)
+        #expect(try await fixture.store.windowReads.importBatchAssetCount(batch) == 3)
+    }
+
     // MARK: - Companions travel only when their bytes do
 
     // Validates: ARC-048

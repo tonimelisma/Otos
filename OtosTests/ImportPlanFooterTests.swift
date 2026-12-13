@@ -32,6 +32,7 @@ struct ImportPlanFooterRenderedPrimaryTests {
         .eraseItems(count: 3),
         .cancel,
         .tryAgain,
+        .copyAgain,
     ]
 
     // Validates: APP-029

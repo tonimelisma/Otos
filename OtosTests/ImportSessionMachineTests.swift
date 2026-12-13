@@ -659,6 +659,51 @@ struct ImportSessionMachineTests {
         #expect(machine.sessions[Self.card]?.latestRunBatch == nil)
     }
 
+    // Validates: ARC-044
+    /// Photos that could not be copied belong to the import that tried them: the run that
+    /// tries them again joins its batch, and the bar stays on that batch's row. A run the
+    /// user stopped, or one that copied everything, is over, and the next has its own.
+    @Test(arguments: [true, false])
+    func aRunThatTriesFailedCopiesAgainJoinsTheirBatch(leftSomethingBehind: Bool) throws {
+        var (machine, run) = try Self.executing()
+        _ = machine.handle(.batchAssetCountRead(run.batch, count: 1))
+        let failed = MediaAssetID(libraryRootPath: Self.card, relativePath: MediaRelativePath(rawValue: "IMG_1.JPG"))
+        let settled = machine.handle(.executionFinished(
+            run.batch,
+            .completed(.tally(published: 1), incompleteItems: leftSomethingBehind ? [failed] : [], erase: nil)
+        ))
+        let rebuild = try #require(Self.builds(in: settled).first)
+        _ = machine.handle(.buildFinished(rebuild.id, Self.builtPlan(for: rebuild)))
+
+        let next = try #require(Self.executions(in: machine.handle(.importQueued(source: Self.card))).first)
+
+        #expect((next.batch == run.batch) == leftSomethingBehind)
+        #expect(machine.sessions[Self.card]?.latestRunBatch == (leftSomethingBehind ? run.batch : nil))
+    }
+
+    // Validates: ARC-044
+    /// A batch is one library's: after the destination changes, the photos go to another
+    /// library in a batch of their own.
+    @Test func aRunIntoAnotherLibraryNeverJoinsTheBatch() throws {
+        var (machine, build) = Self.attachedWithBuildRunning(
+            libraries: [Self.library(Self.libraryA), Self.library(Self.libraryB), Self.cardState()]
+        )
+        _ = machine.handle(.importQueued(source: Self.card))
+        let run = try #require(Self.executions(in: machine.handle(.buildFinished(build.id, Self.builtPlan(for: build)))).first)
+        let failed = MediaAssetID(libraryRootPath: Self.card, relativePath: MediaRelativePath(rawValue: "IMG_1.JPG"))
+        let settled = machine.handle(.executionFinished(
+            run.batch,
+            .completed(.tally(published: 1), incompleteItems: [failed], erase: nil)
+        ))
+        let forA = try #require(Self.builds(in: settled).first)
+        _ = machine.handle(.destinationPicked(Self.libraryB, source: Self.card))
+        _ = machine.handle(.importQueued(source: Self.card))
+        let rebuild = try #require(Self.builds(in: machine.handle(.buildFinished(forA.id, Self.builtPlan(for: forA)))).first)
+        #expect(rebuild.destination == Self.libraryB)
+        let next = try #require(Self.executions(in: machine.handle(.buildFinished(rebuild.id, Self.builtPlan(for: rebuild)))).first)
+        #expect(next.batch != run.batch)
+    }
+
     // MARK: Refreshes
 
     @Test func aSnapshotOlderThanAnAppliedPlanningChangeRequestsNothing() {

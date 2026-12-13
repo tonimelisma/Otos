@@ -156,6 +156,17 @@ nonisolated struct ImportSessionMachine {
         /// the library it copied into"). The batch identity is not gated: it is the run's,
         /// whatever the destination now says.
         let destination: LibraryRootPath
+
+        /// The batch the next run into `destination` continues: this run's, when it tried
+        /// every item and some could not be copied. They are the same import, finished by
+        /// `Try Again`, and what else the card has gained goes with them. A run that stopped
+        /// early, or one that copied everything, is over.
+        func batchToContinue(into destination: LibraryRootPath) -> ImportBatchID? {
+            guard destination == self.destination, stopReason == nil, !incompleteItems.isEmpty else {
+                return nil
+            }
+            return batch
+        }
     }
 
     /// The last run's failure, recorded beside `lastCompletion` rather than as a phase. A
@@ -1434,11 +1445,6 @@ nonisolated struct ImportSessionMachine {
     ) {
         guard var session = sessions[source], case .ready = session.phase else { return }
         let runID = readyContext.runID
-        OtosLog.catalog.noticeOperation(
-            "import.activity",
-            phase: "started",
-            fields: ["rootPath": source.rawValue, "run": runID]
-        )
         let plan = readyContext.plan
         let prefs = session.preferences
         // Minted here, when the run starts — a plan carries no batch — and not left to the
@@ -1446,7 +1452,18 @@ nonisolated struct ImportSessionMachine {
         // know it before execution starts, carried on the phase while executing and on the
         // recorded outcome afterward (`import-bar.md` "Where the user is standing"). Two
         // cards starting in one millisecond get two batches (`UnixMillisecondIdentity`).
-        let batch = ImportBatchID()
+        let continued = session.lastCompletion?.batchToContinue(into: readyContext.destination)
+        let batch = continued ?? ImportBatchID()
+        OtosLog.catalog.noticeOperation(
+            "import.activity",
+            phase: "started",
+            fields: [
+                "rootPath": source.rawValue,
+                "run": runID,
+                "batch": "\(batch.unixMilliseconds)",
+                "continuesBatch": "\(continued != nil)",
+            ]
+        )
         session.phase = .executing(ExecutionContext(
             plan: plan,
             destination: readyContext.destination,
@@ -1469,10 +1486,12 @@ nonisolated struct ImportSessionMachine {
         ))
         session.importRequested = false
         // A new attempt supersedes the last one's failure; its own outcome will be
-        // recorded when it settles. Its batch has no row until an item lands, and the
+        // recorded when it settles. A new batch has no row until an item lands, and the
         // last run's batch is no longer this attachment's latest run.
         session.lastFailure = nil
-        session.latestRunBatch = nil
+        if continued == nil {
+            session.latestRunBatch = nil
+        }
         sessions[source] = session
         effects.append(.publish)
         effects.append(.startExecution(ExecutionRequest(

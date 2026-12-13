@@ -128,6 +128,7 @@ Reversal plan).
 | [0083](adr/0083-definitive-versus-transient-outcomes.md) | A read's outcome says whether it is definitive or worth retrying |
 | [0084](adr/0084-mechanism-here-policy-in-the-consumer.md) | The parser owns mechanisms over bytes; Otos owns policy and cost |
 | [0085](adr/0085-the-loupes-selection-is-handed-over.md) | In the loupe, hand-offs take every photo selected in the filmstrip and judging takes the one shown |
+| [0086](adr/0086-a-failed-copy-is-finished-by-its-own-import.md) | A Failed Copy Is Finished By Its Own Import |
 
 ## Research
 

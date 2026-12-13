@@ -215,7 +215,7 @@ struct MediaImportRecovery {
         switch await ownership(of: final, for: operation) {
         case let .proven(byteSize, modifiedAt):
             do {
-                try await store.backgroundReads.settleImportedAsset(
+                _ = try await store.backgroundReads.settleImportedAsset(
                     operation: operation,
                     byteSize: byteSize,
                     contentModifiedAt: modifiedAt,
