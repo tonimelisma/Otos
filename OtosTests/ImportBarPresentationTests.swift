@@ -626,8 +626,39 @@ struct ImportBarPresentationTests {
             itemIDs: [failedID, foreignID]
         ))
         #expect(drawn.middleZone == .hidden)
-        #expect(drawn.primaryAction == .none)
+        #expect(ImportPlanFooter.renderedPrimary(for: drawn).title == "Try Again")
+        #expect(!drawn.primaryEnabled, "until the re-plan says what is left")
         #expect(drawn.eraseConfirmationProvenClean == false)
+    }
+
+    // Validates: APP-029
+    /// The re-plan that follows a run offers the photos that could not be copied, and must not
+    /// turn the bar into an ordinary `1 new item`: the failure stays until the user acts on it,
+    /// and its act is Try Again, held like Import once clicked. With nothing left to copy there
+    /// is nothing to try.
+    @Test func aFailedCopyStaysOnTheBarWithTryAgainAfterTheReplan() {
+        let failedID = MediaAssetID(libraryRootPath: Self.source, relativePath: MediaRelativePath(rawValue: "a.jpg"))
+        func drawn(left: Int, clicked: Bool = false) -> ImportBarDrawnState {
+            Self.map(Self.presentation(
+                state: .ready(summary: Self.totals(copyCount: left, skipCount: 41), generation: 2, skippedPackageCount: 0),
+                importRequested: clicked,
+                copiedJustNow: 41,
+                isFullyClean: false,
+                incompleteItems: [failedID],
+                plannedCount: 42
+            ))
+        }
+        let offered = drawn(left: 1)
+        #expect(offered.kind == .done)
+        #expect(offered.primaryLine == "41 of 42 items copied")
+        #expect(offered.primaryBadge == .attention)
+        #expect(offered.secondaryLine == .attention(
+            clause: "1 item couldn’t be copied", revealLabel: "Show them", itemIDs: [failedID]
+        ))
+        #expect(ImportPlanFooter.renderedPrimary(for: offered).title == "Try Again")
+        #expect(offered.primaryEnabled)
+        #expect(!drawn(left: 1, clicked: true).primaryEnabled)
+        #expect(drawn(left: 0).primaryAction == .none)
     }
 
     @Test func doneNotFullyCleanWithNoIncompleteItemsFallsBackWithoutReveal() {

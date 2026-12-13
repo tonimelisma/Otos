@@ -99,7 +99,7 @@ floor, make the stop a designed and resumable outcome.
 ## Decision
 
 An import never refuses to start because the whole source does not fit. It copies
-entries in plan order and, before submitting each one, requires the destination
+entries in plan order (one whose copy failed is tried once more after the rest, ADR 0086) and, before submitting each one, requires the destination
 volume to keep at least the free-space floor after that entry lands:
 `available − entryBytes ≥ FreeSpaceFloor.bytes`. `available` is the run's
 `FreeSpaceLedger` view, the lesser of two figures:

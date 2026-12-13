@@ -185,6 +185,9 @@ actor MediaImportExecutor: ImportExecuting {
 
     private struct EntryTotals: Sendable {
         let publishedCount: Int
+        /// Entries whose primary is in the library, a missing companion or not: the rows
+        /// this run added to its batch.
+        let landedCount: Int
         let publishedBytes: Int64
         let failedCount: Int
         let skippedForeignCount: Int
@@ -359,6 +362,8 @@ actor MediaImportExecutor: ImportExecuting {
             namespaceLease: namespaceLease,
             destinationRoot: destination
         )
+        // A run that continues a batch finds rows in it already; what it adds is what it checks.
+        let batchCountBefore = await batchAssetCount(batch, runID: runID)
         let entryTotals = await runPlanEntries(
             context: executionContext,
             totalCount: copyEntries.count,
@@ -371,25 +376,17 @@ actor MediaImportExecutor: ImportExecuting {
         // The catalog's own count of the batch checks the run's: a mismatch is a fault. A
         // count that could not be read proves nothing either way, so it is logged and the
         // run's outcome stands on what the run itself observed.
-        let batchIntegrityMismatch: Bool
-        do {
-            let storedBatchCount = try await store.backgroundReads.importBatchAssetCount(batch)
-            batchIntegrityMismatch = storedBatchCount != entryTotals.publishedCount
+        var batchIntegrityMismatch = false
+        if let batchCountBefore, let storedBatchCount = await batchAssetCount(batch, runID: runID) {
+            batchIntegrityMismatch = storedBatchCount - batchCountBefore != entryTotals.landedCount
             OtosLog.catalog.notice(
-                "op=mediaOperation.batch phase=verified run=\(runID, privacy: .public) batch=\(batch.unixMilliseconds, privacy: .public) expectedPublished=\(entryTotals.publishedCount, privacy: .public) storedBatchCount=\(storedBatchCount, privacy: .public) skippedPreexisting=\(plan.totals.skipCount, privacy: .public) skippedForeign=\(entryTotals.skippedForeignCount, privacy: .public) failed=\(entryTotals.failedCount, privacy: .public) blocked=\(plan.totals.blockedCount, privacy: .public)"
+                "op=mediaOperation.batch phase=verified run=\(runID, privacy: .public) batch=\(batch.unixMilliseconds, privacy: .public) landed=\(entryTotals.landedCount, privacy: .public) published=\(entryTotals.publishedCount, privacy: .public) batchCountBefore=\(batchCountBefore, privacy: .public) storedBatchCount=\(storedBatchCount, privacy: .public) skippedPreexisting=\(plan.totals.skipCount, privacy: .public) skippedForeign=\(entryTotals.skippedForeignCount, privacy: .public) failed=\(entryTotals.failedCount, privacy: .public) blocked=\(plan.totals.blockedCount, privacy: .public)"
             )
             if batchIntegrityMismatch {
                 OtosLog.catalog.fault(
-                    "op=mediaOperation.batch phase=integrityMismatch run=\(runID, privacy: .public) batch=\(batch.unixMilliseconds, privacy: .public) expectedPublished=\(entryTotals.publishedCount, privacy: .public) storedBatchCount=\(storedBatchCount, privacy: .public)"
+                    "op=mediaOperation.batch phase=integrityMismatch run=\(runID, privacy: .public) batch=\(batch.unixMilliseconds, privacy: .public) landed=\(entryTotals.landedCount, privacy: .public) batchCountBefore=\(batchCountBefore, privacy: .public) storedBatchCount=\(storedBatchCount, privacy: .public)"
                 )
             }
-        } catch {
-            batchIntegrityMismatch = false
-            OtosLog.catalog.errorOperation("mediaOperation.batch", phase: "verificationUnavailable", fields: [
-                "run": runID,
-                "batch": "\(batch.unixMilliseconds)",
-                "error": String(describing: error),
-            ])
         }
         OtosLog.catalog.notice(
             "op=mediaOperation.batch phase=products run=\(runID, privacy: .public) batch=\(batch.unixMilliseconds, privacy: .public) metadata=\(ProductOriginSummary.describe(entryTotals.productOrigins.metadata), privacy: .public) rendering=\(ProductOriginSummary.describe(entryTotals.productOrigins.rendering), privacy: .public)"
@@ -439,6 +436,20 @@ actor MediaImportExecutor: ImportExecuting {
         )
     }
 
+    /// The batch's rows in the catalog, or `nil`, logged, when they cannot be counted.
+    private func batchAssetCount(_ batch: ImportBatchID, runID: String) async -> Int? {
+        do {
+            return try await store.backgroundReads.importBatchAssetCount(batch)
+        } catch {
+            OtosLog.catalog.errorOperation("mediaOperation.batch", phase: "verificationUnavailable", fields: [
+                "run": runID,
+                "batch": "\(batch.unixMilliseconds)",
+                "error": String(describing: error),
+            ])
+            return nil
+        }
+    }
+
     private func runPlanEntries(
         context: EntryExecutionContext,
         totalCount: Int,
@@ -446,6 +457,7 @@ actor MediaImportExecutor: ImportExecuting {
         onProgress: @escaping @Sendable (MediaOperationProgress) -> Void
     ) async -> EntryTotals {
         var publishedCount = 0
+        var landedCount = 0
         var publishedBytes: Int64 = 0
         var failedCount = 0
         var skippedForeignCount = 0
@@ -486,8 +498,17 @@ actor MediaImportExecutor: ImportExecuting {
         // The stop is the group body's result rather than a captured variable
         // read after it: region isolation would otherwise see a value written
         // inside the actor-isolated closure and read after it as a race.
-        let spaceStop: SpaceStop? = await withTaskGroup(of: EntryResult.self, returning: SpaceStop?.self) { group in
-            var nextIndex = 0
+        let (spaceStop, notTriedAgain) = await withTaskGroup(
+            of: EntryResult.self,
+            returning: (SpaceStop?, [Int]).self
+        ) { group in
+            // The entries still to start, in plan order. One whose copy failed with nothing
+            // in the library waits in `failedOnce` until every other entry has settled, then
+            // gets its one second attempt: by then whatever stalled it has had the longest
+            // this run can give it, and no wait on a clock stands in for that (ADR 0033).
+            var queue = Array(copyEntries.indices)[...]
+            var failedOnce: Set<Int> = []
+            var isSecondAttempt = false
             var ledger = FreeSpaceLedger()
             var committedByIndex: [Int: Int64] = [:]
             var spaceStop: SpaceStop?
@@ -547,6 +568,7 @@ actor MediaImportExecutor: ImportExecuting {
             }
             func submit(_ index: Int) {
                 let entry = copyEntries[index]
+                let isLastAttempt = isSecondAttempt
                 group.addTask {
                     guard !self.cancelFlag.isCancelled else {
                         return EntryResult(index: index, outcome: .cancelled)
@@ -555,6 +577,7 @@ actor MediaImportExecutor: ImportExecuting {
                         entry,
                         context: context,
                         workerID: index % Self.workerCount,
+                        isLastAttempt: isLastAttempt,
                         onByteProgress: { offset in
                             // Worker-thread callback: the tracker gates emissions so
                             // a fast copy cannot flood the coordinator stream.
@@ -566,11 +589,31 @@ actor MediaImportExecutor: ImportExecuting {
                     return EntryResult(index: index, outcome: outcome)
                 }
             }
-            while nextIndex < min(Self.workerCount, copyEntries.count), admits(nextIndex) {
-                submit(nextIndex)
-                nextIndex += 1
+            func submitWhatFits() {
+                while committedByIndex.count < Self.workerCount, let index = queue.first,
+                      !cancelFlag.isCancelled, admits(index)
+                {
+                    queue.removeFirst()
+                    submit(index)
+                }
             }
-            while let result = await group.next() {
+            submitWhatFits()
+            while true {
+                guard let result = await group.next() else {
+                    guard !isSecondAttempt, !failedOnce.isEmpty, spaceStop == nil, !cancelFlag.isCancelled else {
+                        break
+                    }
+                    isSecondAttempt = true
+                    queue = failedOnce.sorted()[...]
+                    OtosLog.mediaIO.noticeOperation("mediaOperation.batch", phase: "secondAttempt", fields: [
+                        "run": context.runID,
+                        "batch": "\(context.batch.unixMilliseconds)",
+                        "files": "\(queue.count)",
+                    ])
+                    submitWhatFits()
+                    continue
+                }
+                failedOnce.remove(result.index)
                 // An entry's bytes stay committed only for the files it left on the disk:
                 // a published entry gives back the companions that did not copy, any other
                 // outcome everything.
@@ -589,6 +632,7 @@ actor MediaImportExecutor: ImportExecuting {
                 case let .published(products, bytes, companionsNotCopied):
                     let entry = copyEntries[result.index]
                     let notCopied = Set(companionsNotCopied)
+                    landedCount += 1
                     erasableSourcePaths.insert(entry.source.relativePath)
                     landedSink.yield(entry)
                     for companion in entry.companionDestinations.keys where !notCopied.contains(companion) {
@@ -628,6 +672,10 @@ actor MediaImportExecutor: ImportExecuting {
                         ])
                     }
                     byteProgress.finish(index: result.index, resolvedItem: false, publishedBytes: 0)
+                case .failed(.notCopied) where !isSecondAttempt:
+                    // Not settled: its bytes stay in the progress, which its second
+                    // attempt carries on from.
+                    failedOnce.insert(result.index)
                 case let .failed(failure):
                     failedCount += 1
                     failureReasons.append(failure)
@@ -635,12 +683,19 @@ actor MediaImportExecutor: ImportExecuting {
                     byteProgress.finish(index: result.index, resolvedItem: true, publishedBytes: 0)
                 }
                 onProgress(byteProgress.current())
-                if nextIndex < copyEntries.count, !cancelFlag.isCancelled, admits(nextIndex) {
-                    submit(nextIndex)
-                    nextIndex += 1
-                }
+                submitWhatFits()
             }
-            return spaceStop
+            return (spaceStop, failedOnce.sorted())
+        }
+        // A run that stopped first never made these second attempts: they failed.
+        for index in notTriedAgain {
+            failedCount += 1
+            failureReasons.append(.notCopied)
+            incompleteItems.append(copyEntries[index].source.id)
+            byteProgress.finish(index: index, resolvedItem: true, publishedBytes: 0)
+        }
+        if !notTriedAgain.isEmpty {
+            onProgress(byteProgress.current())
         }
         landedSink.finish()
         let landed = await landedEraser?.value ?? LandedEraseTally()
@@ -660,6 +715,7 @@ actor MediaImportExecutor: ImportExecuting {
             logEraseOutcome(eraseOutcome, landed: landed, context: context)
             return EntryTotals(
                 publishedCount: publishedCount,
+                landedCount: landedCount,
                 publishedBytes: publishedBytes,
                 failedCount: failedCount,
                 skippedForeignCount: skippedForeignCount,
@@ -672,6 +728,7 @@ actor MediaImportExecutor: ImportExecuting {
         }
         return EntryTotals(
             publishedCount: publishedCount,
+            landedCount: landedCount,
             publishedBytes: publishedBytes,
             failedCount: failedCount,
             skippedForeignCount: skippedForeignCount,
@@ -962,9 +1019,12 @@ actor MediaImportExecutor: ImportExecuting {
         /// (ADR 0027, the backstop for a capacity figure that lied).
         case outOfSpace
         /// The primary landed but a planned companion did not: the item is not whole in
-        /// the library, so it is not counted as copied, and the re-plan offers the
-        /// companion again.
+        /// the library, so it is not counted as copied, and the companion stays on the card.
         case companionNotCopied
+        /// Reading, writing, checking or publishing the copy failed before anything was in
+        /// the library. Its staging files are gone and nothing records it, so the same run
+        /// tries it once more when the others are done.
+        case notCopied
         case other
 
         init(_ validation: SourceValidation) {
@@ -1070,9 +1130,9 @@ actor MediaImportExecutor: ImportExecuting {
         if case let .failed(code) = copyOutcome {
             await Self.abandonEntry(operationKey, stagingFiles: [stagingURL], store: store, reason: "transferFailed")
             OtosLog.catalog.error(
-                "op=mediaOperation.copy phase=failed errno=\(code, privacy: .public)"
+                "op=mediaOperation.copy phase=failed errno=\(code, privacy: .public) path=\(sourceURL.path, privacy: .public)"
             )
-            return .failed(code == ENOSPC ? .outOfSpace : .other)
+            return .failed(code == ENOSPC ? .outOfSpace : .notCopied)
         }
         return nil
     }
@@ -1137,7 +1197,7 @@ actor MediaImportExecutor: ImportExecuting {
             OtosLog.catalog.error(
                 "op=mediaOperation.camera phase=failed detail=\(message, privacy: .public)"
             )
-            return .failed(.other)
+            return .failed(.notCopied)
         }
     }
 
@@ -1151,10 +1211,12 @@ actor MediaImportExecutor: ImportExecuting {
     }
 
     private enum CompanionStaging: Sendable {
-        /// `notCopied` are planned companions whose bytes did not reach staging: the
-        /// primary still imports, and the item is reported incomplete.
+        /// `notCopied` are planned companions whose bytes did not reach staging on the
+        /// entry's last attempt: the primary still imports, and the item is reported
+        /// incomplete.
         case staged([StagedCompanion], notCopied: [MediaRelativePath])
-        /// A cancel or a full volume stops the whole entry, as it would for the primary.
+        /// A cancel or a full volume stops the whole entry, as it would for the primary, and
+        /// a failed companion does while the entry can still be tried again whole.
         case stop(EntryOutcome)
     }
 
@@ -1169,7 +1231,8 @@ actor MediaImportExecutor: ImportExecuting {
         operation: inout ActiveFileOperation,
         sourceKind: LibraryRootKind,
         sourceDeviceIdentity: DeviceIdentity?,
-        destinationRoot: LibraryRootPath
+        destinationRoot: LibraryRootPath,
+        isLastAttempt: Bool
     ) async -> CompanionStaging {
         var staged: [StagedCompanion] = []
         var notCopied: [MediaRelativePath] = []
@@ -1198,7 +1261,7 @@ actor MediaImportExecutor: ImportExecuting {
                     "relativePath": companion.relativePath.rawValue,
                     "error": String(describing: error),
                 ])
-                return .stop(.failed(.other))
+                return .stop(.failed(.notCopied))
             }
             let result = await companionBytes(
                 companion: companion,
@@ -1223,12 +1286,16 @@ actor MediaImportExecutor: ImportExecuting {
             case .outOfSpace:
                 return .stop(.failed(.outOfSpace))
             case let .failed(detail):
-                ImportStaging.remove([stagingURL], key: operation.operationKey, reason: "companionNotCopied")
-                notCopied.append(companion.relativePath)
                 OtosLog.mediaIO.errorOperation("mediaOperation.companion", phase: "notCopied", fields: [
                     "relativePath": companion.relativePath.rawValue,
                     "reason": detail,
+                    "lastAttempt": "\(isLastAttempt)",
                 ])
+                guard isLastAttempt else {
+                    return .stop(.failed(.notCopied))
+                }
+                ImportStaging.remove([stagingURL], key: operation.operationKey, reason: "companionNotCopied")
+                notCopied.append(companion.relativePath)
             }
         }
         return .staged(staged, notCopied: notCopied)
@@ -1288,6 +1355,7 @@ actor MediaImportExecutor: ImportExecuting {
         _ entry: MediaOperationPlanEntry,
         context: EntryExecutionContext,
         workerID: Int,
+        isLastAttempt: Bool,
         onByteProgress: @escaping @Sendable (Int64) -> Void
     ) async -> EntryOutcome {
         guard case let .import(sourceRoot, destinationRoot) = context.plan.mode,
@@ -1379,7 +1447,7 @@ actor MediaImportExecutor: ImportExecuting {
         } catch {
             logSkipped(reason: "destinationFolderUnavailable", extra: ["error": String(describing: error)])
             await Self.abandonEntry(operation.operationKey, stagingFiles: [], store: store, reason: "destinationFolderUnavailable")
-            return .failed(.other)
+            return .failed(.notCopied)
         }
         if let early = await transferBytesToStaging(
             entry: entry,
@@ -1434,7 +1502,7 @@ actor MediaImportExecutor: ImportExecuting {
             )
             // The source's own digest, read while the card sat idle (ADR 0018), is what the
             // staged bytes must be. A copy that differs is not the source file: it is never
-            // published, and the entry fails so the next plan offers it again.
+            // published, and the entry fails, to be copied again.
             if let expected = entry.source.contentHash, expected != contentHash {
                 await Self.abandonEntry(
                     operation.operationKey,
@@ -1443,7 +1511,7 @@ actor MediaImportExecutor: ImportExecuting {
                     reason: "digestMismatch"
                 )
                 logSkipped(reason: "digestMismatch")
-                return .failed(.other)
+                return .failed(.notCopied)
             }
         case .cancelled:
             await Self.abandonEntry(operation.operationKey, stagingFiles: [stagingURL], store: store, reason: "hashCancelled")
@@ -1475,7 +1543,7 @@ actor MediaImportExecutor: ImportExecuting {
                 ]
             )
             logSkipped(reason: "hashFailed", extra: ["category": category.rawValue])
-            return .failed(.other)
+            return .failed(.notCopied)
         }
 
         guard let hashFinished else {
@@ -1489,7 +1557,8 @@ actor MediaImportExecutor: ImportExecuting {
             operation: &operation,
             sourceKind: context.sourceKind,
             sourceDeviceIdentity: context.sourceDeviceIdentity,
-            destinationRoot: destinationRoot
+            destinationRoot: destinationRoot,
+            isLastAttempt: isLastAttempt
         ) {
         case let .staged(staged, notCopied):
             stagedCompanions = staged
@@ -1636,7 +1705,7 @@ actor MediaImportExecutor: ImportExecuting {
             await abandonBeforePublication("publishFailed")
             // A volume out of space is the floor reached the hard way (ADR 0027): it stops
             // the run instead of failing this entry and trying the next.
-            return .failed(failure.outOfSpace ? .outOfSpace : .other)
+            return .failed(failure.outOfSpace ? .outOfSpace : .notCopied)
         case .published:
             break
         }
@@ -1908,7 +1977,8 @@ private final nonisolated class ByteProgressTracker: Sendable {
 
     nonisolated func inFlightUpdate(index: Int, offset: Int64) -> MediaOperationProgress? {
         state.withLock { state in
-            state.inFlightOffsets[index] = offset
+            // A second attempt copies from the start again; what was shown stays shown.
+            state.inFlightOffsets[index] = max(state.inFlightOffsets[index] ?? 0, offset)
             let now = ContinuousClock().now
             let due = state.lastEmit.map { now - $0 >= Self.emitInterval } ?? true
             guard due else { return nil }

@@ -71,7 +71,11 @@ nonisolated struct ImportBarDrawnState: Equatable, Sendable {
         case ejectCard
         case eraseItems(count: Int)
         case cancel
+        /// Plans again after a failure that left nothing to run (state G).
         case tryAgain
+        /// Runs the import again for the items that could not be copied, in the same
+        /// batch (state F, incomplete).
+        case copyAgain
     }
 
     let kind: StateKind
@@ -121,7 +125,9 @@ nonisolated enum ImportBarPresentation {
         // the choices stay where they were. The window draws its own click so
         // from the click on (`isImportClickHeld`), before the coordinator's
         // presentation of it arrives (DES-120).
-        guard presentation.importRequested || isImportClickHeld, drawn.primaryAction == .importNewItems, drawn.primaryEnabled else {
+        guard presentation.importRequested || isImportClickHeld, [.importNewItems, .copyAgain].contains(drawn.primaryAction),
+              drawn.primaryEnabled
+        else {
             return drawn
         }
         return ImportBarDrawnState(
@@ -176,6 +182,22 @@ nonisolated enum ImportBarPresentation {
                 remainder: readyTotals(presentation.state),
                 presentation: presentation,
                 preferences: preferences
+            )
+        }
+        // Items the last run could not copy stay stated until the next run takes them up: the
+        // re-plan that offers them again would otherwise draw them as ordinary new items, and
+        // the failure would be gone before anyone read it.
+        if let copiedJustNow = presentation.copiedJustNow,
+           let plannedCount = presentation.plannedCount,
+           !presentation.incompleteItems.isEmpty,
+           let (summary, _) = readyTotals(presentation.state), summary.copyCount > 0
+        {
+            return incomplete(
+                copiedCount: copiedJustNow,
+                totalAttempted: plannedCount,
+                incompleteItems: presentation.incompleteItems,
+                primaryAction: .copyAgain,
+                primaryEnabled: true
             )
         }
         switch presentation.state {
@@ -679,6 +701,32 @@ nonisolated enum ImportBarPresentation {
         )
     }
 
+    /// F, incomplete: some items couldn't be copied, even at the run's second attempt
+    /// (`import-bar.md` state F, mockup "F incomplete"). The L3 `Show them` reveal selects
+    /// them in the card's grid, and the act copies them again into the same batch.
+    private static func incomplete(
+        copiedCount: Int,
+        totalAttempted: Int,
+        incompleteItems: [MediaAssetID],
+        primaryAction: ImportBarDrawnState.PrimaryAction,
+        primaryEnabled: Bool
+    ) -> ImportBarDrawnState {
+        ImportBarDrawnState(
+            kind: .done,
+            primaryLine: "\(copiedCount) of \(totalAttempted) \(totalAttempted == 1 ? "item" : "items") copied",
+            primaryBadge: .attention,
+            secondaryLine: .attention(
+                clause: incompleteItems.count == 1 ? "1 item couldn’t be copied" : "\(incompleteItems.count) items couldn’t be copied",
+                revealLabel: "Show them",
+                itemIDs: incompleteItems
+            ),
+            middleZone: .hidden,
+            primaryAction: primaryAction,
+            primaryEnabled: primaryEnabled,
+            eraseConfirmationProvenClean: false
+        )
+    }
+
     private static func done(
         copiedCount: Int,
         totalAttempted: Int,
@@ -689,26 +737,16 @@ nonisolated enum ImportBarPresentation {
         preferences: ImportPreferences
     ) -> ImportBarDrawnState {
         let destinationName = presentation.destinationDisplayName ?? "the library"
-        // F, incomplete (some items couldn't be copied): its own copy and
-        // badge — neither eject nor erase decides anything further here, just
-        // go look
-        // (`import-bar.md` state F, mockup "F incomplete"). The looking is the
-        // L3 `Show them` reveal, which selects the failed items in the card's
-        // grid; the act zone is empty because there is nothing else to do.
         if !isFullyClean, !incompleteItems.isEmpty {
-            return ImportBarDrawnState(
-                kind: .done,
-                primaryLine: "\(copiedCount) of \(totalAttempted) \(totalAttempted == 1 ? "item" : "items") copied",
-                primaryBadge: .attention,
-                secondaryLine: .attention(
-                    clause: incompleteItems.count == 1 ? "1 item couldn’t be copied" : "\(incompleteItems.count) items couldn’t be copied",
-                    revealLabel: "Show them",
-                    itemIDs: incompleteItems
-                ),
-                middleZone: .hidden,
-                primaryAction: .none,
-                primaryEnabled: true,
-                eraseConfirmationProvenClean: false
+            // Until the re-plan says whether the items can be copied, the act is coming and
+            // is drawn disabled, as Stopped's is; with nothing left to copy there is none.
+            let awaitsReplan = readyTotals(presentation.state) == nil
+            return incomplete(
+                copiedCount: copiedCount,
+                totalAttempted: totalAttempted,
+                incompleteItems: incompleteItems,
+                primaryAction: awaitsReplan ? .copyAgain : .none,
+                primaryEnabled: !awaitsReplan
             )
         }
         if !isFullyClean {

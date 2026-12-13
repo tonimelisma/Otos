@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Observation
 import OSLog
 
@@ -289,6 +289,13 @@ extension CatalogWindowViewModel {
         let click = (submittedImportClicks[source] ?? 0) &+ 1
         submittedImportClicks[source] = click
         heldImportClicks.insert(source)
+        // What the user did to start it: a mouse-up is a click, a key-down the focused
+        // button's Space, and none an accessibility press.
+        OtosLog.catalog.noticeOperation("import.intent", phase: "queued", fields: [
+            "rootPath": source.rawValue,
+            "click": "\(click)",
+            "eventType": NSApp?.currentEvent.map { "\($0.type.rawValue)" } ?? "none",
+        ])
         // Command: ordered after any destination or preference change made before it.
         submitImportIntent(.queueImport(source: source, click: click))
     }

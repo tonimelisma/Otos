@@ -93,7 +93,7 @@ struct ImportPlanFooter: View {
             isDestructive = true
         case .cancel:
             title = "Cancel"
-        case .tryAgain:
+        case .tryAgain, .copyAgain:
             title = "Try Again"
         }
         return RenderedPrimary(
@@ -391,6 +391,8 @@ struct ImportPlanFooter: View {
             styledPrimary(Button(rendered.title) {
                 retryPlanning?()
             })
+        case .copyAgain:
+            styledPrimary(Button(rendered.title, action: queueImport), hint: "Copies the items that couldn’t be copied")
         }
     }
 
