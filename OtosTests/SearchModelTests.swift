@@ -61,22 +61,21 @@ struct SearchModelTests {
     /// what a 32-bit one would be: that is what macOS drops under pressure and a first search
     /// reads back (`docs/research/2026-12-06-the-first-search-on-a-new-library.md`).
     @Test(.testScope) func theTextTowersProgramIsMappedAtSixteenBits() throws {
-        // A copy at a path of its own: Core ML maps one program per compiled model and process,
-        // shared by every instance, so no other test's tower shares this one's.
-        let source = try #require(BundledModel.url(named: "SigLIP2Text", in: Self.bundle))
-        let copy = try makeTestDirectory().appending(path: "SigLIP2Text.mlmodelc", directoryHint: .isDirectory)
-        try FileManager.default.copyItem(at: source, to: copy)
-        // The bundle's files are read-only; the copy is made writable so the test directory can
-        // be removed.
-        for item in try FileManager.default.subpathsOfDirectory(atPath: copy.path) + [""] {
-            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: copy.appending(path: item).path)
-        }
+        // Copies at paths of their own: Core ML maps one program per compiled model and process,
+        // shared by every instance, so no other test's tower shares these.
+        let earlierCopy = try Self.copyOfTheTextTower()
+        let copy = try Self.copyOfTheTextTower()
         let configuration = MLModelConfiguration()
         configuration.computeUnits = SearchEmbedding.computeUnits
         let shape = [1, SearchTextTokenizer.contextLength, SearchEmbedding.dimensions].map { NSNumber(value: $0) }
         let tokens = try MLMultiArray(shape: shape, dataType: .float32)
         let input = try MLDictionaryFeatureProvider(dictionary: ["tokens": MLFeatureValue(multiArray: tokens)])
+        // Another tower is loaded for the first look and gone before the copy loads, as another
+        // suite's is now and then: the copy's program then maps at the address that one left.
+        var earlier: MLModel? = try MLModel(contentsOf: earlierCopy, configuration: configuration)
+        _ = try earlier?.prediction(from: input)
         let before = Self.mappedPrograms()
+        earlier = nil
         var model: MLModel? = try MLModel(contentsOf: copy, configuration: configuration)
         _ = try model?.prediction(from: input)
         let loaded = Self.mappedPrograms()
@@ -85,23 +84,34 @@ struct SearchModelTests {
         // The programs mapped by the load and gone with the release, by file. Other suites run
         // in this process at the same time, and a model one of them loads and releases in this
         // window is a file of its own; the copy's program is the largest, one file per model.
-        var programs: [String: UInt64] = [:]
-        for (address, region) in loaded where before[address] == nil && released[address] == nil {
-            programs[region.path, default: 0] += region.size
-        }
+        // Compared by file, never by address: a freed program's address goes to the next one.
+        let programs = loaded.filter { before[$0.key] == nil && released[$0.key] == nil }
         let bytes = try #require(programs.values.max(), "no compiled program was mapped for the text tower")
         let mapped = programs.map { "\($0.value) B \($0.key)" }.sorted()
         #expect(bytes < Self.textTowerProgramBoundBytes, "the text tower maps \(bytes) B; mapped by the load: \(mapped)")
+    }
+
+    /// The bundled text tower, copied to a test directory.
+    private static func copyOfTheTextTower() throws -> URL {
+        let source = try #require(BundledModel.url(named: "SigLIP2Text", in: bundle))
+        let copy = try makeTestDirectory().appending(path: "SigLIP2Text.mlmodelc", directoryHint: .isDirectory)
+        try FileManager.default.copyItem(at: source, to: copy)
+        // The bundle's files are read-only; the copy is made writable so the test directory can
+        // be removed.
+        for item in try FileManager.default.subpathsOfDirectory(atPath: copy.path) + [""] {
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: copy.appending(path: item).path)
+        }
+        return copy
     }
 
     /// Between the program at 16 bits and the same program at 32 bits, which maps twice as much:
     /// measured on an M-series Mac, 171.5 MB and 342.9 MB; on CI's runner, 180.4 MB at 16 bits.
     static let textTowerProgramBoundBytes: UInt64 = 256_000_000
 
-    /// This process's regions mapped from a compiled Core ML CPU program (`.bnnsir`), by
-    /// start address, with their sizes and files.
-    static func mappedPrograms() -> [mach_vm_address_t: (size: UInt64, path: String)] {
-        var regions: [mach_vm_address_t: (size: UInt64, path: String)] = [:]
+    /// The bytes this process has mapped from each compiled Core ML CPU program (`.bnnsir`),
+    /// by file.
+    static func mappedPrograms() -> [String: UInt64] {
+        var programs: [String: UInt64] = [:]
         var address: mach_vm_address_t = 0
         var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
         while true {
@@ -114,11 +124,11 @@ struct SearchModelTests {
                     mach_vm_region(mach_task_self_, &address, &size, VM_REGION_BASIC_INFO_64, $0, &count, &object)
                 }
             }
-            guard result == KERN_SUCCESS else { return regions }
+            guard result == KERN_SUCCESS else { return programs }
             if proc_regionfilename(getpid(), address, &path, UInt32(path.count)) > 0 {
                 let file = String(decoding: path.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
                 if file.hasSuffix(".bnnsir") {
-                    regions[address] = (size, file)
+                    programs[file, default: 0] += size
                 }
             }
             address += size
