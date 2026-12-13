@@ -447,9 +447,10 @@ extension ImmichAccountCatalogTests {
             )
             try db.execute(
                 sql: """
-                INSERT INTO active_source_erase (operation_key, source_kind, source_device_identity, source_root_path,
-                                                 source_relative_path, source_byte_size, updated_at)
-                VALUES ('erase-1', 'immichAccount', ?, ?, ?, 42, 0)
+                INSERT INTO active_file_operation (operation_key, source_kind, source_device_identity, source_root_path,
+                                                   source_relative_path, destination_root_path, destination_relative_path,
+                                                   import_batch_unix_ms, source_byte_size, source_modified_at, phase, updated_at)
+                VALUES ('operation-1', 'immichAccount', ?, ?, ?, '/tmp/library', 'a.jpg', 1, 42, 0, 'abandoned', 0)
                 """,
                 arguments: [identity.rawValue, oldPath.rawValue, relativePath]
             )
@@ -489,7 +490,9 @@ extension ImmichAccountCatalogTests {
                 faces: count("face", " AND person_id IS NOT NULL"),
                 readings: count("search_embedding"),
                 texts: count("search_text"),
-                erase: String.fetchOne(db, sql: "SELECT source_root_path FROM active_source_erase WHERE operation_key = 'erase-1'")
+                journaledSource: String.fetchOne(
+                    db, sql: "SELECT source_root_path FROM active_file_operation WHERE operation_key = 'operation-1'"
+                )
             )
         }
         try reader.close()
@@ -498,7 +501,7 @@ extension ImmichAccountCatalogTests {
         #expect(kept.faces == 1)
         #expect(kept.readings == 1)
         #expect(kept.texts == 1)
-        #expect(kept.erase == newPath.rawValue)
+        #expect(kept.journaledSource == newPath.rawValue)
         // The derived image follows the asset's new identity.
         #expect(kept.thumbnail == ThumbnailStore.relativeName(for: newID))
         #expect(FileManager.default.fileExists(atPath: thumbnails.appending(path: ThumbnailStore.relativeName(for: newID)).path(percentEncoded: false)))

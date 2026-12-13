@@ -234,12 +234,7 @@ struct CatalogChangeNamingTests {
             let listing = try await store.beginSourceListing(rootPath: path)
             try await store.recordSourceListingBatch([file], scan: listing)
             try await store.completeSourceListing(scan: listing, observedPaths: [file.relativePath])
-            let operation = ActiveSourceEraseOperation(
-                key: .make(), sourceKind: .deviceMTP, sourceDeviceIdentity: .camera(id: "serial"), sourceRootPath: path,
-                sourceRelativePath: file.relativePath, sourceByteSize: file.byteSize, updatedAt: Date()
-            )
-            try await store.beginSourceEraseOperation(operation)
-            #expect(try await sent.sent { try await store.recordSourceFileErased(operation) } == [.changed(.presence)])
+            #expect(try await sent.sent { try await store.recordSourceFileErased(file.relativePath, in: path) } == [.changed(.presence)])
             await store.shutdown()
         }
     }

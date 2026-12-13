@@ -67,14 +67,6 @@ struct MediaOperationCoordinatorAdversarialTests {
         }
     }
 
-    /// Stamps `destination` with `source`'s modification date, so the two read as the
-    /// same file to the import's namespace check.
-    private func giveDestination(_ destination: URL, theModificationDateOf source: URL) throws {
-        let attributes = try FileManager.default.attributesOfItem(atPath: source.path)
-        let modified = try #require(attributes[.modificationDate] as? Date)
-        try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: destination.path)
-    }
-
     private enum TestError: Error, CustomStringConvertible {
         case planFailed(MediaOperationSourceState)
         var description: String {
@@ -1952,14 +1944,8 @@ struct MediaOperationCoordinatorAdversarialTests {
         let cardURL = temp.appending(path: "Card", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: destURL, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: cardURL, withIntermediateDirectories: true)
-        // The destination already holds this file: same name, size and mtime. With
-        // original naming and no folder, the live namespace check expects the source's
-        // size and mtime there, so it plans a skip and nothing to copy.
         let srcFile = cardURL.appending(path: "already.jpg")
-        let destFile = destURL.appending(path: "already.jpg")
         try Data(repeating: 18, count: 1024).write(to: srcFile)
-        try Data(repeating: 18, count: 1024).write(to: destFile)
-        try giveDestination(destFile, theModificationDateOf: srcFile)
 
         let store = makeTestStore(location: .inMemory, scanCadence: .milliseconds(10))
         try await store.start(scansSavedLibraries: false)
@@ -1981,6 +1967,7 @@ struct MediaOperationCoordinatorAdversarialTests {
         var prefs = ImportPreferences.default
         prefs.destinationFolderPolicy = .none
         prefs.destinationNamePolicy = .original
+        try await importCard(cardPath, into: destURL, preferences: prefs, store: store)
         prefs.deleteSourceAfterImport = false
         ImportPreferencesStore.save(prefs, defaults: defaults.makeDefaults())
 
@@ -2025,10 +2012,7 @@ struct MediaOperationCoordinatorAdversarialTests {
         try FileManager.default.createDirectory(at: destURL, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: cardURL, withIntermediateDirectories: true)
         let srcFile = cardURL.appending(path: "already2.jpg")
-        let destFile = destURL.appending(path: "already2.jpg")
         try Data(repeating: 19, count: 1024).write(to: srcFile)
-        try Data(repeating: 19, count: 1024).write(to: destFile)
-        try giveDestination(destFile, theModificationDateOf: srcFile)
 
         let store = makeTestStore(location: .inMemory, scanCadence: .milliseconds(10))
         try await store.start(scansSavedLibraries: false)
@@ -2050,6 +2034,7 @@ struct MediaOperationCoordinatorAdversarialTests {
         var prefs = ImportPreferences.default
         prefs.destinationFolderPolicy = .none
         prefs.destinationNamePolicy = .original
+        try await importCard(cardPath, into: destURL, preferences: prefs, store: store)
         prefs.deleteSourceAfterImport = true
         ImportPreferencesStore.save(prefs, defaults: defaults.makeDefaults())
 
@@ -2300,6 +2285,34 @@ struct MediaOperationCoordinatorAdversarialTests {
         let plan = try await waitForReady(coordinator, source: cardPath)
         #expect(plan.totals.copyCount == 1)
         await coordinator.shutdown()
+    }
+
+    /// Imports the card as an earlier run did, so its files are in the library and known to
+    /// have come from it.
+    private func importCard(
+        _ card: LibraryRootPath,
+        into destination: URL,
+        preferences: ImportPreferences,
+        store: CatalogStore
+    ) async throws {
+        let snapshot = try #require(await store.windowReads.importPlanningSnapshot(
+            source: card,
+            destination: CatalogPath.normalizedDirectoryPath(for: destination),
+            policy: ImportPolicy.from(preferences),
+            generation: 1
+        ))
+        let result = await MediaImportExecutor(store: store, volumeCapacity: ampleVolumeCapacity).execute(
+            plan: MediaTransferPlanner.buildImportPlan(snapshot: snapshot),
+            batch: ImportBatchID(),
+            sourceKind: .removableVolume,
+            sourceDeviceIdentity: nil,
+            deleteSourceRequested: false,
+            runID: UUID().uuidString
+        ) { _ in }
+        guard case .completed = result else {
+            Issue.record("The earlier import should complete, got \(result)")
+            return
+        }
     }
 
     @Test func cancellingOneOfTwoHeldBuildsResolvesThatBuildAndKeepsTheOther() async throws {

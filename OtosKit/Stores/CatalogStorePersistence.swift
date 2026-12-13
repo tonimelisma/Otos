@@ -695,6 +695,9 @@ extension CatalogStore {
                 try db.execute(sql: statement)
             }
         }
+        register(CatalogSchema.noEraseJournalMigrationIdentifier) { db in
+            try db.execute(sql: CatalogSchema.noEraseJournalStatement)
+        }
         return migrator
     }
 
@@ -1003,16 +1006,11 @@ extension CatalogStore {
         return thumbnailMigrations
     }
 
-    /// Points every import and card-erase journal row that names `oldPath` as its source at
+    /// Points every import journal row that names `oldPath` as its source at
     /// `newPath`: a moved staging root's interrupted work recovers against where the root now
     /// is (`MediaImportRecovery`).
     static func moveJournaledSourceRoot(from oldPath: LibraryRootPath, to newPath: LibraryRootPath, db: Database) throws {
-        for table in ["active_file_operation", "active_source_erase"] {
-            try db.execute(
-                sql: ImportJournalSQL.moveSourceRootSQL(in: table),
-                arguments: [newPath.rawValue, oldPath.rawValue]
-            )
-        }
+        try db.execute(sql: ImportJournalSQL.moveSourceRootSQL, arguments: [newPath.rawValue, oldPath.rawValue])
     }
 
     static func updateLibraryRootLastSeen(rootRowID: Int64, lastSeenAt: Date, db: Database) throws {

@@ -53,21 +53,3 @@ nonisolated struct ActiveFileOperation: Equatable, Sendable {
         (stagingURL.map { [$0] } ?? []) + companionStagingURLs
     }
 }
-
-nonisolated struct ActiveSourceEraseKey: Hashable, Sendable {
-    let rawValue: String
-
-    static func make() -> ActiveSourceEraseKey {
-        ActiveSourceEraseKey(rawValue: UUID().uuidString)
-    }
-}
-
-nonisolated struct ActiveSourceEraseOperation: Equatable, Sendable {
-    let key: ActiveSourceEraseKey
-    let sourceKind: LibraryRootKind
-    let sourceDeviceIdentity: DeviceIdentity?
-    let sourceRootPath: LibraryRootPath
-    let sourceRelativePath: MediaRelativePath
-    let sourceByteSize: Int64?
-    var updatedAt: Date
-}

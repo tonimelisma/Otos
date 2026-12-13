@@ -87,32 +87,71 @@ struct MediaTransferPlannerTests {
         #expect(plan.totals.copyByteCount == PartialByteCount(knownBytes: 10, unknownCount: 1))
     }
 
+    private static func occupant(
+        _ path: String,
+        modified: Date?,
+        importedFrom: String?
+    ) -> [MediaRelativePath: DestinationOccupantFacts] {
+        let relative = MediaRelativePath(rawValue: path)
+        return [relative: DestinationOccupantFacts(
+            relativePath: relative,
+            byteSize: 10,
+            contentModifiedAt: modified,
+            importedFrom: importedFrom.map(MediaRelativePath.init(rawValue:))
+        )]
+    }
+
+    private static func dispositions(
+        of source: PlanningFileFacts,
+        occupants: [MediaRelativePath: DestinationOccupantFacts]
+    ) -> [MediaOperationDisposition] {
+        MediaTransferPlanner.planImport(
+            snapshot: snapshot(sourceMedia: [source], destinationOccupants: occupants, policy: rootOriginalNames),
+            namespace: namespace([source.relativePath: .regularFile(byteSize: 10, contentModifiedAt: source.contentModifiedAt)])
+        ).entries.map(\.disposition)
+    }
+
     // Validates: ARC-046, ARC-046A
-    @Test func matchingLiveFactsSkipEvenWhenDestinationIsNotInCatalog() {
-        let source = Self.facts()
-        let relative = source.relativePath
+    /// Two frames of one burst share a capture second and, uncompressed, a size. The one the
+    /// library does not hold yet is copied beside the other, never taken for it: an entry
+    /// that counts as already imported is one a card Erase may delete.
+    @Test func aBurstFrameIsNeverTakenForAnotherOfItsSizeAndSecond() throws {
+        let wall: Int64 = 20_261_212_133_851
+        let taken = try #require(CaptureWallClock.date(fromCompact: wall))
+        let missing = Self.facts(name: "DSC04005.JPG", captureWallCompact: wall)
         var policy = ImportPolicy.from(.default)
         policy.destinationFolderPolicy = .none
-        policy.destinationNamePolicy = .original
-        let snapshot = Self.snapshot(
-            sourceMedia: [source],
-            destinationOccupants: [
-                relative: DestinationOccupantFacts(
-                    relativePath: relative,
-                    byteSize: 999,
-                    contentModifiedAt: Date(timeIntervalSince1970: 999)
+        policy.destinationNamePolicy = .captureDateTime
+        let held = MediaRelativePath(rawValue: "20261212_133851.jpeg")
+        func plan(importedFrom: String) -> [MediaOperationDisposition] {
+            MediaTransferPlanner.planImport(
+                snapshot: Self.snapshot(
+                    sourceMedia: [missing],
+                    destinationOccupants: Self.occupant(held.rawValue, modified: taken, importedFrom: importedFrom),
+                    policy: policy
                 ),
-            ],
-            policy: policy
-        )
-        let plan = MediaTransferPlanner.planImport(
-            snapshot: snapshot,
-            namespace: Self.namespace([
-                relative: .regularFile(byteSize: 10, contentModifiedAt: source.contentModifiedAt),
-            ])
-        )
+                namespace: Self.namespace([held: .regularFile(byteSize: 10, contentModifiedAt: taken)])
+            ).entries.map(\.disposition)
+        }
+        #expect(plan(importedFrom: "DSC04004.JPG") == [.copy(destination: MediaRelativePath(rawValue: "20261212_133851_001.jpeg"))])
+        #expect(plan(importedFrom: "DSC04005.JPG") == [.skipPreexisting(destination: held)])
+    }
 
-        #expect(plan.entries[0].disposition == .skipPreexisting(destination: relative))
+    // Validates: ARC-046, ARC-046A
+    /// A file at the destination that no import brought, or that the catalog does not list,
+    /// proves nothing about the card's file, however alike the two look: it is copied.
+    @Test func aFileOfUnknownOriginIsNeverTakenForTheCards() {
+        let source = Self.facts()
+        let next = MediaOperationDisposition.copy(destination: MediaRelativePath(rawValue: "IMG_1_001.JPG"))
+        #expect(Self.dispositions(of: source, occupants: [:]) == [next])
+        #expect(Self.dispositions(
+            of: source,
+            occupants: Self.occupant("IMG_1.JPG", modified: source.contentModifiedAt, importedFrom: nil)
+        ) == [next])
+        #expect(Self.dispositions(
+            of: source,
+            occupants: Self.occupant("IMG_1.JPG", modified: source.contentModifiedAt, importedFrom: "IMG_1.JPG")
+        ) == [.skipPreexisting(destination: source.relativePath)])
     }
 
     // Validates: ARC-056
@@ -130,7 +169,8 @@ struct MediaTransferPlannerTests {
                 MediaRelativePath(rawValue: "img_1.jpg"): DestinationOccupantFacts(
                     relativePath: MediaRelativePath(rawValue: "img_1.jpg"),
                     byteSize: 10,
-                    contentModifiedAt: source.contentModifiedAt
+                    contentModifiedAt: source.contentModifiedAt,
+                    importedFrom: source.relativePath
                 ),
             ],
             policy: policy
@@ -311,7 +351,11 @@ struct MediaTransferPlannerTests {
         var policy = ImportPolicy.from(.default)
         policy.destinationFolderPolicy = .none
         policy.destinationNamePolicy = .original
-        let snapshot = Self.snapshot(sourceMedia: [source], policy: policy)
+        let snapshot = Self.snapshot(
+            sourceMedia: [source],
+            destinationOccupants: Self.occupant("IMG_1.JPG", modified: expected, importedFrom: "IMG_1.JPG"),
+            policy: policy
+        )
         let plan = MediaTransferPlanner.planImport(
             snapshot: snapshot,
             namespace: Self.namespace([

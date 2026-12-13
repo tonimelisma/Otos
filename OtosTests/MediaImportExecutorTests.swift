@@ -981,40 +981,63 @@ struct ImportExecutionProgressTests {
     }
 
     // Validates: APP-032
-    @Test func everyJournaledEraseForOneRootRecoversInOneSweep() async throws {
+    /// An erase that could not delete a file is over: the next launch deletes nothing. The
+    /// card may hold another photo under that name by then.
+    @Test func anEraseThatFailedIsNotResumedAtTheNextLaunch() async throws {
         let fixture = try await makeZeroCopyFixture()
-        let sourcePath = try CatalogPath.normalizedDirectoryPath(for: fixture.sourceRoot)
-
-        // Several entries for the *same* root: the shape that made per-entry
-        // lease acquisition race its own detached release, so only the first
-        // entry recovered and the rest returned unlogged.
-        var relatives: [MediaRelativePath] = []
-        for index in 0 ..< 5 {
-            let relative = MediaRelativePath(rawValue: "orphan-\(index).jpg")
-            relatives.append(relative)
-            let url = fixture.sourceRoot.appending(path: relative.rawValue)
-            try Data(repeating: 0x37, count: 4).write(to: url)
-            try await fixture.store.beginSourceEraseOperation(
-                ActiveSourceEraseOperation(
-                    key: .make(),
-                    sourceKind: .removableVolume,
-                    sourceDeviceIdentity: .volume(uuid: "zero-copy-fixture"),
-                    sourceRootPath: sourcePath,
-                    sourceRelativePath: relative,
-                    sourceByteSize: 4,
-                    updatedAt: Date()
-                )
-            )
+        let card = fixture.sourceRoot.path(percentEncoded: false)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: card)
+        let result = await MediaImportExecutor(store: fixture.store, volumeCapacity: ampleVolumeCapacity).execute(
+            plan: fixture.plan,
+            batch: ImportBatchID(),
+            sourceKind: .removableVolume,
+            sourceDeviceIdentity: .volume(uuid: "zero-copy-fixture"),
+            deleteSourceRequested: true,
+            runID: UUID().uuidString
+        ) { _ in }
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: card)
+        guard case let .completed(_, _, eraseOutcome?) = result else {
+            Issue.record("Expected the run to complete with its erase incomplete, got \(result)")
+            return
         }
-        #expect(try await fixture.store.backgroundReads.activeSourceEraseOperations().count == 5)
+        #expect(eraseOutcome.failedCount == 1)
+        try FileManager.default.removeItem(at: fixture.sourceFile)
+        let newPhoto = Data("a photo taken since".utf8)
+        try newPhoto.write(to: fixture.sourceFile)
 
         await MediaImportRecovery(store: fixture.store).run()
 
-        for relative in relatives {
-            let url = fixture.sourceRoot.appending(path: relative.rawValue)
-            #expect(!FileManager.default.fileExists(atPath: url.path(percentEncoded: false)))
+        #expect(try Data(contentsOf: fixture.sourceFile) == newPhoto)
+    }
+
+    // Validates: ARC-046A, ARC-048
+    /// An imported photo and its companion, planned again from the card and the library as
+    /// they now are, are already imported: neither is copied a second time.
+    @Test func aPhotoImportedWithItsCompanionIsNotCopiedAgain() async throws {
+        let fixture = try await makeCompanionFixture()
+        _ = await MediaImportExecutor(store: fixture.store, volumeCapacity: ampleVolumeCapacity).execute(
+            plan: fixture.plan,
+            batch: ImportBatchID(),
+            sourceKind: .removableVolume,
+            sourceDeviceIdentity: .volume(uuid: "companion"),
+            deleteSourceRequested: false,
+            runID: UUID().uuidString
+        ) { _ in }
+        let card = try CatalogPath.normalizedDirectoryPath(for: fixture.sourceRoot)
+        _ = try await waitForCatalogStoreState(fixture.store) { state in
+            state.removableSources.contains { $0.path == card && !$0.isScanning }
         }
-        #expect(try await fixture.store.backgroundReads.activeSourceEraseOperations().isEmpty)
+        let snapshot = try #require(await fixture.store.windowReads.importPlanningSnapshot(
+            source: card,
+            destination: fixture.destinationPath,
+            policy: fixture.plan.policy,
+            generation: 2
+        ))
+
+        let again = MediaTransferPlanner.buildImportPlan(snapshot: snapshot)
+
+        #expect(snapshot.sourceMedia.map(\.companions.count) == [1])
+        #expect(again.entries.map(\.disposition) == [.skipPreexisting(destination: MediaRelativePath(rawValue: "IMG_0.jpg"))])
     }
 
     // MARK: - ADR 0027: the disk floor
@@ -1527,7 +1550,12 @@ struct ImportExecutionProgressTests {
             sourceNamingRevision: 0,
             destinationNamespaceRevision: 1,
             sourceMedia: [facts],
-            destinationOccupants: [:],
+            destinationOccupants: [relative: DestinationOccupantFacts(
+                relativePath: relative,
+                byteSize: 10,
+                contentModifiedAt: modifiedAt,
+                importedFrom: relative
+            )],
             policy: policy,
             calendar: Calendar(identifier: .gregorian),
             timeZone: TimeZone(secondsFromGMT: 0) ?? .current,

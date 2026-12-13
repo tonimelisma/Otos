@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 
 /// Import recovery guide
 ///
-/// Settles or cleans up what an earlier process left in the import journals, once,
+/// Settles or cleans up what an earlier process left in the import journal, once,
 /// when `MediaOperationCoordinator` starts and before it runs any import. Every row
 /// it finds belongs to a process that has ended: an import of this process is never
 /// "recovered", so recovery can never remove a staging file a running copy is
@@ -17,21 +17,18 @@ import UniformTypeIdentifiers
 /// phase: an unfinished copy is removed, a ready one is published and settled unless
 /// a foreign file took its name, a published one is settled once its bytes are proven
 /// ours. A row is deleted only once its staging files are gone; one whose file will
-/// not go is kept as `abandoned` for the next launch. For a card erase, each journaled
-/// candidate is erased under its source root's namespace lease and its row cleared.
+/// not go is kept as `abandoned` for the next launch. A card erase is never resumed: what
+/// it did not delete stays on the card until the user erases again (ADR 0026).
 struct MediaImportRecovery {
     let store: CatalogStore
-    var cameraImport: CameraImportAccess?
     var materializationRequester: MaterializationRequesting?
 
     func run() async {
         let signpost = OtosSignpost.catalog.beginInterval("ImportJournalRecovery")
         defer { OtosSignpost.catalog.endInterval("ImportJournalRecovery", signpost) }
         let operations: [ActiveFileOperation]
-        let erases: [ActiveSourceEraseOperation]
         do {
             operations = try await store.backgroundReads.activeImportOperations()
-            erases = try await store.backgroundReads.activeSourceEraseOperations()
         } catch {
             OtosLog.catalog.errorOperation("mediaOperation.recover", phase: "journalUnreadable", fields: [
                 "error": String(describing: error),
@@ -40,12 +37,10 @@ struct MediaImportRecovery {
         }
         OtosLog.catalog.noticeOperation("mediaOperation.recover", phase: "start", fields: [
             "importRows": "\(operations.count)",
-            "eraseRows": "\(erases.count)",
         ])
         for operation in operations {
             await recover(operation)
         }
-        await recoverSourceErases(erases)
     }
 
     // MARK: - Import entries
@@ -304,57 +299,5 @@ struct MediaImportRecovery {
             "key": operation.operationKey.rawValue,
         ])
         return .proven(byteSize: Int64(actualSize), modifiedAt: actualModifiedAt)
-    }
-
-    // MARK: - Card erase
-
-    /// One lease per source root for every row under it. A root another owner holds,
-    /// or a card that is not mounted (`SourceEraser` refuses it), keeps its rows for the
-    /// next launch.
-    private func recoverSourceErases(_ operations: [ActiveSourceEraseOperation]) async {
-        let byRoot = Dictionary(exactlyGrouping: operations, by: \.sourceRootPath)
-        for (root, rootOperations) in byRoot.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
-            let acquisition = await store.acquireNamespaceMutationLease(for: root, owner: .sourceErase)
-            guard case let .acquired(lease) = acquisition else {
-                OtosLog.mediaIO.noticeOperation("import.erase.recover", phase: "deferred", fields: [
-                    "reason": acquisition.logReason,
-                    "rootPath": root.rawValue,
-                    "pendingCount": "\(rootOperations.count)",
-                ])
-                continue
-            }
-            for operation in rootOperations {
-                await recoverSourceErase(operation)
-            }
-            _ = await store.releaseNamespaceMutationLease(lease)
-        }
-    }
-
-    /// The caller holds `operation.sourceRootPath`'s namespace lease.
-    private func recoverSourceErase(_ operation: ActiveSourceEraseOperation) async {
-        let url = operation.sourceRootPath.url
-            .appending(path: operation.sourceRelativePath.rawValue)
-            .standardizedFileURL
-        guard CatalogPath.relativePath(rootPath: operation.sourceRootPath, fileURL: url)
-            == operation.sourceRelativePath
-        else {
-            // The sweep validates containment before journaling, so this cannot be
-            // reached through it. A row that fails it is kept and reported rather than
-            // retried in silence or deleted on a fact this code could not prove.
-            OtosLog.mediaIO.faultOperation("import.erase.recover", phase: "uncontained", fields: [
-                "rootPath": operation.sourceRootPath.rawValue,
-                "relativePath": operation.sourceRelativePath.rawValue,
-            ])
-            return
-        }
-        guard await SourceEraser.erase(
-            kind: operation.sourceKind,
-            identity: operation.sourceDeviceIdentity,
-            rootPath: operation.sourceRootPath,
-            relativePath: operation.sourceRelativePath,
-            filesystemURL: url,
-            cameraImport: cameraImport
-        ).isSettled else { return }
-        await ImportStaging.recordErased(operation, store: store)
     }
 }

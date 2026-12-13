@@ -303,7 +303,8 @@ everything expensive happens on an actor off the main thread.
   candidate from memory. Absence is proven, not assumed — a folder that could not be
   read answers `nil`, and its candidates block rather than reading as free space.
   A selected regular-file candidate is preexisting
-  only when live size and the shared expected destination mtime match. Store tracks
+  only when an import copied it from this same card path and its live size and the shared
+  expected destination mtime still match. Store tracks
   three per-root revisions: `planRevision` (general, bumps on no-op rescans too),
   `namespaceRevision` (which paths the root occupies — real media-namespace changes
   only), and `namingRevision` (what Otos would call the root's assets — an
@@ -316,8 +317,8 @@ everything expensive happens on an actor off the main thread.
   because the source capture wall names the copy while a destination's overlay
   renames nothing on disk. That role split is why enrichment churn on a cloud
   destination does not livelock planning (ARC-046). Store builds
-  `ImportPlanningSnapshot` from filesystem facts and live revisions; planner decisions do not read hashes, provenance, or
-  catalog membership. `MediaOperationCoordinator` greedily plans attached removable sources and
+  `ImportPlanningSnapshot` from filesystem facts and live revisions; the planner reads the
+  recorded card path and the digests the catalog holds, never a file's bytes. `MediaOperationCoordinator` greedily plans attached removable sources and
   applies volume-aware `FilesystemNameKey` equality to every destination namespace
   and reservation claim, publishes scalar footer presentation through the one `makePresentation` writer
   every phase transition and progress tick funnels through — no call site

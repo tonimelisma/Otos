@@ -542,10 +542,6 @@ extension CatalogReads where Lane == BackgroundLane {
         try await store.activeImportOperations(lane: lane)
     }
 
-    func activeSourceEraseOperations() async throws -> [ActiveSourceEraseOperation] {
-        try await store.activeSourceEraseOperations(lane: lane)
-    }
-
     func settleImportedAsset(
         operation: ActiveFileOperation,
         byteSize: Int64,

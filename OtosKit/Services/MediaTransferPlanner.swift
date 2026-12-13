@@ -7,8 +7,10 @@ import Foundation
 /// hops. Occupancy is expressed as typed requests; the caller
 /// resolves them and resumes until `.ready`.
 ///
-/// Import collision policy: absent → copy; regular file with matching live size and
-/// expected destination mtime → preexisting; every other occupant → next suffix.
+/// Import collision policy: absent → copy; the regular file an import copied from this same
+/// card path, still with the source's size and expected destination mtime → preexisting;
+/// every other occupant → next suffix. Size and mtime alone never make a file preexisting:
+/// a burst's frames share both, and a card Erase may delete what is preexisting.
 nonisolated enum MediaTransferPlanner {
     /// Destination folders any candidate of this snapshot could land in.
     ///
@@ -177,16 +179,6 @@ private nonisolated extension MediaTransferPlanner {
                 }
                 memberDestinations.append((member, relative))
 
-                if snapshot.policy.importSidecarFiles {
-                    for companion in member.companions where companion.primaryRelativePath == member.relativePath {
-                        companionDestinations[companion.relativePath] = ImportNaming.companionDestination(
-                            companion,
-                            primaryDestination: relative,
-                            policy: snapshot.policy
-                        )
-                    }
-                }
-
                 let decision = decideCandidate(
                     member: member,
                     candidate: relative,
@@ -201,6 +193,17 @@ private nonisolated extension MediaTransferPlanner {
                     dispositions[member.id] = .skipPreexisting(destination: path)
                 case let .copy(path):
                     dispositions[member.id] = .copy(destination: path)
+                    // Only a copied primary's companions need names: beside a primary an
+                    // earlier import landed, its companions are its own, not occupants.
+                    if snapshot.policy.importSidecarFiles {
+                        for companion in member.companions where companion.primaryRelativePath == member.relativePath {
+                            companionDestinations[companion.relativePath] = ImportNaming.companionDestination(
+                                companion,
+                                primaryDestination: relative,
+                                policy: snapshot.policy
+                            )
+                        }
+                    }
                 case .advanceSuffix:
                     advanceSuffix = true
                     break memberLoop
@@ -219,7 +222,7 @@ private nonisolated extension MediaTransferPlanner {
                     relativePath: companionPath,
                     capabilities: snapshot.destinationCapabilities
                 )
-                if reserved.contains(companionKey) || snapshot.destinationOccupantKeys.contains(companionKey) {
+                if reserved.contains(companionKey) || snapshot.destinationOccupantsByKey[companionKey] != nil {
                     advanceSuffix = true
                     break
                 }
@@ -290,14 +293,15 @@ private nonisolated extension MediaTransferPlanner {
             relativePath: candidate,
             capabilities: snapshot.destinationCapabilities
         )
-        if reserved.contains(candidateKey), !snapshot.destinationOccupantKeys.contains(candidateKey) {
+        let occupant = snapshot.destinationOccupantsByKey[candidateKey]
+        if reserved.contains(candidateKey), occupant == nil {
             // Reserved by an earlier planned copy in this plan — never collapse
             // source-internal duplicates into one destination.
             return .advanceSuffix
         }
 
-        if let occupant = namespace.folderOccupant(of: candidate) {
-            return .blocked(.destinationFolderOccupied(occupant: occupant))
+        if let folderOccupant = namespace.folderOccupant(of: candidate) {
+            return .blocked(.destinationFolderOccupied(occupant: folderOccupant))
         }
         guard let probe = namespace.occupancy(of: candidate) else {
             // The candidate's folder was not readable, so freeness is unproven.
@@ -312,6 +316,7 @@ private nonisolated extension MediaTransferPlanner {
             return catalogDecision(
                 member: member,
                 candidate: candidate,
+                importedFrom: occupant?.importedFrom,
                 liveByteSize: byteSize,
                 liveModifiedAt: modifiedAt
             )
@@ -323,10 +328,12 @@ private nonisolated extension MediaTransferPlanner {
     static func catalogDecision(
         member: PlanningFileFacts,
         candidate: MediaRelativePath,
+        importedFrom: MediaRelativePath?,
         liveByteSize: Int64?,
         liveModifiedAt: Date?
     ) -> CandidateDecision {
-        guard let sourceByteSize = member.byteSize,
+        guard importedFrom == member.relativePath,
+              let sourceByteSize = member.byteSize,
               let liveByteSize,
               sourceByteSize == liveByteSize,
               let expectedModifiedAt = ImportDestinationDate.expected(for: member),

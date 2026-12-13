@@ -142,29 +142,18 @@ struct CatalogStoreRemovablePresenceTests {
     }
 
     // Validates: APP-032
-    @Test func anErasedFileLeavesTheCatalogTogetherWithItsJournal() async throws {
+    @Test func anErasedFileLeavesTheCatalog() async throws {
         let staging = try makeTestDirectory().appending(path: "DeviceStaging/Camera", directoryHint: .isDirectory)
         let store = makeTestStore(location: .inMemory, scanCadence: .milliseconds(10))
         try await store.start(scansSavedLibraries: false)
         let kept = file("IMG_0001.JPG"), erased = file("IMG_0002.JPG")
         let rootPath = try await attachEnumerated(store, staging: staging, files: [kept, erased])
         let before = try #require(await store.planningRevisions(for: rootPath))
-        let operation = ActiveSourceEraseOperation(
-            key: .make(),
-            sourceKind: .deviceMTP,
-            sourceDeviceIdentity: identity,
-            sourceRootPath: rootPath,
-            sourceRelativePath: erased.relativePath,
-            sourceByteSize: erased.byteSize,
-            updatedAt: Date()
-        )
-        try await store.beginSourceEraseOperation(operation)
 
-        try await store.recordSourceFileErased(operation)
+        try await store.recordSourceFileErased(erased.relativePath, in: rootPath)
 
         #expect(try await visiblePaths(store, rootPath) == [kept.relativePath.rawValue])
         #expect(try await store.windowReads.catalogedAssetCount(for: .library(rootPath)) == 1)
-        #expect(try await store.backgroundReads.activeSourceEraseOperations().isEmpty)
         // The card's contents changed, so a plan built before the erase is stale.
         let after = try #require(await store.planningRevisions(for: rootPath))
         #expect(after.namespaceRevision > before.namespaceRevision)

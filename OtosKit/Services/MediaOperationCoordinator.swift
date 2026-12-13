@@ -155,7 +155,6 @@ actor MediaOperationCoordinator {
         // it up before this coordinator runs any import of its own.
         await MediaImportRecovery(
             store: store,
-            cameraImport: cameraImport,
             materializationRequester: materializationRequester
         ).run()
         // Subscribe before the first refresh: a change emitted while the refresh reads

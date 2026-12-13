@@ -92,8 +92,16 @@ A source that states the digest of an item's bytes gives it with its listing
 (`SourceListedItem.sourceDigest`). The row takes it, stamped with the facts the same listing
 wrote. A size the source reports later fills the stamp's missing size (ADR 0054).
 
-Import planning's collision decision remains fact-only: selected live path, live size,
-and the shared expected destination mtime; it reads no import provenance. A plan entry
+Import planning's collision decision reads no bytes: an occupant of the selected path is the
+card's file only when the catalog says an import copied it from this same card path, and its
+live size and the shared expected destination mtime still match. Size and mtime alone were
+the earlier rule, and it was wrong: two frames of a burst share a capture second and, where
+the format pads its files, a size (31 such pairs were found in one library), so a frame
+that had not been copied was skipped as its neighbour and could then be erased. An occupant
+of unknown origin is never the card's file: copying it again costs a duplicate, taking it
+for the card's costs a photo. The card path is compared without the card's own name or file
+date, because a card's mount name changes and a FAT card's times move with the time zone. A
+plan entry
 carries the source's current digest so the copy can be verified against it, and so the
 plan knows what the libraries already hold: an item whose every member's current digest
 matches an available library row (not pending trash) is skipped (`skipInLibrary`) —
