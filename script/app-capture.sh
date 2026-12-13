@@ -162,6 +162,34 @@ stop_watch() {
   fi
 }
 
+# CoreSimulator's disk image daemon (`simdiskimaged`), paused while the captures run on
+# GitHub's runner. It unloads the simulator runtimes the image came with, and ejects a runtime
+# by the disk number it holds for it: on the runner that number had become the sandbox
+# library's, and the daemon ejected the library mid-walk (issue #5,
+# docs/research/2026-12-07-the-sandbox-volume-and-its-server.md). Paused rather than ended:
+# launchd starts an ended daemon again. Never on a person's Mac, whose simulators are in use.
+PAUSED_DAEMONS=""
+pause_simulator_daemon() {
+  [[ "${GITHUB_ACTIONS:-}" == "true" ]] || return 0
+  local pid state
+  for pid in $(/usr/bin/pgrep -x simdiskimaged || true); do
+    if /usr/bin/sudo -n /bin/kill -STOP "$pid"; then
+      PAUSED_DAEMONS+="$pid "
+    fi
+    state="$(/bin/ps -o stat= -p "$pid" 2>/dev/null | tr -d ' ' || true)"
+    echo "op=appCapture phase=simulatorDaemon pid=$pid state=${state:-gone}"
+  done
+  [[ -n "$PAUSED_DAEMONS" ]] || echo "op=appCapture phase=simulatorDaemon outcome=nonePaused"
+}
+
+resume_simulator_daemon() {
+  local pid
+  for pid in $PAUSED_DAEMONS; do
+    /usr/bin/sudo -n /bin/kill -CONT "$pid" || true
+  done
+  PAUSED_DAEMONS=""
+}
+
 cleanup() {
   stop_watch
   otos_log_stream_close
@@ -174,8 +202,10 @@ cleanup() {
     "$ROOT_DIR/script/sandbox-library.sh" destroy --home "$home" || true
   done
   rmdir "$HOMES_DIR" 2>/dev/null || true
+  resume_simulator_daemon
 }
 trap cleanup EXIT
+pause_simulator_daemon
 
 # The number of the largest on-screen, normal-level window the process owns, through
 # CoreGraphics from JavaScript for Automation: numbers, owners and bounds need no Screen
@@ -322,7 +352,7 @@ walk_launch() {
     /usr/bin/log show --style compact --info --start "$launched_at" \
       --predicate '(process == "kernel" AND eventMessage BEGINSWITH "memorystatus: killing") OR process == "diskimagesiod" OR process == "diskimages-helper" OR (process == "diskarbitrationd" AND (eventMessage CONTAINS "kind = disk unmount" OR eventMessage CONTAINS "kind = disk eject")) OR (process != "diskarbitrationd" AND process != "Otos" AND (eventMessage CONTAINS[c] "unmount" OR eventMessage CONTAINS[c] "eject"))' \
       > "$events" 2>&1 || true
-    echo "op=appCapture phase=volumeEvents appearance=$appearance kills=$(/usr/bin/grep -c 'memorystatus: killing' "$events" | tr -d ' ') diskImageServerLines=$(/usr/bin/grep -cE 'diskimagesiod|diskimages-helper' "$events" | tr -d ' ') unmountRequests=$(/usr/bin/grep -c 'kind = disk unmount,' "$events" | tr -d ' ') path=$events" >&2
+    echo "op=appCapture phase=volumeEvents appearance=$appearance kills=$(/usr/bin/grep -c 'memorystatus: killing' "$events" | tr -d ' ') diskImageServerLines=$(/usr/bin/grep -cE 'diskimagesiod|diskimages-helper' "$events" | tr -d ' ') unmountRequests=$(/usr/bin/grep -c 'kind = disk unmount,' "$events" | tr -d ' ') simulatorEjects=$(/usr/bin/grep -cE 'simdiskimaged.*Ejecting disk' "$events" | tr -d ' ') path=$events" >&2
     stop_watch
     local lost
     lost="$(/usr/bin/awk '$2 == "lost" { print $1; exit }' "$watch")"
