@@ -82,22 +82,45 @@ The request's shape matches none of the tools alone, on a scratch sparse bundle 
 | `diskutil unmount <mount>` | unmount `0x0` |
 | the runner's | unmount `0x0`; 10 s later unmount `0x1`, eject |
 
+## The ninth occurrence: the simulator's disk image daemon (2026-12-13)
+
+PR #95's run 49052928563, dark pass, Library view. The record named the requester
+(`volume-events-dark.txt`):
+
+- 01:59:46–01:59:50: `simdiskimaged`, CoreSimulator's root daemon, tried three times to unmount
+  the watchOS runtime at `/Library/Developer/CoreSimulator/Volumes/watchOS_24R362`, and failed.
+- 01:59:52.639: `simdiskimaged` logged `Ejecting disk15`.
+- 01:59:53.07: the kernel unmounted volume `OtosTourLibrary` (`disk16s1`, the APFS container
+  on `disk15`).
+- 01:59:53.288: `diskimagesiod` logged that its IO daemon of `disk15` was shutting down: the
+  library's sparse bundle.
+- It then went on to the tvOS runtime and `disk7`.
+
+So the daemon, unloading a watchOS runtime, ejected the disk that served the library. That the
+number was one the runtime had held before and macOS had given to the library since is an
+inference: nothing recorded what `disk15` was before this launch.
+
+`script/app-capture.sh` therefore pauses `simdiskimaged` (`SIGSTOP`) while it runs on GitHub's
+runner and resumes it at the end. It prints `op=appCapture phase=simulatorDaemon pid= state=`,
+where a state starting with `T` is paused. A lost volume's `phase=volumeEvents` line counts
+`simulatorEjects=`. Rejected:
+
+- Ending the daemon: launchd starts it again on the next request.
+- Making the volume again after a loss: the app would be walking a library that had vanished.
+
 ## What is established, and what is not
 
 - **Established:** the volume is taken by a Disk Arbitration unmount and eject that another
   process asks for, outside Otos. A dying server is ruled out: the eighth loss came with the
   volume served by `diskimagesiod`, and its server logged an eject.
 - **Established:** the loss happens well before the Edit view: in the eighth, 17 s before.
-- **Not established:** who asks. Disk Arbitration redacts the requester. From now on every
-  launch of the capture runs a watch over the library's volume
-  (`volume-watch-<appearance>.txt`). It records:
-  - each `diskutil`, `hdiutil` or `umount` process, with its parents (the unmount took 10 s,
-    so a command-line requester is still running when the watch looks);
-  - the whole process list when the volume goes.
-
-  A failed walk prints `op=appCapture phase=volumeWatch requesters= lost= path=` and the
-  requesters' lines. `volume-events-<appearance>.txt` now also keeps any other process's lines
-  about an unmount or an eject.
+- **Established:** in the ninth, `simdiskimaged` asked. The eighth has the same shape, but its
+  record kept no line from that daemon, so its requester stays unproven.
+- Every launch of the capture runs a watch over the library's volume
+  (`volume-watch-<appearance>.txt`). It records each `diskutil`, `hdiutil` or `umount` process
+  with its parents, and the whole process list when the volume goes. A failed walk prints
+  `op=appCapture phase=volumeWatch requesters= lost= path=` and the requesters' lines.
+  `volume-events-<appearance>.txt` keeps any other process's lines about an unmount or an eject.
 
 ## The library's volume
 
