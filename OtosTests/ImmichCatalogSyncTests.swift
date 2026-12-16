@@ -525,71 +525,46 @@ struct ImmichCatalogSyncTests {
         }
     }
 
-    // Validates: APP-096
-    /// A pass says how far its listing is after each batch it applied, then how far its images
-    /// are of the rows owed them when the fetch began: what the Activity row shows
-    /// (`ImmichAccountStatus.SyncProgress`). The count the image fetch reports against is the
-    /// rows its walk reads: exact, through the walk's own index.
-    @Test func aPassReportsHowFarItsListingAndImagesAreOfTheRowsItsWalkReads() async throws {
-        do {
-            let fixture = try await FileFixture.make()
-            let preview = try Self.jpeg(width: 300, height: 200)
-            let unsized = (0 ..< ImmichCatalogSync.batchSize * 2 - 3).map { Self.asset("x\($0)") }
-            let sized = [Self.asset("a"), Self.asset("b"), Self.exif("a", size: 1), Self.exif("b", size: 2)]
-            let server = ScriptedServer([unsized + sized + [Self.complete]], previews: { _ in preview })
-            let sync = ImmichCatalogSync(
-                rootPath: fixture.rootPath, source: server, store: fixture.store, volumeCapacity: ampleVolumeCapacity
-            )
-            let progress = Mutex<[ImmichAccountStatus.SyncProgress]>([])
-            let record: @Sendable (ImmichSyncReport) async -> Void = { report in
-                if case let .progress(step) = report {
-                    progress.withLock { $0.append(step) }
+    // Validates: APP-064
+    /// The walk says it began when rows are owed the server's images, and only then: what the
+    /// account's `Syncing…` in Settings covers beside the listing. The count it logs is the
+    /// rows it reads: exact, through its own index.
+    @Test func aWalkSaysItBeganOnlyWhenRowsAreOwedImages() async throws {
+        let fixture = try await FileFixture.make()
+        let preview = try Self.jpeg(width: 300, height: 200)
+        let serves = Mutex(false)
+        let server = ScriptedServer(
+            [
+                [Self.asset("a"), Self.asset("b"), Self.asset("c"), Self.exif("a", size: 1), Self.exif("b", size: 2), Self.complete],
+                [Self.complete], [Self.complete],
+            ],
+            previews: { _ in
+                guard serves.withLock({ $0 }) else {
+                    throw URLError(.badServerResponse)
                 }
+                return preview
             }
+        )
+        let sync = ImmichCatalogSync(
+            rootPath: fixture.rootPath, source: server, store: fixture.store, volumeCapacity: ampleVolumeCapacity
+        )
+        let reports = Mutex<[ImmichSyncReport]>([])
+        let record: @Sendable (ImmichSyncReport) async -> Void = { report in reports.withLock { $0.append(report) } }
+        // The server gives no previews, so the rows stay owed after the pass.
+        _ = await sync.pass(onReport: record)
+        #expect(reports.withLock { $0 } == [.answered, .listed, .walkBegan])
+        let walked = try await fixture.store.backgroundReads.sourceProductCandidates(
+            rootPath: fixture.rootPath, after: nil, limit: 100
+        )
+        #expect(walked.count == 2)
+        #expect(try await fixture.store.backgroundReads.sourceProductsOwedCount(rootPath: fixture.rootPath) == 2)
 
-            let listed = ImmichCatalogSync.batchSize * 2 - 1
-            #expect(await sync.pass(onReport: record) == .synced(listed: listed, deleted: 0, full: false))
-            let steps = progress.withLock { $0 }
-            let listing = steps.compactMap { step -> Int? in
-                guard case let .listing(count) = step else { return nil }
-                return count
-            }
-            // After each applied batch: the first batch's assets, rising, to all it listed.
-            #expect(listing.first == ImmichCatalogSync.batchSize)
-            #expect(listing == listing.sorted())
-            #expect(listing.last == listed)
-            #expect(Array(steps.drop {
-                if case .listing = $0 {
-                    true
-                } else {
-                    false
-                }
-            }) == [
-                .images(done: 0, total: 2),
-                .images(done: 2, total: 2),
-            ])
-            await fixture.store.shutdown()
-        }
-
-        do {
-            let fixture = try await FileFixture.make()
-            let server = ScriptedServer([[
-                Self.asset("a"), Self.asset("b"), Self.asset("c"),
-                Self.exif("a", size: 1), Self.exif("b", size: 2), Self.complete,
-            ]])
-            let sync = ImmichCatalogSync(
-                rootPath: fixture.rootPath, source: server, store: fixture.store, volumeCapacity: ampleVolumeCapacity
-            )
-            // The server gives no previews, so the rows stay owed after the pass.
-            _ = await sync.pass()
-            let walked = try await fixture.store.backgroundReads.sourceProductCandidates(
-                rootPath: fixture.rootPath, after: nil, limit: 100
-            )
-            let counted = try await fixture.store.backgroundReads.sourceProductsOwedCount(rootPath: fixture.rootPath)
-            #expect(walked.count == 2)
-            #expect(counted == walked.count)
-            await fixture.store.shutdown()
-        }
+        serves.withLock { $0 = true }
+        _ = await sync.pass()
+        reports.withLock { $0 = [] }
+        _ = await sync.pass(onReport: record)
+        #expect(reports.withLock { $0 } == [.answered, .listed], "nothing is owed, so no walk began")
+        await fixture.store.shutdown()
     }
 
     /// `run()` is the one loop: a request rings a pass, and passes never overlap.

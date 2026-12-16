@@ -63,10 +63,10 @@ struct PhotoCopiesTests {
         let accountJPEG = MediaAssetID(libraryRootPath: account, relativePath: MediaRelativePath(rawValue: "a/IMG_1.JPG"))
         let photoOf = PeopleSnapshot.photos(
             stackKeys: [jpeg: raw],
-            copies: [[
+            copies: PeopleSnapshot.ranked([[
                 PeopleSnapshot.Copy(asset: accountJPEG, rootID: 2, isAccount: true),
                 PeopleSnapshot.Copy(asset: jpeg, rootID: 1, isAccount: false),
-            ]]
+            ]])
         )
         // The account's copy stands for the library's, which is its stack's key's file.
         #expect(photoOf == [jpeg: raw, accountJPEG: raw])

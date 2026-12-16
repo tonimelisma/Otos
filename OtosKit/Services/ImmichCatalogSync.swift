@@ -42,15 +42,15 @@ nonisolated struct ImmichSessionSyncSource: ImmichSyncSource {
 
 /// What the sync reports to its account's owner as it goes. A listing pass reports, in this
 /// order: its server answered (once, as soon as its first batch is applied and acknowledged),
-/// its listing was applied to the stream's end, and its outcome; between them, how far its
-/// listing is after each batch it applied. The walk over the rows owed the server's images,
-/// which runs beside the listing passes (ADR 0046 §5), reports how far it is after each page
-/// it fetched (`progress(.images)`) and that it ended.
+/// its listing was applied to the stream's end, and its outcome. The walk over the rows owed
+/// the server's images, which runs beside the listing passes (ADR 0046 §5), reports that it
+/// began, when rows are owed, and that it ended.
 nonisolated enum ImmichSyncReport: Equatable, Sendable {
     case answered
-    case progress(ImmichAccountStatus.SyncProgress)
     case listed
     case ended(ImmichSyncPassOutcome)
+    /// The walk began, with rows owed the server's images.
+    case walkBegan
     /// The walk over the rows owed the server's images ended, whatever it came to.
     case walkEnded
 }
@@ -375,7 +375,7 @@ actor ImmichCatalogSync: QuiescentOwner {
     /// their loops, for a caller that wants both settled before it reads the catalog. The
     /// outcome is the stream's; a product that could not be fetched stays owed and is asked
     /// for again by the next walk, and one the server says it does not have is not.
-    /// `onReport` hears `answered`, `progress` and `listed`; the caller reports the outcome.
+    /// `onReport` hears `answered`, `listed` and `walkBegan`; the caller reports the outcome.
     func pass(onReport: @escaping @Sendable (ImmichSyncReport) async -> Void = { _ in }) async -> ImmichSyncPassOutcome {
         let outcome = await listingPass(onReport: onReport).outcome
         if case .synced = outcome {
@@ -710,18 +710,16 @@ actor ImmichCatalogSync: QuiescentOwner {
             }
             if batch.lineCount >= Self.batchSize {
                 try await apply(&batch, pass: &pass, scan: scan, into: &tally)
-                await reports.report(.progress(.listing(listed: tally.observed.count)))
             }
         }
         try await apply(&batch, pass: &pass, scan: scan, into: &tally)
-        await reports.report(.progress(.listing(listed: tally.observed.count)))
         return nil
     }
 
     /// What a pass reports while it lists: its one report that its server answered — a line
-    /// of its stream was read — and how far its listing is after each applied batch. Whether
-    /// Otos could apply what the server said is the pass's outcome, not the server's reach,
-    /// so a batch the Store refuses never shows the server as unreachable.
+    /// of its stream was read. Whether Otos could apply what the server said is the pass's
+    /// outcome, not the server's reach, so a batch the Store refuses never shows the server as
+    /// unreachable.
     private struct PassReports {
         let report: @Sendable (ImmichSyncReport) async -> Void
         private var answered = false
@@ -981,9 +979,9 @@ actor ImmichCatalogSync: QuiescentOwner {
     /// rendering (ADR 0035): the preview at the server's size, for a still, and the grid
     /// thumbnail drawn from it. One request per asset; Immich's separate thumbnail is never
     /// needed. Each page is read after the last one's path, as the catalog is then, so a row a
-    /// pass lists ahead of the cursor during the walk is walked too. `onReport` hears how far
-    /// it is after each page: the rows tried of those owed when it began, an exact count over
-    /// the walk's own index; a count that failed is logged and reported as no total, never 0.
+    /// pass lists ahead of the cursor during the walk is walked too. `onReport` hears that it
+    /// began when rows are owed, by an exact count over the walk's own index, which is logged;
+    /// a count that failed is logged too, and says nothing about whether rows are owed.
     func fetchProducts(
         onReport: @escaping @Sendable (ImmichSyncReport) async -> Void = { _ in }
     ) async -> ProductFetchOutcome {
@@ -1005,7 +1003,7 @@ actor ImmichCatalogSync: QuiescentOwner {
             OtosLog.thumbnails.noticeOperation("immich.products", phase: "walkBegan", fields: [
                 "rootPath": rootPath.rawValue, "owed": owed.map { "\($0)" } ?? "unknown",
             ])
-            await onReport(.progress(.images(done: 0, total: owed)))
+            await onReport(.walkBegan)
         }
         var cursor: MediaRelativePath?
         while true {
@@ -1025,9 +1023,7 @@ actor ImmichCatalogSync: QuiescentOwner {
                 break
             }
             cursor = last.id.relativePath
-            let stop = await fetch(page, into: directory, tally: &tally)
-            await onReport(.progress(.images(done: tally.tried, total: owed)))
-            if let stop {
+            if let stop = await fetch(page, into: directory, tally: &tally) {
                 return stop
             }
         }

@@ -501,6 +501,10 @@ nonisolated enum PreviewFaceSQL {
     /// A still out of the Trash whose stored preview is still to come; the condition of
     /// `CatalogSchema.stillAwaitsPreviewIndexName`.
     static let stillAwaitsPreview = "kind IN ('image', 'raw') AND trash_path IS NULL AND \(awaitsPreview)"
+    /// Such a still whose preview Otos will make or fetch unasked. One its source said it holds
+    /// no image of is downloaded and rendered only once it is opened (ADR 0046 §7), so nothing
+    /// a count of work left can wait for is coming. Not the index's condition, which is frozen.
+    static let stillPreviewIsComing = "\(stillAwaitsPreview) AND source_products_absent = 0"
     /// A video out of the Trash whose frames are not yet read for faces; the condition of
     /// `CatalogSchema.videoOwesFacesIndexName`.
     static let videoOwesFaces = "trash_path IS NULL AND \(EnrichmentClaimGateway.videoFacesStalenessSQLPredicate())"
@@ -573,13 +577,13 @@ nonisolated enum PreviewFaceSQL {
             ))
             """
         }
-        let stillUnread = firstUnread("(\(stillOwesFaces)) OR (\(stillAwaitsPreview))")
+        let stillUnread = firstUnread("(\(stillOwesFaces)) OR (\(stillPreviewIsComing))")
         return """
         SELECT
             (SELECT COUNT(*) FROM media_asset INDEXED BY \(CatalogSchema.stillOwesFacesIndexName)
                 WHERE \(visible) AND \(stillOwesFaces) AND \(stillUnread)),
             (SELECT COUNT(*) FROM media_asset INDEXED BY \(CatalogSchema.stillAwaitsPreviewIndexName)
-                WHERE \(visible) AND \(stillAwaitsPreview) AND \(stillUnread)),
+                WHERE \(visible) AND \(stillPreviewIsComing) AND \(stillUnread)),
             (SELECT COUNT(*) FROM media_asset INDEXED BY \(CatalogSchema.videoOwesFacesIndexName)
                 WHERE \(visible) AND \(videoOwesFaces) AND \(readsVideoFaces)
                 AND NOT \(LivePhotoSQL.isPairedMotion("media_asset"))

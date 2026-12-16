@@ -26,11 +26,6 @@ nonisolated enum AssetRowSQL {
     ORDER BY \(CatalogSchema.copyRank("copy"))
     """
 
-    static let askedPhotoSeedsSQL = """
-    SELECT \(PhotoStackSQL.Seeds.columns(of: "media_asset")) FROM media_asset
-    WHERE \(AssetKey.exactText())
-    """
-
     static let photoCopyKeySQL = """
     SELECT CASE WHEN has_copies = 1 THEN copy_key END FROM media_asset
     WHERE \(AssetKey.exactText())
@@ -252,16 +247,6 @@ nonisolated enum AssetRowSQL {
     WHERE library_root_id = ?2 AND source_item_id = ?3
       AND (byte_size IS NOT ?1 OR hidden_by_source IS NOT source_deleted)
     """
-
-    /// An account's items its server has not read yet and not in its trash, through the index
-    /// that holds only rows with a source ID and no size (v84).
-    static let unreadSourceItemCountSQL = """
-    SELECT COUNT(*) FROM media_asset INDEXED BY \(unreadIndexName)
-    WHERE library_root_id = ? AND \(unreadPredicate)
-    """
-
-    static let unreadIndexName = "idx_media_asset_source_unread"
-    static let unreadPredicate = "\(unreadSQL) AND source_deleted = 0 AND trash_path IS NULL"
 
     static let pathOfSourceItemSQL = "SELECT relative_path FROM media_asset WHERE library_root_id = ? AND source_item_id = ?"
 

@@ -1084,6 +1084,56 @@ struct PeopleStoreTests {
     }
 
     // Validates: APP-072
+    /// A read by key laid over the whole read gives what a whole read would, whichever photos it
+    /// names: the hash of assignment's inputs, the file each face's photo stands for, and each
+    /// person's photos. The photos are the shapes that cross: a RAW and its HEIC with an
+    /// identical copy of each, all read for faces, and three copies whose first has no face.
+    /// When one photo's read moved what another stood for, every pass found its inputs moved,
+    /// assigned every face and wrote likenesses, which named photos for the next pass: People
+    /// never settled, and held the turn the photo descriptions wait for.
+    @Test func aReadByKeyGivesWhatAWholeReadGives() async throws {
+        let names = ["a/1.dng", "a/1.heic", "b/1.dng", "b/1.heic", "c/1.jpg", "c/2.jpg", "c/3.jpg"]
+        let directory = try makeTestDirectory()
+        for folder in ["a", "b", "c"] {
+            try FileManager.default.createDirectory(at: directory.appending(path: "Pictures/\(folder)"), withIntermediateDirectories: true)
+        }
+        let library = try await FaceEnrichmentTests.ScannedLibrary.make(in: directory, files: names)
+        let store = library.store
+        try await library.readFaces(names.enumerated().map { index, name in
+            library.result(for: name, faces: name == "c/1.jpg" ? [] : [Self.lookalike(index)])
+        })
+        for (byte, copies) in [(UInt8(1), ["a/1.dng", "b/1.dng"]), (2, ["a/1.heic", "b/1.heic"]), (3, ["c/1.jpg", "c/2.jpg", "c/3.jpg"])] {
+            let digest = try #require(ContentDigest(bytes: Array(repeating: byte, count: ContentDigest.byteCount)))
+            for (id, asset) in try await store.windowReads.mediaAssets(for: copies.map(library.id)) {
+                _ = try await store.applyContentHash(ContentHashResult(
+                    id: id, contentHash: digest, sourceSize: asset.byteSize,
+                    sourceMTimeSeconds: MediaAsset.mtimeSeconds(asset.contentModifiedAt)
+                ))
+            }
+        }
+        let person = try #require(try await store.perform(.moveToNewPerson(
+            names.filter { $0 != "c/1.jpg" }.map { FaceID(asset: library.id($0), index: 0) }, name: "Sam"
+        )).person)
+
+        let whole = try await store.backgroundReads.peopleSnapshot()
+        let facts = whole.computedGalleryFacts
+        #expect(facts[person]?.media == MediaCount(photos: 2), "the pair and its copies are one photo, the three copies another")
+        func photos(_ read: PeopleSnapshot) -> [MediaAssetID] {
+            read.faces.map { read.photoOf[$0.id.asset] ?? $0.id.asset }
+        }
+        for chosen in 1 ..< (1 << names.count) {
+            let asked = Set(names.indices.filter { chosen & (1 << $0) != 0 }.map { library.id(names[$0]) })
+            let keyed = try await whole.replacing(asked, with: store.backgroundReads.peopleSnapshot(of: asked))
+            let named = asked.map(\.relativePath.rawValue).sorted()
+            #expect(keyed.faces == whole.faces, "\(named)")
+            #expect(photos(keyed) == photos(whole), "\(named)")
+            #expect(AssignmentInputs(keyed) == AssignmentInputs(whole), "\(named)")
+            #expect(keyed.computedGalleryFacts == facts, "\(named)")
+        }
+        await store.shutdown()
+    }
+
+    // Validates: APP-072
     /// A burst of changes costs one pass after the one in flight (ADR 0032 rule 2): a request
     /// adds to a revision, and the pass that starts next covers every request made before it.
     /// On the reference library a run of content hashes, each finding a copy, rang People once a

@@ -111,9 +111,6 @@ nonisolated struct ActivityPresentation: Equatable, Sendable {
                 continue
             }
             rows.append(row)
-            if row.status == .working {
-                working.append((.distantFuture, row))
-            }
         }
         let needsYou = rows.filter { $0.status == .needsYou }
         let waiting = rows.filter { $0.status == .waiting || $0.status == .needsYou }
@@ -253,70 +250,28 @@ nonisolated struct ActivityPresentation: Equatable, Sendable {
         bytes.formatted(.byteCount(style: .file))
     }
 
-    /// An Immich account's row, or nil when it is up to date: syncing or connecting works,
-    /// offline waits, and signed out needs the user, who signs in again in Settings. A server
-    /// that stops answering is said here, on the account it is, never as the items it held
-    /// back; so are the assets the server has not read yet, which Otos does not show until it
-    /// has (v84), and which make an otherwise current account wait on its server.
+    /// An Immich account's row, by its name, or nil while its server answers or has not been
+    /// asked yet. An account that connects, syncs or fetches images brings itself up to date,
+    /// with nothing for the user to know or do, so it is not listed (Settings says when it last
+    /// synced). One that is offline waits, and one signed out needs the user, who signs in
+    /// again in Settings: a server that stops answering is said here, on the account it is,
+    /// never as the items it held back.
     private static func row(_ account: ActivityAccount) -> Row? {
-        var status: Status
-        var details: [String]
-        var bar: Bar?
-        var action: Action?
-        if account.status.isSyncing {
-            let progress = account.status.progress.flatMap(syncProgressLine)
-            (status, details) = (.working, progress.map { [$0.text] } ?? [])
-            bar = progress?.bar
-        } else {
-            switch account.status.reach {
-            case .connecting: (status, details) = (.working, ["Connecting to the server"])
-            case .offline: (status, details) = (.waiting, ["The server isn’t answering. Otos will try again."])
-            case .signedOut:
-                (status, details) = (.needsYou, ["You’re signed out of this account. Sign in again in Settings."])
-                action = .openSettings("Open Settings…")
-            case .online: (status, details) = (.upToDate, [])
-            }
-        }
-        if let unread = account.status.unread, unread > 0 {
-            details.append(unreadText(unread))
-            if status == .upToDate {
-                status = .waiting
-            }
-        }
-        guard status != .upToDate else {
+        let (status, detail, action): (Status, String, Action?)
+        switch account.status.reach {
+        case .connecting, .online:
             return nil
-        }
-        return Row(
-            id: "immich.\(account.name)", systemImage: "server.rack", title: "Syncing “\(account.name)”",
-            details: details, status: status, bar: bar, reason: status == .working ? nil : details.first, action: action
-        )
-    }
-
-    /// The account's assets its server has not read, which are not shown until it has.
-    static func unreadText(_ count: Int) -> String {
-        let items = count == 1 ? "photo or video" : "photos and videos"
-        return "The server hasn’t processed \(count.formatted()) \(items) yet. They appear once it has."
-    }
-
-    /// How far an account's pass is: its listing so far, with no bar, since the stream names
-    /// no total ahead of its end; then its images, with a bar when the rows owed them were
-    /// counted. Nil before anything is listed or tried, which says nothing worth a line.
-    static func syncProgressLine(_ progress: ImmichAccountStatus.SyncProgress) -> (text: String, bar: Bar?)? {
-        switch progress {
-        case let .listing(listed):
-            guard listed > 0 else { return nil }
-            return ("\(listed.formatted()) \(listed == 1 ? "photo or video" : "photos and videos") so far", nil)
-        case let .images(done, total):
-            guard let total, total > 0 else {
-                guard done > 0 else { return nil }
-                return ("\(done.formatted()) \(done == 1 ? "thumbnail" : "thumbnails") so far", nil)
-            }
-            let shown = min(done, total)
-            return (
-                "\(shown.formatted()) of \(total.formatted()) \(total == 1 ? "thumbnail" : "thumbnails")",
-                Bar(done: shown, total: total)
+        case .offline:
+            (status, detail, action) = (.waiting, "The server isn’t answering. Otos will try again.", nil)
+        case .signedOut:
+            (status, detail, action) = (
+                .needsYou, "You’re signed out of this account. Sign in again in Settings.", .openSettings("Open Settings…")
             )
         }
+        return Row(
+            id: "immich.\(account.name)", systemImage: "server.rack", title: account.name,
+            details: [detail], status: status, reason: detail, action: action
+        )
     }
 
     private static func more(_ count: Int) -> String? {

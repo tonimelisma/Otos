@@ -19,22 +19,14 @@
     @Suite(.testScope, .serialized)
     struct CatalogMigrationCostTests {
         /// The newest migration, and the statements that put a catalog it migrated back to the
-        /// schema before it: v93 only drops the card-erase journal, so the empty table comes back
-        /// and its record goes.
-        static let newest = CatalogSchema.noEraseJournalMigrationIdentifier
+        /// schema before it: v94 only drops an index, so the index comes back and its record goes.
+        static let newest = CatalogSchema.noUnreadIndexMigrationIdentifier
 
         static func schemaBeforeNewest() throws -> [String] {
             [
                 """
-                CREATE TABLE active_source_erase (
-                    operation_key TEXT PRIMARY KEY NOT NULL,
-                    source_kind TEXT NOT NULL,
-                    source_device_identity TEXT,
-                    source_root_path TEXT NOT NULL,
-                    source_relative_path TEXT NOT NULL,
-                    source_byte_size INTEGER,
-                    updated_at DOUBLE NOT NULL
-                )
+                CREATE INDEX idx_media_asset_source_unread ON media_asset(library_root_id)
+                WHERE source_item_id IS NOT NULL AND byte_size IS NULL
                 """,
                 "DELETE FROM grdb_migrations WHERE identifier = '\(newest)'",
             ]

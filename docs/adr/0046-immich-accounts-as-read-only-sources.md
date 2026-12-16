@@ -302,7 +302,7 @@ size, which only its metadata gives, and none of the server's images, which it m
 after. The server's own timeline and search leave such an asset out (they join its metadata),
 and an external library's scan lists one long before its metadata job runs — 942 on the
 test Immich server on 2026-11-28, which Otos showed as placeholders. It shows once the server
-reports its size; the account's Activity row counts the ones waiting
+reports its size
 (`docs/research/2026-11-28-immich-unprocessed-assets.md`). `AssetDeleteV1` purges the row. `SyncResetV1` runs a full
 resync: rows the resync does not list are purged only after it completes. The resync is
 recorded as owed in the catalog (`library_root.resync_owed`, migration v41) before the
@@ -377,12 +377,9 @@ sync that did not happen.
   account's status says when it last synced, not whether it is connected: the last pass
   that applied the stream to its end is kept in the catalog (`library_root.last_synced_at`),
   so it is known at a launch whose server does not answer.
-- While a pass runs, its status also says how far it is, in exact counts the pass reports as
-  it goes: the assets its stream has listed, after each applied batch (the stream names no
-  total ahead of its end, and the server's statistics are not asked: they need not count what
-  the stream lists), then the rows it has tried of those owed the server's images when the
-  fetch began, counted over the walk's own index (`ImmichAccountStatus.SyncProgress`). A pass
-  that ends clears it.
+- While a pass applies the stream or the walk fetches the server's images, Settings says
+  `Syncing…`, with no count: how far a sync is helps the user do nothing (ADR 0058). The walk
+  logs how many rows it began with (`op=immich.products phase=walkBegan`).
 - Stored thumbnails and previews, Immich's or Otos's (§7), serve the grid, loupe,
   compare, curation, and every filter.
 - Work that needs original bytes reports that the server is offline instead of waiting

@@ -362,39 +362,32 @@ struct ImmichAccountsTests {
 
     // Validates: APP-064
     /// The walk over the server's images runs beside the listing passes (ADR 0046 §5): a pass
-    /// that answers, lists and ends during it leaves the account syncing with the walk's
-    /// count, and the walk's end with no pass running ends the sync.
+    /// that answers, lists and ends during it leaves the account syncing, and the walk's end
+    /// with no pass running ends the sync.
     @Test func anAccountSyncsWhileItsPassOrItsWalkRuns() {
         var work = ImmichSyncWork()
         #expect(!work.isSyncing)
-
-        work.apply(.progress(.listing(listed: 3)))
-        #expect(!work.isSyncing, "a pass whose server has not answered is not syncing")
         work.apply(.answered)
-        work.apply(.progress(.listing(listed: 4)))
-        #expect(work.isSyncing && work.progress == .listing(listed: 4))
+        #expect(work.isSyncing)
         work.apply(.listed)
-        work.apply(.progress(.images(done: 0, total: 25)))
+        work.apply(.walkBegan)
         work.apply(.ended(.synced(listed: 4, deleted: 0, full: false)))
-        #expect(work.isSyncing && work.progress == .images(done: 0, total: 25), "the walk runs on")
+        #expect(work.isSyncing, "the walk runs on")
 
-        // The poll's pass during the walk: the walk's count stays shown.
+        // The poll's pass during the walk.
         work.apply(.answered)
-        work.apply(.progress(.listing(listed: 1)))
-        work.apply(.progress(.images(done: 64, total: 25)))
-        #expect(work.progress == .images(done: 64, total: 25))
         work.apply(.ended(.synced(listed: 1, deleted: 0, full: false)))
-        #expect(work.isSyncing && work.progress == .images(done: 64, total: 25))
-
+        #expect(work.isSyncing)
         work.apply(.walkEnded)
-        #expect(!work.isSyncing && work.progress == nil)
+        #expect(!work.isSyncing)
 
-        // A walk that ends while a pass lists leaves the pass's count.
-        work.apply(.progress(.images(done: 0, total: 2)))
+        // A walk that ends while a pass lists leaves the pass's.
+        work.apply(.walkBegan)
         work.apply(.answered)
-        work.apply(.progress(.listing(listed: 7)))
         work.apply(.walkEnded)
-        #expect(work.isSyncing && work.progress == .listing(listed: 7))
+        #expect(work.isSyncing)
+        work.apply(.ended(.synced(listed: 1, deleted: 0, full: false)))
+        #expect(!work.isSyncing)
     }
 
     // Validates: APP-064

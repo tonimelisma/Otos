@@ -116,8 +116,8 @@ struct CatalogStoreSchemaMigrationTests {
         let run = try CatalogStore.applyPendingMigrations(queue) { step, total in
             steps.record("\(step)/\(total)")
         }
-        #expect(steps.recorded == (1 ... 31).map { "\($0)/31" })
-        #expect(run.applied == 31)
+        #expect(steps.recorded == (1 ... 32).map { "\($0)/32" })
+        #expect(run.applied == 32)
         let applied = try await queue.read { db in try CatalogStore.migrator.appliedIdentifiers(db) }
         #expect(applied == Set(CatalogStore.knownMigrationIdentifiers))
 
@@ -151,8 +151,8 @@ struct CatalogStoreSchemaMigrationTests {
         let run = try CatalogStore.applyPendingMigrations(queue) { step, total in
             steps.record("\(step)/\(total)")
         }
-        #expect(steps.recorded == (1 ... 31).map { "\($0)/31" })
-        #expect(run.applied == 31)
+        #expect(steps.recorded == (1 ... 32).map { "\($0)/32" })
+        #expect(run.applied == 32)
     }
 
     private final class StepLog: Sendable {
@@ -379,6 +379,7 @@ struct CatalogStoreSchemaMigrationTests {
             CatalogSchema.captureRequestMigrationIdentifier,
             CatalogSchema.personTagsMigrationIdentifier,
             CatalogSchema.noEraseJournalMigrationIdentifier,
+            CatalogSchema.noUnreadIndexMigrationIdentifier,
         ])
         #expect(columns.contains("file_identifier"))
         #expect(rows == 1)

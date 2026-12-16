@@ -65,9 +65,6 @@ CORRELATED SCALAR SUBQUERY 1
 CORRELATED SCALAR SUBQUERY 2
   SEARCH member USING INDEX idx_media_asset_content_identifier (library_root_id=? AND content_identifier=? AND parent_path=?)
 
-== AssetRowSQL.askedPhotoSeedsSQL
-SEARCH media_asset USING INDEX sqlite_autoindex_media_asset_1 (library_root_id=? AND relative_path=?)
-
 == PeopleSQL.writePersonSummarySQL
 SEARCH p USING INTEGER PRIMARY KEY (rowid=?)
 SEARCH f USING COVERING INDEX sqlite_autoindex_face_1 (library_root_id=? AND relative_path=? AND face_index=?) LEFT-JOIN

@@ -3603,7 +3603,7 @@ nonisolated enum CatalogSchema {
     ///   writes both (`sourceHiddenSQL`, `writeSourceByteSizeSQL`), and the order indexes keep
     ///   covering the one they test.
     /// - `idx_media_asset_source_unread` holds those rows alone, for the account's count of
-    ///   them (`unreadSourceItemCount`): 943 of the reference library's 149,581 on 2026-11-28.
+    ///   them, which v94 drops: 943 of the reference library's 149,581 on 2026-11-28.
     /// Rows are written before the index that holds them.
     static let sourceUnreadHiddenMigrationIdentifier = "v84_source_unread_hidden"
 
@@ -3936,6 +3936,12 @@ nonisolated enum CatalogSchema {
     static let noEraseJournalMigrationIdentifier = "v93_no_erase_journal"
 
     static let noEraseJournalStatement = "DROP TABLE active_source_erase"
+
+    /// v94 (ADR 0058): nothing counts an account's assets its server has not read any more, so
+    /// v84's index of them goes. What hides them is a column (`hidden_by_source`).
+    static let noUnreadIndexMigrationIdentifier = "v94_no_source_unread_index"
+
+    static let noUnreadIndexStatement = "DROP INDEX idx_media_asset_source_unread"
 
     /// v90, and how many recipes it took back (`op=catalog.migration.exposureRange`).
     static func migrateToExposureRange(_ db: Database) throws {

@@ -1683,10 +1683,11 @@ extension CatalogStore {
     /// with a face row no reading writes (no vector row, an assignment no case holds) is left
     /// out whole and owes its faces again (`oweFacesAgain`).
     ///
-    /// With `photos`, only those photos' faces are read, each by key, with their copies and the
-    /// stacks that hold them; the people, their stored facts and the key photos are read whole
-    /// (they are few). What `PeopleAssignment` lays over the read it holds when a change named
-    /// its rows (`PeopleSnapshot.replacing`), so a pass costs what changed.
+    /// With `photos`, only those photos' faces are read, each by key, with the photos' copies;
+    /// the people, their stored facts and the key photos are read whole (they are few). What
+    /// `PeopleAssignment` lays over the read it holds when a change named its rows
+    /// (`PeopleSnapshot.replacing`), so a pass costs what changed. It reads no stacks: a change
+    /// that moves one is read whole, and the stacks held stand.
     func peopleSnapshot(of photos: Set<MediaAssetID>? = nil, lane: CatalogReadLane) async throws -> PeopleSnapshot {
         let pathsByRowID = roots.pathsByRowID
         let rowIDs = roots.rowIDSnapshot()
@@ -1773,11 +1774,15 @@ extension CatalogStore {
             }
             if let asked {
                 let ofPhoto = try db.cachedStatement(sql: PeopleSQL.peopleFacesOfPhotoSQL)
+                let copyKeyOf = try db.cachedStatement(sql: AssetRowSQL.photoCopyKeySQL)
                 for (rootID, photo) in asked {
-                    let rows = try Row.fetchCursor(
-                        ofPhoto,
-                        arguments: AssetKey(rootID: rootID, path: photo.relativePath).arguments
-                    )
+                    let key = AssetKey(rootID: rootID, path: photo.relativePath).arguments
+                    // Asked of the photo, not its faces: one with none can have copies with
+                    // faces, whose group a whole read holds.
+                    if let digest = try Data.fetchOne(copyKeyOf, arguments: key) {
+                        copiedKeys.insert(digest)
+                    }
+                    let rows = try Row.fetchCursor(ofPhoto, arguments: key)
                     while let row = try rows.next() {
                         if let face = take(row) {
                             collected.append(face)
@@ -1821,23 +1826,15 @@ extension CatalogStore {
                 sql: PeopleSQL.allPeopleSQL
             ).map(Self.person)
             let galleryFacts = try Self.storedGalleryFacts(db: db, pathsByRowID: pathsByRowID)
-            let stackRoots = pathsByRowID.filter { allFaceRootIDs.contains($0.key) }
-            let stacks: CatalogStacks
-            if let asked {
-                // The stacks that hold an asked photo, from the photos' own rows.
-                let seeds = try db.cachedStatement(sql: AssetRowSQL.askedPhotoSeedsSQL)
-                let rows = try Array(page: asked, atMost: asked.count) { rootID, photo in
-                    try allFaceRootIDs.contains(rootID) ? CatalogQueryGateway.OrderedAssetIDRow(
-                        libraryRootID: rootID, relativePath: photo.relativePath, captureLocalTime: nil, coordinate: nil,
-                        seeds: Row.fetchOne(seeds, arguments: AssetKey(rootID: rootID, path: photo.relativePath).arguments)
-                            .map { PhotoStackSQL.Seeds($0, at: 0) } ?? PhotoStackSQL.Seeds()
-                    ) : nil
-                }
-                stacks = try PhotoStackSQL.build(rootPaths: stackRoots, holding: rows, pairing: pairing, db: db).stacks
-            } else {
-                stacks = try PhotoStackSQL.build(rootPaths: stackRoots, pairing: pairing, db: db).stacks
-            }
-            let photoOf = PeopleSnapshot.photos(stackKeys: stacks.keyOfMember, copies: copies)
+            let ranked = PeopleSnapshot.ranked(copies)
+            // A read of some photos leaves what its copies stand for to the stacks held
+            // (`PeopleSnapshot.replacing`).
+            let photoOf = try asked != nil ? [:] : PeopleSnapshot.photos(
+                stackKeys: PhotoStackSQL.build(
+                    rootPaths: pathsByRowID.filter { allFaceRootIDs.contains($0.key) }, pairing: pairing, db: db
+                ).stacks.keyOfMember,
+                copies: ranked
+            )
             // A malformed row's photo is left out whole: its other faces were read before the
             // bad row was reached.
             let left = { (id: FaceID) in
@@ -1849,7 +1846,7 @@ extension CatalogStore {
                 keyPhotos: keyPhotos.filter { left($0.value) },
                 galleryFacts: galleryFacts,
                 photoOf: photoOf,
-                copies: PeopleSnapshot.ranked(copies),
+                copies: ranked,
                 rootOrder: rowIDs
             )
             // In the same transaction as the faces: what this snapshot could have named.
@@ -7147,17 +7144,6 @@ extension CatalogStore {
             try Double.fetchOne(
                 db, sql: LibraryRootSQL.lastSyncedAtSQL, arguments: [rootID]
             ).map(Date.init(timeIntervalSince1970:))
-        }
-    }
-
-    /// The items of the source at `rootPath` its server has not read yet, outside its trash:
-    /// the rows its source hides for that (v84), which the account's Activity row counts.
-    func unreadSourceItemCount(rootPath: LibraryRootPath, lane: CatalogReadLane) async throws -> Int {
-        guard let rootID = roots.rowIDSnapshot()[rootPath] else {
-            return 0
-        }
-        return try await reader(for: lane).readFreeingConnection { db in
-            try Int.fetchOne(db, sql: AssetRowSQL.unreadSourceItemCountSQL, arguments: [rootID]) ?? 0
         }
     }
 

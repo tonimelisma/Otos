@@ -1550,7 +1550,6 @@ extension CatalogStoreQueryPlanTests {
             ("SearchTextStorage.photoInfoLinesSQL", SearchTextStorage.photoInfoLinesSQL),
             ("PeopleSQL.photoFaceBoxesSQL", PeopleSQL.photoFaceBoxesSQL),
             ("PeopleSQL.peopleFacesOfPhotoSQL", PeopleSQL.peopleFacesOfPhotoSQL),
-            ("AssetRowSQL.askedPhotoSeedsSQL", AssetRowSQL.askedPhotoSeedsSQL),
             ("PeopleSQL.writePersonSummarySQL", PeopleSQL.writePersonSummarySQL),
             ("AssetEnrichmentSQL.oweFacesAgainSQL", AssetEnrichmentSQL.oweFacesAgainSQL),
             ("PeopleSQL.photoFacesOfPhotoSQL", PeopleSQL.photoFacesOfPhotoSQL),

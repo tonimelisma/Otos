@@ -105,6 +105,37 @@ struct PreviewFaceReaderTests {
     }
 
     // Validates: ENR-026
+    /// A photo its server said it has no images of waits for nothing Otos will fetch until it
+    /// is opened, so it is not unchecked: counted, it kept People and Activity at photos to
+    /// scan that no work would ever scan. Once the server lists its images it counts again.
+    @Test func aPhotoItsServerHasNoImageOfIsNotUnchecked() async throws {
+        let store = makeTestStore(location: .inMemory)
+        try await store.start(scansSavedLibraries: false)
+        let rootPath = try await store.addImmichAccount(
+            server: #require(URL(string: "https://photos.example.com")), userID: "user-1", displayName: "Family"
+        )
+        func item(_ id: String, hasImages: Bool) -> SourceListedItem {
+            SourceListedItem(
+                file: ScannedMediaFile(
+                    relativePath: MediaRelativePath(rawValue: "\(id)/IMG.JPG"), name: "IMG.JPG",
+                    contentTypeIdentifier: "public.jpeg", byteSize: 10,
+                    createdAt: Date(timeIntervalSince1970: 1_700_000_000),
+                    contentModifiedAt: Date(timeIntervalSince1970: 1_700_000_000)
+                ),
+                sourceItemID: id, isInSourceTrash: false, sourceHasProducts: hasImages
+            )
+        }
+        let scan = try await store.beginSourceListing(rootPath: rootPath)
+        try await store.applySourceListingChanges(
+            SourceListingChanges(listed: [item("a", hasImages: true), item("b", hasImages: false)]), scan: scan
+        )
+        #expect(try await store.backgroundReads.uncheckedForFaces(availableLibraryPaths: [rootPath]) == MediaCount(photos: 1))
+        try await store.applySourceListingChanges(SourceListingChanges(listed: [item("b", hasImages: true)]), scan: scan)
+        #expect(try await store.backgroundReads.uncheckedForFaces(availableLibraryPaths: [rootPath]) == MediaCount(photos: 2))
+        await store.shutdown()
+    }
+
+    // Validates: ENR-026
     /// A preview is read through the edit it shows: the unedited photo until the rendering of
     /// a new edit lands, then that edit; a reading of a preview whose edit has since changed
     /// is not written.
