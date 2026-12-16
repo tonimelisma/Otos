@@ -278,7 +278,10 @@ jobs:
     if: ${{ needs.tested.outputs.tested != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    container: swift:6.0.3
+    # Docker's official image from AWS's public mirror, pinned to its digest. Docker Hub refuses
+    # the runners' own login at times (`unauthorized`, then `toomanyrequests`), and the job then
+    # fails before it checks anything out.
+    container: public.ecr.aws/docker/library/swift:6.0.3@sha256:2534616661192dcd95b129fa6f6a2b776ec1b3f38e31ef758f20f5b986d4f222
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

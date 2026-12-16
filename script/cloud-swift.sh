@@ -5,7 +5,7 @@
 # logs it to logs/cloud-swift.log; it can also be run by hand.
 #
 # Cloud VMs are Ubuntu 24.04 x86_64 without Swift. This installs the same Swift release CI's
-# MediaMetadata (Linux) job uses (`container: swift:6.0.3`) from the swift.org tarball, verifies
+# MediaMetadata (Linux) job uses (`swift:6.0.3`) from the swift.org tarball, verifies
 # its signature, and puts it on PATH. Anywhere else (`CLAUDE_CODE_REMOTE` unset, such as a Mac)
 # it exits at once.
 #
