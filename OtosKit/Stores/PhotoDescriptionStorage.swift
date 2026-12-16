@@ -22,7 +22,7 @@ import Foundation
 /// place name may still arrive; the description is then written again.
 ///
 /// `text` is the description; NULL when the model declined to describe the photo (its
-/// guardrails or a refusal), a verdict for those facts that is not asked again until they
+/// guardrails, a refusal, or no answer that ends), a verdict for those facts that is not asked again until they
 /// change. A failed request writes nothing, so the still stays owed.
 nonisolated enum PhotoDescriptionStorage {
     /// Each description's key with the source it names (v65): whether a still's description
