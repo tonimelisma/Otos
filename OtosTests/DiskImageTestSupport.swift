@@ -37,13 +37,13 @@ struct MountedTestDiskImage {
         ])
         guard create.status == 0 else {
             try? FileManager.default.removeItem(at: dmgPath)
-            throw DiskImageTestSupportError.hdiutilFailed("create: \(create.errorText)")
+            throw DiskImageTestSupportError.hdiutilFailed("create: \(create.errorText); \(recentDiskEvents())")
         }
 
         let attach = try hdiutil(["attach", dmgPath.path(percentEncoded: false), "-nobrowse", "-plist"])
         guard attach.status == 0 else {
             try? FileManager.default.removeItem(at: dmgPath)
-            throw DiskImageTestSupportError.hdiutilFailed("attach: \(attach.errorText)")
+            throw DiskImageTestSupportError.hdiutilFailed("attach: \(attach.errorText); \(recentDiskEvents())")
         }
         guard let report = try? PropertyListSerialization.propertyList(from: attach.output, format: nil)
             as? [String: Any],
@@ -100,7 +100,7 @@ struct MountedTestDiskImage {
                 if detach.status != busyStatus || attempt == busyDetachAttempts {
                     let refusal = "hdiutil detach \(image.device) exited \(detach.status): \(detach.errorText)"
                     if detach.status == busyStatus {
-                        Issue.record("\(refusal); held open by: \(holders(of: still, mountPath: mountPath))")
+                        Issue.record("\(refusal); held open by: \(holders(of: still, mountPath: mountPath)); \(recentDiskEvents())")
                     } else {
                         Issue.record("\(refusal)")
                     }
@@ -213,6 +213,29 @@ struct MountedTestDiskImage {
             return "[\(lister.label)] \(found)" + (refusals.isEmpty ? "" : " (\(refusals.joined(separator: "; ")))")
         }
         return refusals.joined(separator: "; ")
+    }
+
+    /// What the Mac's disk services logged in the last minute about ejects, unmounts and refusals,
+    /// the newest lines: who else acted on disks when `hdiutil` was refused. On GitHub's runner
+    /// CoreSimulator's `simdiskimaged` has ejected a disk by a number macOS had since given to
+    /// another image (`docs/research/2026-12-07-the-sandbox-volume-and-its-server.md`), and a
+    /// refusal's own text (`Resource busy`) names no one.
+    private static func recentDiskEvents() -> String {
+        let predicate = """
+        process IN {"simdiskimaged", "diskimagesiod", "diskimagescontroller", "diskarbitrationd", "hdiutil", "diskutil"} \
+        AND (eventMessage CONTAINS[c] "eject" OR eventMessage CONTAINS[c] "unmount" \
+        OR eventMessage CONTAINS[c] "busy" OR eventMessage CONTAINS[c] "fail")
+        """
+        do {
+            let log = try run("/usr/bin/log", ["show", "--last", "1m", "--style", "compact", "--predicate", predicate])
+            guard log.status == 0 else {
+                return "disk log exited \(log.status): \(log.errorText)"
+            }
+            let lines = String(decoding: log.output, as: UTF8.self).split(separator: "\n").dropFirst()
+            return "disk log (\(lines.count) lines): " + lines.suffix(30).joined(separator: " | ")
+        } catch {
+            return "disk log did not run: \(error)"
+        }
     }
 
     private struct Run {
