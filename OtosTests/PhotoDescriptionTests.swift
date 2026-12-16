@@ -409,6 +409,35 @@ struct PhotoDescriptionTests {
         case unparsableAnswers
     }
 
+    // Validates: ENR-032
+    /// An answer that ends is kept after one request. One that fills its token limit never
+    /// ended, whatever its text: it is never the description, and the photo is asked once more
+    /// with other words allowed. When that answer does not end either the photo is declined, so
+    /// it is not asked again until its facts change.
+    @Test func anAnswerThatNeverEndsIsAskedOnceMoreThenDeclined() async throws {
+        let limit = PhotoDescriber.maximumAnswerTokens
+        let sentence = PhotoDescriber.Answer(text: " A child by a table. ", tokens: limit - 1)
+        let runaway = PhotoDescriber.Answer(text: "A child by a table. A child by a table.", tokens: limit)
+        let cases: [(answers: [PhotoDescriber.Answer], outcome: PhotoDescriber.Outcome, asked: [PhotoDescriber.Wording])] = [
+            ([sentence], .written("A child by a table."), [.likeliest]),
+            ([runaway, sentence], .written("A child by a table."), [.likeliest, .varied]),
+            ([runaway, runaway], .declined, [.likeliest, .varied]),
+            ([PhotoDescriber.Answer(text: " ", tokens: 5)], .declined, [.likeliest]),
+        ]
+        for (answers, outcome, asked) in cases {
+            let wordings = Mutex<[PhotoDescriber.Wording]>([])
+            let settled = try await PhotoDescriber.outcome { wording in
+                let count = wordings.withLock { seen in
+                    seen.append(wording)
+                    return seen.count
+                }
+                return answers[min(count, answers.count) - 1]
+            }
+            #expect(settled == outcome)
+            #expect(wordings.withLock { $0 } == asked)
+        }
+    }
+
     // Validates: APP-096, ENR-032
     /// ENR-032: a request that failed over its still — one the service aborted, the model
     /// answering the next, or an answer that cannot be parsed — passes that still over and

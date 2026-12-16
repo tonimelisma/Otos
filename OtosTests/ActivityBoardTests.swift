@@ -261,6 +261,26 @@ struct ActivityBoardTests {
     }
 
     // Validates: APP-096
+    /// Items only the user's own work can read are no work left: a kind with nothing else is up
+    /// to date, and they are never what another trouble is said beside.
+    @Test func itemsOnlyTheUsersWorkCanReadKeepNoKindWaiting() async {
+        let board = makeBoard(on: TestClock())
+        let enrichment = ScriptedOwner("enrichment")
+        let published = Published(board)
+        await enrichment.stop([OwnerTrouble(.sentOnlyWhenOpened, count: 12)])
+        await board.watch([.init(kind: .scanningFaces, owner: enrichment)], room: nil)
+        let atRest = await published.newest { $0.watching }
+        #expect(atRest.entries == [ActivityEntry(kind: .scanningFaces, state: .upToDate)])
+
+        let disk = OwnerTrouble(.diskFull)
+        await enrichment.stop([OwnerTrouble(.sentOnlyWhenOpened, count: 12), disk])
+        board.ring()
+        let stopped = await published.newest { $0.entries.first?.state == .waiting }
+        #expect(stopped.entries == [ActivityEntry(kind: .scanningFaces, state: .waiting, troubles: [disk])])
+        await board.shutdown()
+    }
+
+    // Validates: APP-096
     /// A kind whose every item left waits out a failure waits, and keeps waiting while its
     /// owner retries them — busy, moving nothing — with what stopped it still said, so the
     /// row neither flickers to working nor drops its reason; it works again only once an item

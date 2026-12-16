@@ -133,7 +133,12 @@ screenshot, a fork read as "a cigarette", a pictured person's real age, and ages
 unnamed children. Unnamed people are called only what they clearly are: an instruction that
 listed the words to use ("a child, a boy, a girl, a woman, a man") made adult women "a boy".
 The model samples greedily (`GenerationOptions(sampling: .greedy)`): the
-same photo and facts give the same sentence, and no sampled embellishment. English only: the
+same photo and facts give the same sentence, and no sampled embellishment. Greedy sampling can
+also repeat itself without end, so an answer may take at most 256 tokens
+(`PhotoDescriber.maximumAnswerTokens`). The framework returns an answer cut there as a whole one;
+its token count says it never ended, and it is never stored. The photo is asked once more, sampled
+with a fixed seed, and is declined when that answer does not end either
+(`docs/research/2026-12-16-descriptions-that-never-end.md`). English only: the
 system model
 does not write Finnish, and search reads English (ADR 0048).
 
@@ -149,7 +154,7 @@ a birthday, a hidden person, a new place name, a new preview or a new prompt eac
 again, and no writer of those facts knows descriptions exist. A write lands only while the
 source still matches, so a fact changed while the model wrote is described again.
 
-`text` is NULL when the model declined (its guardrails or a refusal): a verdict on those facts,
+`text` is NULL when the model declined (its guardrails, a refusal, or no answer that ends): a verdict on those facts,
 shown as `No Description`, not asked again until they change. A failed request writes nothing.
 
 ### Who writes them

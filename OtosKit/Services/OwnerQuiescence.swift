@@ -250,9 +250,11 @@ nonisolated struct OwnerTrouble: Equatable, Sendable {
         self.sources = sources
     }
 
-    /// The troubles that stop something: a counted one that stops no item is none.
+    /// The troubles that stop something: a counted one that stops no item is none, and neither
+    /// is one only the user's own work gets past (`Standing.userWorkOnly`), since its items are
+    /// no work left.
     static func stopping(_ troubles: [OwnerTrouble]) -> [OwnerTrouble] {
-        troubles.filter { $0.count.map { $0 > 0 } ?? true }
+        troubles.filter { $0.cause.standing != .userWorkOnly && $0.count.map { $0 > 0 } ?? true }
     }
 }
 
