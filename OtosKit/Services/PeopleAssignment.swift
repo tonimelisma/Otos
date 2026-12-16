@@ -317,7 +317,8 @@ actor PeopleAssignment: QuiescentOwner {
         // whole read, the named photos' for a keyed one.
         activity.read(rows: rows == nil || lastRead == nil ? read.faces.count : read.faces.count { rows?.contains($0.id.asset) == true })
         let readMs = DiagnosticsTiming.milliseconds(since: start)
-        OtosLog.catalog.debugOperation("people.read", phase: rows == nil || lastRead == nil ? "whole" : "byKey", fields: [
+        let readKind = rows == nil || lastRead == nil ? "whole" : "byKey"
+        OtosLog.catalog.debugOperation("people.read", phase: readKind, fields: [
             "photos": rows.map { "\($0.count)" } ?? "all", "ms": "\(readMs)",
         ])
         try Task.checkCancellation()
@@ -337,6 +338,7 @@ actor PeopleAssignment: QuiescentOwner {
             OtosLog.catalog.debugOperation("people.pass", phase: spaceHold == nil ? "read" : "floorHeld", fields: [
                 "faces": "\(read.faces.count)", "people": "\(read.people.count)", "readMs": "\(readMs)",
                 "galleryRows": "\(galleryRows)", "assigned": "false", "waiter": waiter.rawValue,
+                "inputs": inputs.logged, "read": readKind,
             ])
             return false
         }
@@ -367,6 +369,7 @@ actor PeopleAssignment: QuiescentOwner {
             "missingVectors": "\(missing)",
             "guesses": "\(plan.guesses.count)",
             "newPeople": "\(plan.newPeople.count)",
+            "likenesses": "\(plan.likeness.count)",
             "rows": "\(written)",
             "galleryRows": "\(galleryRows)",
             "readMs": "\(readMs)",
@@ -374,6 +377,8 @@ actor PeopleAssignment: QuiescentOwner {
             "assignMs": "\(assignMs)",
             "assigned": "true",
             "waiter": waiter.rawValue,
+            "inputs": inputs.logged,
+            "read": readKind,
         ])
         return true
     }

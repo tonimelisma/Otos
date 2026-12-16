@@ -751,62 +751,34 @@ struct ActivityPresentationTests {
     }
 
     // Validates: APP-096
-    /// An account is listed only while it syncs or waits, with what stops it; a signed-out
-    /// account needs the user. The assets its server has not read yet are said on its row,
-    /// and an otherwise current account waits on its server for them. Its pass says how far
-    /// it is: its listing so far with no bar, since the stream names no total ahead; then its
-    /// images of those owed, with a bar when they were counted; and a pass that ended shows
-    /// only what stops it.
-    @Test func anAccountIsListedWithWhatItsSyncHasLeftOrWhatStopsIt() {
+    /// An account is listed only when its server does not answer or it is signed out, by its
+    /// name, with what stops it; a signed-out account needs the user. One that connects, syncs
+    /// or fetches images is not: an account brings itself up to date, and what that work does
+    /// for the user is in the rows of the photos it brings.
+    @Test func anAccountIsListedOnlyWhenItCannotBeReached() {
         let accounts = [
+            ActivityAccount(name: "New", status: ImmichAccountStatus(reach: .connecting)),
             ActivityAccount(name: "Home", status: ImmichAccountStatus(reach: .online, isSyncing: true)),
             ActivityAccount(name: "Cabin", status: ImmichAccountStatus(reach: .offline)),
+            // Its walk goes on fetching a moment after its server stopped answering.
+            ActivityAccount(name: "Loft", status: ImmichAccountStatus(reach: .offline, isSyncing: true)),
             ActivityAccount(name: "Old", status: ImmichAccountStatus(reach: .signedOut)),
             ActivityAccount(name: "Work", status: ImmichAccountStatus(reach: .online)),
         ]
         let presentation = ActivityPresentation.map(ActivitySnapshot(watching: true), accounts: accounts)
-        #expect(presentation.rows.map(\.title) == ["Syncing “Home”", "Syncing “Cabin”", "Syncing “Old”"])
+        #expect(presentation.rows.map(\.title) == ["Cabin", "Loft", "Old"])
+        #expect(presentation.rows.map(\.status) == [.waiting, .waiting, .needsYou])
         #expect(presentation.rows.map(\.details) == [
-            [], ["The server isn’t answering. Otos will try again."],
+            ["The server isn’t answering. Otos will try again."], ["The server isn’t answering. Otos will try again."],
             ["You’re signed out of this account. Sign in again in Settings."],
         ])
-        #expect(presentation.line == "Syncing “Old”", "a signed-out account needs the user")
+        #expect(presentation.rows.allSatisfy { $0.bar == nil })
+        #expect(presentation.line == "Old", "a signed-out account needs the user")
         #expect(presentation.footer == "Everything else is up to date")
 
-        let current = ActivityAccount(name: "Home", status: ImmichAccountStatus(reach: .online, unread: 943))
-        let unread = ActivityPresentation.map(ActivitySnapshot(watching: true), accounts: [current])
-        #expect(unread.rows.map(\.details) == [
-            ["The server hasn’t processed 943 photos and videos yet. They appear once it has."],
-        ])
-        #expect(unread.rows.map(\.status) == [.waiting])
-        #expect(unread.line == "Syncing “Home”")
-
-        let read = ActivityAccount(name: "Home", status: ImmichAccountStatus(reach: .online, unread: 0))
-        #expect(ActivityPresentation.map(ActivitySnapshot(watching: true), accounts: [read]).rows.isEmpty)
-        #expect(ActivityPresentation.unreadText(1) == "The server hasn’t processed 1 photo or video yet. They appear once it has.")
-
-        let syncing = { (progress: ImmichAccountStatus.SyncProgress?) in
-            ActivityAccount(name: "Home", status: ImmichAccountStatus(reach: .online, isSyncing: true, progress: progress))
-        }
-        let rows = { (account: ActivityAccount) in
-            ActivityPresentation.map(ActivitySnapshot(watching: true), accounts: [account]).rows
-        }
-        #expect(rows(syncing(.listing(listed: 18400))).map(\.details) == [["18,400 photos and videos so far"]])
-        #expect(rows(syncing(.listing(listed: 1))).map(\.details) == [["1 photo or video so far"]])
-        #expect(rows(syncing(.listing(listed: 18400))).map(\.bar) == [nil])
-        #expect(rows(syncing(.listing(listed: 0))).map(\.details) == [[]])
-
-        let images = rows(syncing(.images(done: 2100, total: 6000)))
-        #expect(images.map(\.details) == [["2,100 of 6,000 thumbnails"]])
-        #expect(images.map(\.bar) == [ActivityPresentation.Bar(done: 2100, total: 6000)])
-        #expect(images.map(\.status) == [.working])
-        // A count that failed: what was tried, with no bar and never "of 0".
-        #expect(rows(syncing(.images(done: 64, total: nil))).map(\.details) == [["64 thumbnails so far"]])
-        #expect(rows(syncing(.images(done: 64, total: nil))).map(\.bar) == [nil])
-
-        let offline = rows(ActivityAccount(name: "Home", status: ImmichAccountStatus(reach: .offline)))
-        #expect(offline.map(\.details) == [["The server isn’t answering. Otos will try again."]])
-        #expect(offline.map(\.bar) == [nil])
+        let syncing = ActivityPresentation.map(ActivitySnapshot(watching: true), accounts: Array(accounts.prefix(2)))
+        #expect(syncing.rows.isEmpty)
+        #expect(syncing.lineStatus == .upToDate)
     }
 
     // Validates: APP-096

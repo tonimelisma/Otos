@@ -698,6 +698,9 @@ extension CatalogStore {
         register(CatalogSchema.noEraseJournalMigrationIdentifier) { db in
             try db.execute(sql: CatalogSchema.noEraseJournalStatement)
         }
+        register(CatalogSchema.noUnreadIndexMigrationIdentifier) { db in
+            try db.execute(sql: CatalogSchema.noUnreadIndexStatement)
+        }
         return migrator
     }
 

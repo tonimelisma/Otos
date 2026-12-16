@@ -701,11 +701,18 @@ a hat — is still in the photo, and the user says so with Tag Person (`docs/des
   any other reads only the faces of the photos the changes named, each by key
   (`CatalogStore.peopleSnapshot(of:)`, logged as `peopleFaces`), with the people, their facts
   and the key photos whole, and lays them over the read it holds in the order a whole read
-  gives (`PeopleSnapshot.replacing`), so the hash below is a whole read's. A reading and
+  gives (`PeopleSnapshot.replacing`), so the hash below is a whole read's. A read by key
+  reads no stacks: a change that moves a stack is read whole, so the stacks held stand, and
+  each copy group read is resolved through them. Building only the asked photos' stacks
+  (until 2026-12-16) gave a copy, or a stack's other file, another photo than a whole read
+  does, so a pass's own writes moved the next pass's hash: on the reference library, with an
+  account holding copies of a library's RAW and HEIC pairs, every face was assigned again
+  every 9 s without end, and the photo descriptions, which take turns with People, were
+  written at a third of their speed. A reading and
   assignment's own writes name their photos. Measured before: 20 whole reads, 136 s of
   reader time, in one session of 152 metadata changes. It then hashes what assignment reads (each face's
-  identity, vector number, capture time, rejections and anchor; each person's birthday and
-  whether the user said anything about them; which file stands for which photo; the policy's
+  identity, vector number, capture time, rejections and anchor, and the file that stands for
+  its photo; each person's birthday and whether the user said anything about them; the policy's
   constants and revision). The catalog keeps the hash of the inputs whose assignment it holds
   (`people_assignment_settled`, v67); while the two are equal nothing is assigned, so a launch
   with nothing changed, a new tile, a stack or copy that moves no face's photo, a renamed

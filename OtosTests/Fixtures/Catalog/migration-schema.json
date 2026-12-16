@@ -810,5 +810,11 @@
     "tables": {
       "active_source_erase": null
     }
+  },
+  {
+    "migration": "v94_no_source_unread_index",
+    "indexes": {
+      "idx_media_asset_source_unread": null
+    }
   }
 ]

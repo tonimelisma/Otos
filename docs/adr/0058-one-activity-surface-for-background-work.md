@@ -219,8 +219,11 @@ How far a row has come:
    that it groups (`Grouping faces into people`, `Grouping duplicates`), draws a spinner in
    place of a bar, and keeps its count only while items are left. The board keeps when a kind's stretch of work began, which only orders the line;
    no time is shown. A list of finish times was rejected (2026-11-21): it is a status
-   window, not a record of when something was done. An Immich account reads syncing or connecting
-   (working), offline (waiting), signed out (needs you), or online (up to date).
+   window, not a record of when something was done. An Immich account is listed only while it
+   is offline (waiting) or signed out (needs you). Its connecting, its sync's counts and the
+   assets its server had not processed were a row too, and were taken out (2026-12-16): the
+   user reads nothing in them they can use, since the account brings itself up to date, and a
+   handful of assets a server never processes kept the row there for good.
 3. **A problem is said only when the user would notice it** (what the user cares about;
    `docs/research/2026-11-27-activity-and-the-hig.md`). Every round asks each watched owner
    what stops its work (`QuiescentOwner.troubles()`, `OwnerTrouble`), and the cause carries
@@ -256,7 +259,7 @@ How far a row has come:
    understood and convey the right thing"; Progress indicators: "Avoid vague terms"):
    - `Making thumbnails`: thumbnails and previews made or remade, with the background
      downloads it waits on as its line. Never an Immich account's thumbnails: the account's
-     sync brings them, and says so on its own row.
+     sync brings them.
    - `Reading photo info`: the details the Info pane shows — dates, camera, lens, place — read
      from each file or an account's server, and read again by a metadata refresh.
    - `Scanning for faces`: faces detected in stills' previews and videos' frames, then grouped
@@ -289,7 +292,7 @@ How far a row has come:
    accepted (`OwnerActivity.finished`; enrichment counts the rows of a fully applied batch by
    the outcome each was claimed for), what is left, an exact COUNT over the very predicate its
    walk reads, through the same partial index — enrichment's claims per root, by outcome; the
-   stills not yet checked for faces; unnamed place cells; owed search embeddings; owed
+   stills not yet checked for faces, less those whose server has no image of them; unnamed place cells; owed search embeddings; owed
    descriptions; owed render signatures — and how many of those are parked. The board asks again only when that owner's work has moved (`OwnerWork`),
    so a round woken by anything else reads no count. A count reads every item left, so its
    cost grows with the backlog, and the board bounds it by what it measures: it asks each

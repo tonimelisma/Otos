@@ -259,10 +259,16 @@ nonisolated struct PeopleSnapshot: Sendable, Equatable {
 
     /// This snapshot with the faces of `photos` replaced by `partial`'s, a read of only those
     /// photos (`CatalogStore.peopleSnapshot(of:)`): their faces, likenesses, copies and the
-    /// files their stacks and copies stand for, and the vectors they set aside; and the people, their stored gallery facts, the
-    /// key photos and the vector horizon, which `partial` read whole. The faces stay in the
-    /// order a whole read gives them, so the hash of what assignment reads is the one a whole
-    /// read would give (`AssignmentInputs`).
+    /// vectors they set aside; and the people, their stored gallery facts, the key photos and
+    /// the vector horizon, which `partial` read whole. The faces stay in the order a whole read
+    /// gives them, so the hash of what assignment reads is the one a whole read would give
+    /// (`AssignmentInputs`).
+    ///
+    /// `partial` holds no stacks: a change that moves one is read whole
+    /// (`PeopleAssignment.incrementalInputs`), so the stacks held here stand, and the copies it
+    /// read stand for a photo through them, as in a whole read. The file that is shown keeps
+    /// its stack's entry there (`photos(stackKeys:copies:)`), so this snapshot's `photoOf`
+    /// answers for it.
     func replacing(_ photos: Set<MediaAssetID>, with partial: PeopleSnapshot) -> PeopleSnapshot {
         let order = partial.rootOrder
         func before(_ lhs: Face, _ rhs: Face) -> Bool {
@@ -295,8 +301,7 @@ nonisolated struct PeopleSnapshot: Sendable, Equatable {
             people: partial.people,
             keyPhotos: partial.keyPhotos,
             galleryFacts: partial.galleryFacts,
-            photoOf: photoOf.filter { !photos.contains($0.key) && partial.photoOf[$0.key] == nil }
-                .merging(partial.photoOf) { _, new in new },
+            photoOf: Self.photos(stackKeys: photoOf, copies: partial.copies),
             copies: copies.filter { photos.isDisjoint(with: $0) } + partial.copies,
             rootOrder: order
         )
@@ -327,16 +332,15 @@ nonisolated struct PeopleSnapshot: Sendable, Equatable {
     }
 
     /// The file each file with faces stands for, where it is not itself:
-    /// - identical copies (ADR 0054) — each group of `copies` — are one photo, which the copy
-    ///   shown first among them stands for;
+    /// - identical copies (ADR 0054) — each group of `copies`, in the order copies are shown
+    ///   in (`ranked`) — are one photo, which the first of them stands for;
     /// - the files of a stack (ADR 0052) — a RAW and its JPEG — are one photo, which the
     ///   stack's key stands for, reached through the copy.
-    static func photos(stackKeys: [MediaAssetID: MediaAssetID], copies: [[Copy]]) -> [MediaAssetID: MediaAssetID] {
+    static func photos(stackKeys: [MediaAssetID: MediaAssetID], copies: [[MediaAssetID]]) -> [MediaAssetID: MediaAssetID] {
         var photoOf = stackKeys
-        for ranked in ranked(copies) where ranked.count > 1 {
-            let shown = ranked[0]
-            let photo = stackKeys[shown] ?? shown
-            for copy in ranked.dropFirst() {
+        for group in copies where group.count > 1 {
+            let photo = stackKeys[group[0]] ?? group[0]
+            for copy in group.dropFirst() {
                 photoOf[copy] = photo
             }
         }
@@ -452,10 +456,10 @@ nonisolated struct PersonGalleryFacts: Hashable, Sendable {
 ///
 /// It hashes every fact `FaceAssignmentPolicy.assign` reads, and only those: each face's
 /// identity, vector number (a new reading is a new number, so a changed embedding is a
-/// changed input), capture time, rejections and anchor (the user's word, a seed, held, or
-/// Otos's to decide: a guess's person is assignment's output, never its input); each person's
-/// id, birthday and whether the user said anything about them; which file stands for which
-/// photo; and the policy's constants with `FaceAssignmentPolicy.revision`, so a build that
+/// changed input), capture time, rejections, the file that stands for its photo and its anchor
+/// (the user's word, a seed, held, or Otos's to decide: a guess's person is assignment's
+/// output, never its input); each person's id, birthday and whether the user said anything
+/// about them; and the policy's constants with `FaceAssignmentPolicy.revision`, so a build that
 /// assigns differently assigns again. Names, covers, tiles and stored likenesses are not
 /// inputs.
 nonisolated struct AssignmentInputs: Equatable, Sendable {
@@ -463,6 +467,12 @@ nonisolated struct AssignmentInputs: Equatable, Sendable {
 
     init(digest: Data) {
         self.digest = digest
+    }
+
+    /// The digest's first bytes, which a pass logs: passes that assign again and again with
+    /// nothing new to give anyone show whether their inputs move or come back.
+    var logged: String {
+        digest.prefix(4).map { String(format: "%02x", $0) }.joined()
     }
 
     init(_ read: PeopleSnapshot) {
@@ -489,6 +499,7 @@ nonisolated struct AssignmentInputs: Equatable, Sendable {
         add(read.faces.count)
         for face in read.faces {
             add(face.id.asset)
+            add(read.photoOf[face.id.asset] ?? face.id.asset)
             add(face.id.index)
             add(face.vector ?? 0)
             add(face.captureSeconds)
@@ -511,14 +522,6 @@ nonisolated struct AssignmentInputs: Equatable, Sendable {
             add(person.id.rawValue)
             add(person.birthdaySeconds)
             add(person.isBare ? 1 : 0)
-        }
-        let photoOf = read.photoOf.sorted {
-            ($0.key.relativePath.rawValue, $0.key.libraryRootPath.rawValue) < ($1.key.relativePath.rawValue, $1.key.libraryRootPath.rawValue)
-        }
-        add(photoOf.count)
-        for (file, photo) in photoOf {
-            add(file)
-            add(photo)
         }
         digest = Data(hasher.finalize())
     }

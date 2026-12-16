@@ -29,68 +29,33 @@ nonisolated struct ImmichAccountStatus: Equatable, Sendable {
     /// has, or when the catalog could not say (logged), which the status shows alike: it
     /// then names no time.
     var lastSynced: Date?
-    /// How far the running walk or pass is, as its sync reports it (`ImmichSyncWork.progress`);
-    /// nil while neither runs, and before the running one has reported.
-    var progress: SyncProgress?
-    /// The account's assets its server has not read yet, which Otos does not show until it
-    /// has, as the server's own timeline does not (v84): counted after each pass that applied
-    /// the stream to its end; nil before one has, or when the catalog could not say (logged).
-    var unread: Int?
-
-    /// How far a pass is, in exact counts: what its listing has applied so far — the stream
-    /// names no total ahead of its end — then the server's images it has fetched of the rows
-    /// owed them when the fetch began.
-    enum SyncProgress: Equatable, Sendable {
-        /// The assets the pass's stream has listed so far.
-        case listing(listed: Int)
-        /// Rows tried of those owed images when the fetch began; `total` is nil when the
-        /// Store could not count them (logged): no total is shown, never 0.
-        case images(done: Int, total: Int?)
-    }
 }
 
 /// What an account's sync is doing, as its reports say (`ImmichSyncReport`): a listing pass
 /// whose server answered, and the walk over the rows owed the server's images, which run side
-/// by side (ADR 0046 §5). The account is syncing while either runs. Its progress is the
-/// walk's while the walk runs, because a pass beside it lists a poll's few lines, and the
-/// pass's otherwise.
+/// by side (ADR 0046 §5). The account is syncing while either runs.
 nonisolated struct ImmichSyncWork: Equatable, Sendable {
     /// A listing pass whose server answered is running.
-    private(set) var listing = false
-    /// How far that pass's listing is, once it has reported.
-    private(set) var listed: ImmichAccountStatus.SyncProgress?
-    /// How far the running walk is; nil while none runs, or before it has reported.
-    private(set) var images: ImmichAccountStatus.SyncProgress?
+    private(set) var isListing = false
+    /// The walk is fetching images rows are owed.
+    private(set) var isWalking = false
 
     var isSyncing: Bool {
-        listing || images != nil
-    }
-
-    var progress: ImmichAccountStatus.SyncProgress? {
-        images ?? listed
+        isListing || isWalking
     }
 
     mutating func apply(_ report: ImmichSyncReport) {
         switch report {
         case .answered:
-            listing = true
-        case let .progress(step):
-            switch step {
-            case .listing:
-                // Only a pass whose server answered is syncing.
-                if listing {
-                    listed = step
-                }
-            case .images:
-                images = step
-            }
+            isListing = true
         case .listed:
             break
         case .ended:
-            listing = false
-            listed = nil
+            isListing = false
+        case .walkBegan:
+            isWalking = true
         case .walkEnded:
-            images = nil
+            isWalking = false
         }
     }
 }
@@ -116,7 +81,7 @@ nonisolated enum ImmichAddAccountOutcome: Equatable, Sendable {
 /// The one owner of every Immich account's session and sync (ADR 0046 §5, §6). It adds
 /// an account by logging in, keeps its token in the Keychain, runs one
 /// `ImmichCatalogSync` loop per account, and learns each account's status from that
-/// loop's reports: its passes' outcomes, and its image walk's progress, which runs beside
+/// loop's reports: its passes' outcomes, and whether its image walk runs, which is beside
 /// the passes (`ImmichSyncWork`). After a pass it rings the next one on a timer, whether or
 /// not a walk still runs: a poll while the
 /// server answers, because Immich offers no change notification a native client can
@@ -563,7 +528,7 @@ actor ImmichAccounts {
         switch report {
         case .answered:
             serverAnswered(for: path)
-        case .progress, .walkEnded:
+        case .walkBegan, .walkEnded:
             refreshStatus(reach: status[path]?.reach ?? .connecting, for: path)
         case .listed:
             listed(at: Date(), for: path)
@@ -664,42 +629,16 @@ actor ImmichAccounts {
                 ])
             }
         }
-        // The catalog is current with the server: how many of its assets the server has not
-        // read is now a fact of this pass.
-        storeUpdates.yield { [weak self] in
-            let unread: Int?
-            do {
-                unread = try await store.backgroundReads.unreadSourceItemCount(rootPath: path)
-            } catch {
-                OtosLog.catalog.errorOperation("immich.account.unread", phase: "readFailed", fields: [
-                    "rootPath": path.rawValue, "error": String(describing: error),
-                ])
-                unread = nil
-            }
-            await self?.counted(unread: unread, for: path)
-        }
     }
 
-    /// The count of the account's assets its server has not read, as the last complete pass
-    /// left the catalog.
-    private func counted(unread: Int?, for path: LibraryRootPath) {
-        guard var current = status[path] else {
-            return
-        }
-        current.unread = unread
-        update(current, for: path)
-    }
-
-    /// What the server last answered, and whether the account syncs and how far, as its
-    /// sync's work now is (`ImmichSyncWork`).
+    /// What the server last answered, and whether the account syncs, as its sync's work now is
+    /// (`ImmichSyncWork`).
     private func refreshStatus(reach: ImmichAccountStatus.Reach, for path: LibraryRootPath) {
         guard var current = status[path] else {
             return
         }
-        let work = accounts[path]?.work ?? ImmichSyncWork()
         current.reach = reach
-        current.isSyncing = work.isSyncing
-        current.progress = work.progress
+        current.isSyncing = accounts[path]?.work.isSyncing ?? false
         update(current, for: path)
     }
 
@@ -744,7 +683,6 @@ actor ImmichAccounts {
             "rootPath": path.rawValue,
             "status": String(describing: current.reach),
             "syncing": "\(current.isSyncing)",
-            "progress": current.progress.map { String(describing: $0) } ?? "none",
             "lastSynced": current.lastSynced.map { "\($0.timeIntervalSince1970)" } ?? "none",
         ])
     }

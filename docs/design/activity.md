@@ -7,7 +7,7 @@ yet, is something wrong that I can fix, is Otos busy — and nothing else (ADR 0
 the HIG review is `docs/research/2026-11-27-activity-and-the-hig.md`). Most of Otos's work
 runs unasked, over hours on a large cloud library: making thumbnails, reading photo info,
 scanning for faces, looking up place names, indexing for search, writing descriptions,
-finding duplicates, syncing an Immich account. None of it belongs to a sidebar selection, so no bar at the bottom of the
+finding duplicates. None of it belongs to a sidebar selection, so no bar at the bottom of the
 content pane can own it (DES-040). It has one place: a line at the foot of the sidebar, and
 the popover it opens. It never says when work ran.
 
@@ -42,7 +42,7 @@ and 2 more`.
 
 Inspection (DES-041), 320 pt wide, anchored to the line's trailing edge: the L1 header, then
 one row for each piece of work that works, is paused, waits or needs the user, in a fixed
-order, each Immich account after, then `Everything else is up to date` in L3 when anything
+order, each Immich account that cannot be reached after, then `Everything else is up to date` in L3 when anything
 watched is not listed. With nothing working or waiting, the header alone. A row is the work's
 glyph, what it does (L2), how many items it has left (L3), the downloads it waits on (L3),
 each problem the user would notice as its own L3 line, a determinate bar under them, and one
@@ -82,7 +82,6 @@ fix it (HIG Writing).
 | | | Place names failed | `Place names couldn’t be looked up. Otos will try again.` |
 | | | Search failed | `Search couldn’t be updated. Otos will try again.` |
 | | on the account's row | Account offline | `The server isn’t answering. Otos will try again.` |
-| | on the account's row | Server has not read some assets | `The server hasn’t processed 943 photos and videos yet. They appear once it has.` — the assets with no metadata and no images yet, which Otos does not show, as the server's own timeline does not (v84) |
 | Retried | never | One download, one ranged read a server did not answer, one RAW's camera support, one item's faces, one description | — the item stays counted as left; a row whose items all wait says `Otos will try these again later.` |
 | User work only | never, and not counted | An item whose source sends its original only for the user's work (ADR 0046 §4) | — |
 
@@ -105,8 +104,6 @@ row answers each, in that order.
 | Finding duplicates | `31,310 photos and videos to compare` | the stills owed a render signature, which the groups are built from, and the files owed the digest that tells exact copies apart (`EnrichmentPurpose.copies`) |
 | Scanning for faces, grouping | `Grouping faces into people`, a spinner, no bar | the faces found are being assigned to people (`PeopleAssignment`), which no count measures: shown while only that moves the row, with the scan's count after it only while stills are left |
 | Finding duplicates, grouping | `Grouping duplicates`, a spinner, no bar | the duplicate groups are being built from the fingerprints (`DuplicatesProjection`), which no count measures: shown while only that moves the row |
-| Syncing “Home”, listing | `18,400 photos and videos so far`, no bar | the assets the pass's stream has listed: the stream names no total ahead of its end, and the server's own statistics need not count what it lists |
-| Syncing “Home”, images | `2,100 of 6,000 thumbnails` | the rows tried of those owed the server's images when the fetch began, counted over the walk's own index; with no count, `2,100 thumbnails so far` and no bar |
 
 HIG review (Progress indicators):
 
@@ -155,7 +152,11 @@ outcome it serves (`EnrichmentPurpose`), never under a row of its own.
 | What search compares a query with, made for each item | `Indexing for search` |
 | A description of each still, written by Apple Intelligence | `Writing descriptions` |
 | Fingerprints of each still and digests of each file, compared into duplicate groups | `Finding duplicates` |
-| An Immich account | `Syncing “Home”`, the account's sidebar glyph; L3 `Connecting to the server` while it connects, then how far its pass is (Progress); a pass that ended shows only what stops the account and the assets its server has not read yet |
+| An Immich account that is offline or signed out | `Home`, the name the sidebar gives it, with its sidebar glyph; L3 what stops it (Problems) |
+
+Not listed: an Immich account that connects, syncs or fetches the server's images, and the
+assets its server has not processed yet. It brings itself up to date, and the user can do
+nothing about it; Settings says when each account last synced.
 
 Not listed, because each has its own surface (one fact, one owner): an import (the import
 bar), Move to Trash (the trash status bar), export and reorganization (their sheets and

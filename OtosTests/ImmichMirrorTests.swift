@@ -457,11 +457,9 @@ struct ImmichMirrorTests {
 
         #expect(await sync.pass() == .synced(listed: 1, deleted: 0, full: false))
         #expect(try await ids(.allMedia, fixture.store) == [fixture.file.id], "the unread asset is not shown")
-        #expect(try await fixture.store.backgroundReads.unreadSourceItemCount(rootPath: fixture.account) == 1)
 
         #expect(await sync.pass() == .synced(listed: 1, deleted: 0, full: false))
         #expect(try await ids(.allMedia, fixture.store).count == 2, "read, it is shown")
-        #expect(try await fixture.store.backgroundReads.unreadSourceItemCount(rootPath: fixture.account) == 0)
         await fixture.store.shutdown()
     }
 
