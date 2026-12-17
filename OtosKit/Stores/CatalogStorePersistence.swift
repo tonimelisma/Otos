@@ -701,6 +701,11 @@ extension CatalogStore {
         register(CatalogSchema.noUnreadIndexMigrationIdentifier) { db in
             try db.execute(sql: CatalogSchema.noUnreadIndexStatement)
         }
+        register(CatalogSchema.previewHDRMigrationIdentifier) { db in
+            for statement in CatalogSchema.previewHDRStatements {
+                try db.execute(sql: statement)
+            }
+        }
         return migrator
     }
 
@@ -1273,6 +1278,7 @@ extension CatalogStore {
                 thumbnailPath: rendering.thumbnailPath,
                 previewPath: rendering.previewPath,
                 renderedRevision: renderedRevision,
+                previewHDROwed: false,
                 stamp: (result.sourceSize, result.sourceMTimeSeconds),
                 row: row,
                 db: db
@@ -1576,18 +1582,20 @@ extension CatalogStore {
     typealias ProductStamp = (size: Int64?, mtimeSeconds: Int?)
 
     /// A rendering — thumbnail and preview, made together — with its stamp and the edit
-    /// revision it shows (ADR 0009, ADR 0035, ADR 0036).
+    /// revision it shows (ADR 0009, ADR 0035, ADR 0036). `previewHDROwed` is whether the preview
+    /// is one rendered before previews kept HDR (ENR-041): only a copy of such a one is.
     private static func writeRendering(
         thumbnailPath: String?,
         previewPath: String?,
         renderedRevision: Int64,
+        previewHDROwed: Bool,
         stamp: ProductStamp,
         row: ProductRow,
         db: Database
     ) throws {
         try db.execute(
             sql: AssetEnrichmentSQL.writeRenderingSQL,
-            arguments: [thumbnailPath, previewPath, renderedRevision, stamp.size, stamp.mtimeSeconds]
+            arguments: [thumbnailPath, previewPath, renderedRevision, stamp.size, stamp.mtimeSeconds, previewHDROwed]
                 + AssetKey(rootID: row.rootID, path: row.relativePath).arguments
         )
     }
@@ -1713,6 +1721,7 @@ extension CatalogStore {
                     thumbnailPath: rendering.thumbnailPath,
                     previewPath: rendering.previewPath,
                     renderedRevision: rendering.renderedRevision,
+                    previewHDROwed: rendering.previewHDROwed,
                     stamp: stamp,
                     row: row,
                     db: db

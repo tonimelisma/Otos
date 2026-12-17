@@ -28,7 +28,7 @@ nonisolated enum AssetEnrichmentSQL {
     """
 
     static let writeRenderedEditProductsSQL = """
-    UPDATE media_asset SET thumbnail_path = ?, preview_path = ?, rendered_revision = ?
+    UPDATE media_asset SET thumbnail_path = ?, preview_path = ?, rendered_revision = ?, preview_hdr_owed = 0
     WHERE \(AssetKey.exactText())
     """
 
@@ -204,7 +204,8 @@ nonisolated enum AssetEnrichmentSQL {
         preview_path = ?,
         rendered_revision = ?,
         rendered_source_size = ?,
-        rendered_source_mtime = ?
+        rendered_source_mtime = ?,
+        preview_hdr_owed = ?
     WHERE \(AssetKey.exactText())
     """
 
@@ -306,7 +307,7 @@ nonisolated enum AssetEnrichmentSQL {
            m.metadata_source_size, m.metadata_source_mtime,
            m.rendered_source_size, m.rendered_source_mtime, m.rendered_revision,
            m.edit_recipe_json, m.edit_revision,
-           m.thumbnail_path, m.preview_path,
+           m.thumbnail_path, m.preview_path, m.preview_hdr_owed,
            a.metadata_extra_json
     FROM media_asset m
     LEFT JOIN asset_metadata a

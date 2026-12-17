@@ -697,7 +697,7 @@ nonisolated struct MediaEnricher {
                     return StillRendering(rendering: nil, verdict: nil)
                 }
                 let staged = try await ThumbnailStore.offThePool {
-                    Self.stage(poster, decoder: "videoComposition", id: id, directory: directory)
+                    Self.stage(poster, gain: nil, decoder: "videoComposition", id: id, directory: directory)
                 }
                 return StillRendering(rendering: staged, verdict: nil, defaultAutoRecipe: staged == nil ? nil : defaultAuto)
             } catch {
@@ -732,7 +732,9 @@ nonisolated struct MediaEnricher {
             staged = try await ImageRenderer.background.render(
                 url, longEdge: ThumbnailStore.previewMaxPixelSize, recipe: recipe
             ) { rendered in
-                StagedRendering(Self.stage(rendered.image, decoder: rendered.decoder.rawValue, id: id, directory: directory))
+                StagedRendering(Self.stage(
+                    rendered.image, gain: rendered.gain, decoder: rendered.decoder.rawValue, id: id, directory: directory
+                ))
             }.value
         } catch is ImageRenderer.RenderError {
             // The decoder's verdict, not the photo's: it is stored with the decoder that
@@ -798,8 +800,9 @@ nonisolated struct MediaEnricher {
 
     /// Stages a rendering as the loupe preview and the grid thumbnail drawn from it; nil
     /// when either cannot be written, with nothing left staged.
-    private static func stage(
+    static func stage(
         _ image: CGImage,
+        gain: GainMap?,
         decoder: String,
         id: MediaAssetID,
         directory: URL
@@ -808,6 +811,7 @@ nonisolated struct MediaEnricher {
         do {
             let stagedPreview = try ThumbnailStore.stagePreview(
                 image,
+                gain: gain,
                 finalRelativeName: ThumbnailStore.previewRelativeName(for: id),
                 in: directory
             )

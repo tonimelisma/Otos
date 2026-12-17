@@ -3943,6 +3943,24 @@ nonisolated enum CatalogSchema {
 
     static let noUnreadIndexStatement = "DROP INDEX idx_media_asset_source_unread"
 
+    /// v95 (ADR 0087): whether a row's stored preview was rendered before previews kept HDR.
+    /// Every row starts owed, at no cost, since a rendering writes its answer; the index holds
+    /// the rows `PreviewHDRRefresher` still has to answer for, and only those.
+    static let previewHDRMigrationIdentifier = "v95_preview_hdr"
+
+    static let previewHDRStatements = [
+        "ALTER TABLE media_asset ADD COLUMN preview_hdr_owed INTEGER NOT NULL DEFAULT 1",
+        """
+        CREATE INDEX idx_media_asset_preview_hdr_owed ON media_asset(library_root_id, relative_path)
+        WHERE preview_hdr_owed = 1
+          AND preview_path IS NOT NULL
+          AND rendered_source_size IS NOT NULL
+          AND kind IN ('image', 'raw')
+          AND pending_trash_batch_unix_ms IS NULL
+          AND trash_path IS NULL
+        """,
+    ]
+
     /// v90, and how many recipes it took back (`op=catalog.migration.exposureRange`).
     static func migrateToExposureRange(_ db: Database) throws {
         try db.execute(sql: exposureRangeStatement)

@@ -363,6 +363,9 @@ enum StallReproduction {
         try await replay("metadataRefreshCandidates", limit: 64) {
             try await store.backgroundReads.metadataRefreshCandidates(after: nil, limit: 64).count
         }
+        try await replay("previewHDRCandidates", limit: 64) {
+            try await store.backgroundReads.previewHDRCandidates(after: nil, limit: 64).count
+        }
         try await replay("unnamedPlaceCells", limit: 32) { try await store.backgroundReads.unnamedPlaceCells(language: language, limit: 32).count }
         // The search index's first load: every stored embedding, a page of 2,000 at a time.
         try await replay("searchEmbeddingRows.load", limit: PhotoSearchIndex.loadPageSize) {

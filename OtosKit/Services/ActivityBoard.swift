@@ -68,7 +68,7 @@ import OSLog
 /// order the popover lists them.
 nonisolated enum ActivityKind: String, CaseIterable, Sendable {
     /// Thumbnails and previews made or remade (`EnrichmentCoordinator`,
-    /// `EnrichmentPurpose.thumbnail`), and the downloads of originals that lets
+    /// `EnrichmentPurpose.thumbnail`; `PreviewHDRRefresher`), and the downloads of originals that lets
     /// (`MaterializationCoordinator`, a detail of this row). An Immich account's thumbnails
     /// are its sync's.
     case makingThumbnails

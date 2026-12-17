@@ -201,6 +201,7 @@ public struct OtosApp: App {
     public var body: some Scene {
         Window("Otos", id: "main") {
             ContentView(viewModel: catalogViewModel)
+                .environment(\.viewsFullHDR, catalogViewModel.viewsFullHDR)
                 .task {
                     // The window's first frame is in: launch time ends here, and the
                     // signpost marks it for Instruments.
@@ -599,6 +600,8 @@ public struct OtosApp: App {
                 setAsksBeforeLargeTrashDownload: catalogViewModel.setAsksBeforeLargeTrashDownload,
                 findsDuplicatesAcrossLibraries: catalogViewModel.findsDuplicatesAcrossLibraries,
                 setFindsDuplicatesAcrossLibraries: catalogViewModel.setFindsDuplicatesAcrossLibraries,
+                viewsFullHDR: catalogViewModel.viewsFullHDR,
+                setViewsFullHDR: catalogViewModel.setViewsFullHDR,
                 showsRawPairsAsOne: catalogViewModel.showsRawPairsAsOne,
                 setShowsRawPairsAsOne: catalogViewModel.setShowsRawPairsAsOne,
                 appliesDefaultAuto: catalogViewModel.appliesDefaultAuto,

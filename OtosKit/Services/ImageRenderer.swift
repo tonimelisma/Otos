@@ -60,6 +60,9 @@ final nonisolated class ImageRenderer: Sendable {
         /// `image` as a layer shows it, when its decode already drew it as one (a JPEG's
         /// `wholeDrawn` route); a pane draws any other rendering once (`DisplayImage.shown`).
         let shown: DisplayImage?
+        /// How much brighter each part of `image` is in HDR (`HDRLook`, ADR 0087): a RAW's by the
+        /// look, an HDR file's by its own; nil for an SDR photo. `image` is the same either way.
+        var gain: GainMap?
         /// The GPU work a RAW's develop took; nil for a still Image I/O decoded.
         var develop: DevelopWork?
     }
@@ -349,6 +352,7 @@ final nonisolated class ImageRenderer: Sendable {
                 "lane": lane,
                 "decoder": rendered.decoder.rawValue,
                 "route": "\(key.route)",
+                "hdr": rendered.gain.map { "\($0.headroom)" } ?? "none",
                 "width": "\(rendered.image.width)",
                 "height": "\(rendered.image.height)",
                 "bytes": "\(source.data.count)",
@@ -450,10 +454,85 @@ final nonisolated class ImageRenderer: Sendable {
         guard !recipe.isNeutral else {
             return decoded
         }
-        let adjusted = applyingRecipe(recipe, CIImage(cgImage: decoded.image))
-        return try Rendered(
-            image: bitmap(adjusted), decoder: decoded.decoder, nativePixelSize: decoded.nativePixelSize, shown: nil
+        let adjusted = try bitmap(applyingRecipe(recipe, CIImage(cgImage: decoded.image)))
+        return Rendered(
+            image: adjusted, decoder: decoded.decoder, nativePixelSize: decoded.nativePixelSize, shown: nil,
+            gain: editedGain(
+                decoded.gain, of: CGSize(width: decoded.image.width, height: decoded.image.height), recipe: recipe, edited: adjusted
+            )
         )
+    }
+
+    // MARK: - HDR (ADR 0087)
+
+    /// What renders gain maps: no intermediates are kept, as each is rendered once.
+    private static let gainContext = CIContext(options: [.cacheIntermediates: false])
+
+    /// The gain `make` renders, or nil when it fails: the photo is then SDR, and the failure is
+    /// logged. The picture itself is made already and never waits on its HDR.
+    static func gain(_ kind: String, _ make: () throws -> GainMap?) -> GainMap? {
+        let start = ContinuousClock.now
+        do {
+            let gain = try make()
+            OtosLog.rendering.debugOperation("render.gain", phase: gain == nil ? "none" : "finish", fields: [
+                "kind": kind,
+                "width": "\(gain?.width ?? 0)",
+                "height": "\(gain?.height ?? 0)",
+                "headroom": "\(gain?.headroom ?? 1)",
+                "elapsedMs": "\(DiagnosticsTiming.milliseconds(since: start))",
+            ])
+            return gain
+        } catch {
+            OtosLog.rendering.errorOperation("render.gain", phase: "failed", fields: [
+                "kind": kind, "error": String(describing: error),
+            ])
+            return nil
+        }
+    }
+
+    /// The gain of a RAW developed as `sdr`, by the look, from `extended`: the same develop,
+    /// edited and framed the same, with its highlights kept above white.
+    static func developedGain(sdr: CGImage, extended: CIImage, context: CIContext) throws -> GainMap? {
+        let placed = extended.resampled(toWidth: sdr.width, height: sdr.height)
+        guard let gain = HDRLook.developed(sdr: CIImage(cgImage: sdr), extended: placed) else { return nil }
+        return try GainMap.rendered(gain, forWidth: sdr.width, height: sdr.height, headroom: HDRLook.headroom, context: context)
+    }
+
+    /// The gain an HDR file's own HDR has over `image`, the SDR picture decoded from it: its gain
+    /// map applied to that picture at the map's size, or the whole file decoded in HDR.
+    ///
+    /// The map alone is read for a file with the ISO form of it. It says the same as Core Image's
+    /// HDR decode of the whole file, to 0.02 stops at the median, for a quarter of the memory of
+    /// a 48 MP HEIC (`docs/research/2026-12-16-iphone-hdr-look.md`); Core Image reads every
+    /// maker's encoding of it either way.
+    private static func recordedGain(_ still: StillSource, form: OriginalHeader.HDRForm, of image: CGImage) throws -> GainMap? {
+        let size = GainMap.size(forWidth: image.width, height: image.height)
+        let sdr = CIImage(cgImage: image).resampled(toWidth: size.width, height: size.height)
+        let read: CIImage? = switch form {
+        case .isoMap:
+            CIImage(data: still.data, options: [.auxiliaryHDRGainMap: true, .applyOrientationProperty: true])
+                .map { sdr.applyingGainMap($0) }
+        case .whole:
+            CIImage(data: still.data, options: [.expandToHDR: true, .applyOrientationProperty: true])
+                .map { $0.resampled(toWidth: size.width, height: size.height) }
+        }
+        guard let hdr = read else { throw RenderError.unreadable }
+        // Core Image names no headroom for a float file, whose light can be anything.
+        let headroom = hdr.contentHeadroom > 1 ? hdr.contentHeadroom : HDRLook.headroom
+        guard let gain = HDRLook.recorded(sdr: sdr, hdr: hdr, headroom: headroom) else { return nil }
+        return try GainMap.rendered(gain, forWidth: image.width, height: image.height, headroom: headroom, context: gainContext)
+    }
+
+    /// An HDR file's `gain` for the photo as `recipe` edited it: moved, turned and cropped with
+    /// the photo, and otherwise as the file says, as an edit in iPhone's Photos keeps it.
+    static func editedGain(_ gain: GainMap?, of decoded: CGSize, recipe: EditRecipe, edited: CGImage) -> GainMap? {
+        guard let gain, recipe.hasGeometry else { return gain }
+        return self.gain("edited") {
+            let placed = applyingGeometry(recipe, gain.image(overWidth: Int(decoded.width), height: Int(decoded.height)))
+            return try GainMap.rendered(
+                placed, forWidth: edited.width, height: edited.height, headroom: gain.headroom, context: gainContext
+            )
+        }
     }
 
     /// A RAW opened for development, with its oriented full-resolution size: its sensor
@@ -569,8 +648,13 @@ final nonisolated class ImageRenderer: Sendable {
     /// property before each read matters: under RAW9 below a 0.5 scale factor a second
     /// read of an unchanged filter returns an image at half the requested size, and any
     /// property change restores it (research 2026-10-24).
-    static func developed(_ filter: CIRAWFilter, recipe: EditRecipe) throws -> CIImage {
+    ///
+    /// `extendedRange` is how far the highlights are kept above white: 0 for the SDR picture,
+    /// `HDRLook.extendedRangeAmount` for what its gain map is made from. The two are the same
+    /// below two fifths of white, so an edit moves both alike.
+    static func developed(_ filter: CIRAWFilter, recipe: EditRecipe, extendedRange: Float = 0) throws -> CIImage {
         filter.scaleFactor = filter.scaleFactor
+        filter.extendedDynamicRangeAmount = extendedRange
         filter.exposure = Float(recipe.exposure)
         if let temperature = recipe.temperature {
             filter.neutralTemperature = Float(temperature)
@@ -765,12 +849,22 @@ final nonisolated class ImageRenderer: Sendable {
         let opened = try openRAW(source, outputLongEdge: longEdge, recipe: recipe)
         let image = try applyingEffects(recipe, applyingGeometry(recipe, developed(opened.filter, recipe: recipe)))
         let (bitmap, work) = try measuredBitmap(image)
-        return Rendered(image: bitmap, decoder: opened.decoder, nativePixelSize: opened.nativeSize, shown: nil, develop: work)
+        let gain = gain("developed") {
+            let extended = try applyingEffects(
+                recipe, applyingGeometry(recipe, developed(opened.filter, recipe: recipe, extendedRange: HDRLook.extendedRangeAmount))
+            )
+            return try developedGain(sdr: bitmap, extended: extended, context: gainContext)
+        }
+        return Rendered(
+            image: bitmap, decoder: opened.decoder, nativePixelSize: opened.nativeSize, shown: nil, gain: gain, develop: work
+        )
     }
 
     /// Decodes a still that is not a RAW, upright, large enough for the recipe's edited
     /// long edge to reach `outputLongEdge` (the whole original when nil), by `route`, through
-    /// the one decode of an original (`DisplayImage.original`).
+    /// the one decode of an original (`DisplayImage.original`). An image in HDR light (HLG, PQ)
+    /// is drawn as the SDR picture its preview holds, which its edit starts from and its gain is
+    /// over.
     static func decodeImage(_ still: StillSource, outputLongEdge: Int?, recipe: EditRecipe, route: OriginalRoute? = nil) throws -> Rendered {
         guard let source = still.imageSource(), let header = OriginalHeader.read(source, type: still.type) else {
             throw RenderError.unreadable
@@ -779,10 +873,17 @@ final nonisolated class ImageRenderer: Sendable {
         // header names.
         let route = route ?? OriginalRoute.of(header, longEdge: outputLongEdge, recipe: recipe)
         let decodeLongEdge = header.decodeLongEdge(output: outputLongEdge, recipe: recipe)
-        guard let decoded = DisplayImage.original(source, header: header, decodeLongEdge: decodeLongEdge, route: route) else {
+        guard var decoded = DisplayImage.original(source, header: header, decodeLongEdge: decodeLongEdge, route: route) else {
             throw RenderError.renderFailed
         }
-        return Rendered(image: decoded.image, decoder: .imageIO, nativePixelSize: header.orientedSize, shown: decoded.drawn)
+        if DisplayImage.isHDRLight(decoded.image) {
+            guard let drawn = DisplayImage.standardRange(decoded.image) else { throw RenderError.renderFailed }
+            decoded = (drawn.cgImage, drawn)
+        }
+        return Rendered(
+            image: decoded.image, decoder: .imageIO, nativePixelSize: header.orientedSize, shown: decoded.drawn,
+            gain: header.hdr.flatMap { form in gain("recorded") { try recordedGain(still, form: form, of: decoded.image) } }
+        )
     }
 
     /// Renders every pixel into an 8-bit Display P3 bitmap. `createCGImage` may return an

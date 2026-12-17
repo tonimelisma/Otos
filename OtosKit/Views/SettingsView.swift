@@ -21,6 +21,8 @@ struct SettingsView: View {
     let setAsksBeforeLargeTrashDownload: (Bool) -> Void
     let findsDuplicatesAcrossLibraries: Bool
     let setFindsDuplicatesAcrossLibraries: (Bool) -> Void
+    let viewsFullHDR: Bool
+    let setViewsFullHDR: (Bool) -> Void
     let showsRawPairsAsOne: Bool
     let setShowsRawPairsAsOne: (Bool) -> Void
     let appliesDefaultAuto: Bool
@@ -64,6 +66,15 @@ struct SettingsView: View {
                     )
                 )
                 .help("Set the sliders of each unedited RAW photo and camera HDR or log video with Auto")
+                // The name and the act of iPhone's Settings ▸ Photos ▸ View Full HDR (ADR 0087).
+                Toggle(
+                    "View full HDR",
+                    isOn: Binding(
+                        get: { viewsFullHDR },
+                        set: { value in setViewsFullHDR(value) }
+                    )
+                )
+                .help("Show HDR and RAW photos at the display’s full brightness")
                 Toggle(
                     "Find duplicates across libraries and accounts",
                     isOn: Binding(
@@ -78,7 +89,7 @@ struct SettingsView: View {
                 )
             }
             .formStyle(.grouped)
-            .frame(width: 520, height: 310)
+            .frame(width: 520, height: 340)
             .tabItem {
                 Label("General", systemImage: "gearshape")
             }
@@ -520,6 +531,8 @@ private struct LibrariesSettingsView: View {
         setAsksBeforeLargeTrashDownload: { _ in },
         findsDuplicatesAcrossLibraries: false,
         setFindsDuplicatesAcrossLibraries: { _ in },
+        viewsFullHDR: true,
+        setViewsFullHDR: { _ in },
         showsRawPairsAsOne: true,
         setShowsRawPairsAsOne: { _ in },
         appliesDefaultAuto: true,

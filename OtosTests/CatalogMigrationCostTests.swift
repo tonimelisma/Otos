@@ -19,15 +19,13 @@
     @Suite(.testScope, .serialized)
     struct CatalogMigrationCostTests {
         /// The newest migration, and the statements that put a catalog it migrated back to the
-        /// schema before it: v94 only drops an index, so the index comes back and its record goes.
-        static let newest = CatalogSchema.noUnreadIndexMigrationIdentifier
+        /// schema before it: v95 adds a column and its index, so both go, and its record.
+        static let newest = CatalogSchema.previewHDRMigrationIdentifier
 
         static func schemaBeforeNewest() throws -> [String] {
             [
-                """
-                CREATE INDEX idx_media_asset_source_unread ON media_asset(library_root_id)
-                WHERE source_item_id IS NOT NULL AND byte_size IS NULL
-                """,
+                "DROP INDEX \(PreviewHDRSQL.owedIndexName)",
+                "ALTER TABLE media_asset DROP COLUMN preview_hdr_owed",
                 "DELETE FROM grdb_migrations WHERE identifier = '\(newest)'",
             ]
         }

@@ -213,6 +213,8 @@ nonisolated struct ReusableEnrichmentOverlay: Equatable, Sendable {
     let recipe: StoredEditRecipe?
     let thumbnailPath: String?
     let previewPath: String?
+    /// The preview was rendered before previews kept HDR (ENR-041).
+    let previewHDROwed: Bool
 
     /// Whether the metadata was read from the bytes `(size, mtime-seconds)` names.
     func metadataCurrent(size: Int64, mtimeSeconds: Int) -> Bool {

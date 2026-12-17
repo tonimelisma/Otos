@@ -18,14 +18,14 @@ struct LoupeZoomScrollViewTests {
         let large = MediaAssetID(libraryRootPath: LibraryRootPath(rawValue: "/Pictures"), relativePath: MediaRelativePath(rawValue: "large.jpg"))
         let small = MediaAssetID(libraryRootPath: LibraryRootPath(rawValue: "/Pictures"), relativePath: MediaRelativePath(rawValue: "small.png"))
 
-        try view.setContent(image: image(edge: 8000), nativeLongEdge: 8000, assetID: large)
-        try view.setContent(image: image(edge: 64), nativeLongEdge: 64, assetID: small)
+        try view.setContent(image: image(edge: 8000), showsHDR: true, nativeLongEdge: 8000, assetID: large)
+        try view.setContent(image: image(edge: 64), showsHDR: true, nativeLongEdge: 64, assetID: small)
 
         #expect(view.minMagnification == view.fitMagnification)
         #expect(view.maxMagnification >= view.minMagnification)
         #expect(view.minMagnification > 1)
 
-        try view.setContent(image: image(edge: 8000), nativeLongEdge: 8000, assetID: large)
+        try view.setContent(image: image(edge: 8000), showsHDR: true, nativeLongEdge: 8000, assetID: large)
         #expect(view.minMagnification == view.fitMagnification)
         #expect(view.maxMagnification == 1)
     }

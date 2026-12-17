@@ -30,6 +30,8 @@ nonisolated struct LandedRendering {
     let previewPath: String?
     let stamped: Bool
     let renderedRevision: Int64
+    /// The source's preview was rendered before previews kept HDR, so the copy's was (ENR-041).
+    let previewHDROwed: Bool
 }
 
 /// A copy's rendering while settlement stages it, before its images are promoted.
@@ -38,6 +40,8 @@ nonisolated struct StagedRendering {
     let preview: StagedDerivedImage?
     let stamped: Bool
     let renderedRevision: Int64
+    /// The source's preview was rendered before previews kept HDR, so the copy's was (ENR-041).
+    let previewHDROwed: Bool
 }
 
 /// What landed in a library for one journaled import entry, as settlement records it:
@@ -239,7 +243,8 @@ extension CatalogStore {
             renderedRevision: row["rendered_revision"] ?? 0,
             recipe: CatalogStore.storedEditRecipe(json: row["edit_recipe_json"], revision: row["edit_revision"] ?? 0),
             thumbnailPath: row["thumbnail_path"],
-            previewPath: row["preview_path"]
+            previewPath: row["preview_path"],
+            previewHDROwed: row["preview_hdr_owed"]
         )
     }
 

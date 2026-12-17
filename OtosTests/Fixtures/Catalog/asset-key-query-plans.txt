@@ -207,6 +207,9 @@ CORRELATED SCALAR SUBQUERY 2
 SEARCH a USING INDEX sqlite_autoindex_media_asset_1 (library_root_id=? AND relative_path=?)
 SEARCH m USING INDEX sqlite_autoindex_asset_metadata_1 (library_root_id=? AND relative_path=?)
 
+== PreviewHDRSQL.settleSQL
+SEARCH media_asset USING INDEX sqlite_autoindex_media_asset_1 (library_root_id=? AND relative_path=?)
+
 == AssetRowSQL.sourceHiddenSQL
 SEARCH media_asset USING INDEX sqlite_autoindex_media_asset_1 (library_root_id=? AND relative_path=?)
 

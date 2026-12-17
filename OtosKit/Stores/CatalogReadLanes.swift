@@ -502,6 +502,10 @@ extension CatalogReads where Lane == BackgroundLane {
         try await store.metadataRefreshCandidates(after: cursor, limit: limit, lane: lane)
     }
 
+    func previewHDRCandidates(after cursor: MediaAssetID?, limit: Int) async throws -> [PreviewHDRCandidate] {
+        try await store.previewHDRCandidates(after: cursor, limit: limit, lane: lane)
+    }
+
     func sourceLastSynced(rootPath: LibraryRootPath) async throws -> Date? {
         try await store.sourceLastSynced(rootPath: rootPath, lane: lane)
     }

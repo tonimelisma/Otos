@@ -9,6 +9,8 @@ nonisolated enum BackgroundOwner: String, CaseIterable, Sendable {
     /// `EnrichmentCoordinator`, with the `MaterializationCoordinator` it feeds.
     case enrichment
     case metadataRefresh
+    /// `PreviewHDRRefresher` (ADR 0087).
+    case previewHDR
     case renderSignatures
     case previewFaces
     case placeNames

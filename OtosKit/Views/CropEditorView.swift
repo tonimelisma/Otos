@@ -43,8 +43,7 @@ struct CropEditorView: View {
             let frame = fittedFrame(in: proxy.size)
             let cropRect = rect(of: crop, in: frame)
             ZStack(alignment: .topLeading) {
-                Image(decorative: image.cgImage, scale: 1)
-                    .resizable()
+                FittedPictureView(image: image)
                     .frame(width: frame.width, height: frame.height)
                     .offset(x: frame.minX, y: frame.minY)
                 outside(of: cropRect, in: frame)

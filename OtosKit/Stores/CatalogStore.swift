@@ -5749,6 +5749,54 @@ extension CatalogStore {
         return outcome.appliedCount
     }
 
+    // MARK: - Preview HDR (ADR 0087)
+
+    func previewHDRCandidates(after cursor: MediaAssetID?, limit: Int, lane: CatalogReadLane) async throws -> [PreviewHDRCandidate] {
+        let rootsByID = roots.pathsByRowID
+        let rootIDs = roots.values.filter(\.root.kind.isUserChosenFolder).map(\.rowID)
+        let after = cursor.flatMap { cursor in
+            roots[cursor.libraryRootPath].map { AssetKeyCursor(rootID: $0.rowID, relativePath: cursor.relativePath.rawValue) }
+        }
+        return try await reader(for: lane).readFreeingConnection { db in
+            try Array(page: CandidateWalk.keyPage(
+                sql: PreviewHDRSQL.candidatesSQL, rootIDs: rootIDs, after: after, limit: limit, db: db
+            ).rows, atMost: limit) { row -> PreviewHDRCandidate? in
+                let rootID: Int64 = row["library_root_id"]
+                guard let rootPath = rootsByID[rootID] else { return nil }
+                let revision: Int64 = row["edit_revision"]
+                return try PreviewHDRCandidate(
+                    id: MediaAssetID(libraryRootPath: rootPath, relativePath: MediaRelativePath(rawValue: row["relative_path"])),
+                    isRAW: row["kind"] == MediaKind.raw.rawValue,
+                    recipe: Self.storedEditRecipe(json: row["edit_recipe_json"], revision: revision)?.recipe ?? .neutral,
+                    revision: revision,
+                    sourceSize: row["rendered_source_size"],
+                    sourceMTimeSeconds: row["rendered_source_mtime"]
+                )
+            }
+        }
+    }
+
+    /// Marks stills whose stored preview is all there is to show. Nothing a reader shows
+    /// changes, so it is no catalog change. Returns how many were marked: not one rendered or
+    /// edited since it was read.
+    func settlePreviewHDR(_ candidates: [PreviewHDRCandidate]) async throws -> Int {
+        guard !candidates.isEmpty else { return 0 }
+        let rootIDs = roots.rowIDSnapshot()
+        return try await database().write { db in
+            var settled = 0
+            for candidate in candidates {
+                guard let rootID = rootIDs[candidate.id.libraryRootPath] else { continue }
+                try db.execute(
+                    sql: PreviewHDRSQL.settleSQL,
+                    arguments: AssetKey(rootID: rootID, path: candidate.id.relativePath).arguments
+                        + [candidate.revision, candidate.sourceSize, candidate.sourceMTimeSeconds]
+                )
+                settled += db.changesCount
+            }
+            return settled
+        }
+    }
+
     private func discardStagedImages(_ images: [StagedDerivedImage]) {
         guard let thumbnailDirectory else {
             return
@@ -10335,14 +10383,17 @@ extension CatalogStore {
            let copied = stageCopies(of: overlay, for: destinationID, preview: true)
         {
             rendering = StagedRendering(
-                thumbnail: copied.thumbnail, preview: copied.preview, stamped: true, renderedRevision: overlay.renderedRevision
+                thumbnail: copied.thumbnail, preview: copied.preview, stamped: true, renderedRevision: overlay.renderedRevision,
+                previewHDROwed: overlay.previewHDROwed
             )
             renderingOrigin = .reused
         }
         if renderingOrigin == .owed, let overlay, overlay.thumbnailPath != nil,
            let copied = stageCopies(of: overlay, for: destinationID, preview: false)
         {
-            rendering = StagedRendering(thumbnail: copied.thumbnail, preview: nil, stamped: false, renderedRevision: 0)
+            rendering = StagedRendering(
+                thumbnail: copied.thumbnail, preview: nil, stamped: false, renderedRevision: 0, previewHDROwed: false
+            )
             renderingOrigin = .provisional
         }
 
@@ -10366,7 +10417,8 @@ extension CatalogStore {
                         thumbnailPath: thumbnailPath,
                         previewPath: previewPath,
                         stamped: rendering.stamped,
-                        renderedRevision: rendering.renderedRevision
+                        renderedRevision: rendering.renderedRevision,
+                        previewHDROwed: rendering.previewHDROwed
                     )
                 } catch {
                     if let derivedFolder {

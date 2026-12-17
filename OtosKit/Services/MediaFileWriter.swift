@@ -10,7 +10,8 @@ import UniformTypeIdentifiers
 /// photo:
 /// - a rendered image as JPEG or HEIC, carrying the original's Exif, GPS, TIFF and IPTC
 ///   metadata except what rendering made untrue: the pixels are upright and may be
-///   cropped or scaled, so orientation and pixel size are reset rather than copied;
+///   cropped or scaled, so orientation and pixel size are reset rather than copied. An HDR
+///   photo's gain map goes with it in both forms an iPhone writes (`GainMap`, ADR 0087);
 /// - a video: its range cut from the original's samples, or re-encoded through its edit in
 ///   the source's own format, in the source's container rewritten box by box (`writeVideo`).
 ///
@@ -27,6 +28,7 @@ nonisolated enum MediaFileWriter {
     @concurrent
     static func writeImage(
         _ image: CGImage,
+        gain: GainMap?,
         as type: UTType,
         quality: Double,
         metadataOf original: URL,
@@ -58,6 +60,9 @@ nonisolated enum MediaFileWriter {
             exif.removeValue(forKey: kCGImagePropertyExifPixelYDimension)
             properties[kCGImagePropertyExifDictionary] = exif
         }
+        if let gain {
+            properties[kCGImagePropertyMakerAppleDictionary] = gain.makerNotes
+        }
         // Encoded into memory and then written, so the two can fail apart: Image I/O
         // reports only that a destination did not finalize, while the file write throws
         // the volume's own error (`ENOSPC` on a full disk).
@@ -66,6 +71,7 @@ nonisolated enum MediaFileWriter {
             throw WriteError.encodeFailed
         }
         CGImageDestinationAddImage(destination, image, properties as CFDictionary)
+        gain?.add(to: destination, as: GainMap.FileForm.allCases)
         guard CGImageDestinationFinalize(destination) else {
             throw WriteError.encodeFailed
         }

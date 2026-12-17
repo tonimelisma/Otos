@@ -4,6 +4,7 @@ import CoreVideo
 import Foundation
 import ImageIO
 import IOSurface
+import OSLog
 import UniformTypeIdentifiers
 import VideoToolbox
 
@@ -42,6 +43,16 @@ nonisolated struct OriginalHeader: Hashable, Sendable {
     /// The EXIF orientation, 1 (upright) when the file names none.
     let orientation: Int
     let decoding: DecodeCost.Decoding
+    /// How the file holds more than SDR (`HDRLook.recorded`); nil when it does not.
+    var hdr: HDRForm?
+
+    enum HDRForm: Equatable, Sendable {
+        /// A gain map in the ISO form beside its SDR picture, which Core Image reads alone.
+        case isoMap
+        /// HDR that only a decode of the whole picture gives: a gain map in Apple's older form
+        /// alone, or a picture in HDR light (an HLG or PQ transfer, or values past white).
+        case whole
+    }
 
     /// The original's size upright.
     var orientedSize: CGSize {
@@ -67,7 +78,29 @@ nonisolated struct OriginalHeader: Hashable, Sendable {
             return nil
         }
         let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
-        return OriginalHeader(width: width, height: height, orientation: orientation, decoding: DecodeCost.Decoding(type: type))
+        return OriginalHeader(
+            width: width, height: height, orientation: orientation, decoding: DecodeCost.Decoding(type: type), hdr: hdrForm(source)
+        )
+    }
+
+    /// How the image `source` holds is HDR, by its header alone (about a millisecond).
+    static func hdrForm(_ source: CGImageSource) -> HDRForm? {
+        let file = CGImageSourceCopyProperties(source, nil) as? [CFString: Any]
+        let contents = file?[kCGImagePropertyFileContentsDictionary] as? [CFString: Any]
+        let images = contents?[kCGImagePropertyImages] as? [[CFString: Any]]
+        let auxiliary = images?.first?[kCGImagePropertyAuxiliaryData] as? [[CFString: Any]] ?? []
+        let types = Set(auxiliary.compactMap { $0[kCGImagePropertyAuxiliaryDataType] as? String })
+        if types.contains(GainMap.FileForm.iso.auxiliaryType as String) {
+            return .isoMap
+        }
+        if types.contains(GainMap.FileForm.apple.auxiliaryType as String) {
+            return .whole
+        }
+        // Made, not decoded: an image decodes when it is first drawn.
+        guard let space = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCache: false] as CFDictionary)?.colorSpace else {
+            return nil
+        }
+        return DisplayImage.isHDRLight(space) ? .whole : nil
     }
 
     /// The header of the file at `url`, read off the caller's actor; nil when it cannot be read.
@@ -109,6 +142,12 @@ nonisolated struct OriginalHeader: Hashable, Sendable {
 ///   also keeps the image independent of what it was cut from (a `CGImage.cropping(to:)` holds
 ///   the whole decode it came from, `docs/research/2026-11-16-image-memory-while-used.md`).
 ///
+/// **HDR** (ADR 0087). A photo with a gain map is `lit` by it: the picture times the map, drawn
+/// once into a second surface of the same size, 10-bit PQ. The image then holds both, and the view
+/// shows the one its screen and the user's setting call for (`PictureLayer`), so neither a
+/// change of setting nor a move to another screen loads anything. `cgImage` is always the SDR
+/// picture, which is what everything but a photo's own layer reads.
+///
 /// `original` is the one decode of a still's original that is not a RAW, for both render lanes
 /// (`ImageRenderer`), by the route its format and size call for (`OriginalRoute`).
 ///
@@ -119,6 +158,10 @@ nonisolated struct DisplayImage: Sendable {
     /// The surface `cgImage` shows, 8-bit premultiplied BGRA, filled when this was made:
     /// reading it runs no decoder.
     let surface: IOSurface
+    /// The map `hdr` was made with; nil for a photo that is SDR.
+    private(set) var gain: GainMap?
+    /// The picture in HDR, backed by a surface of its own; nil for a photo that is SDR.
+    private(set) var hdr: CGImage?
 
     private init(_ cgImage: CGImage, surface: IOSurface) {
         self.cgImage = cgImage
@@ -135,7 +178,7 @@ nonisolated struct DisplayImage: Sendable {
 
     /// The bytes its pixels hold.
     var byteCount: Int {
-        surface.allocationSize
+        surface.allocationSize * (hdr == nil ? 1 : 2)
     }
 
     /// Whether `self` and `other` are the same image, not merely equal pixels.
@@ -166,10 +209,87 @@ nonisolated struct DisplayImage: Sendable {
         return decoded.flatMap(shown)
     }
 
+    /// A stored preview (`ThumbnailStore.stagePreview`) as `decode` reads it, lit by the gain map
+    /// it holds.
+    static func decodePreview(_ url: URL, maxPixelEdge: Int) -> DisplayImage? {
+        guard let image = decode(url, maxPixelEdge: maxPixelEdge) else { return nil }
+        let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary)
+        return image.lit(by: source.flatMap(GainMap.stored(in:)))
+    }
+
+    /// The image with the HDR picture `gain` makes of it; itself when `gain` is nil. A render
+    /// that fails is logged and leaves the photo SDR.
+    func lit(by gain: GainMap?, context: CIContext = Self.hdrContext) -> DisplayImage {
+        guard let gain else { return self }
+        var lit = self
+        do {
+            lit.hdr = try Self.hdrPicture(CIImage(cgImage: cgImage), gain: gain, width: width, height: height, context: context)
+            lit.gain = gain
+        } catch {
+            OtosLog.rendering.errorOperation("displayImage.hdr", phase: "failed", fields: [
+                "width": "\(width)", "height": "\(height)", "error": String(describing: error),
+            ])
+        }
+        return lit
+    }
+
+    private static let hdrContext = CIContext(options: [.cacheIntermediates: false])
+
+    enum HDRPictureError: Error {
+        case noKernel
+        case noSurface
+    }
+
+    /// `sdr` times `gain` in a surface a layer shows as it is: ten bits a channel in PQ, so it
+    /// holds no more bytes than the SDR picture beside it, and carries the map's headroom, which
+    /// the system shows it by on a screen that reaches less.
+    private static func hdrPicture(_ sdr: CIImage, gain: GainMap, width: Int, height: Int, context: CIContext) throws -> CGImage {
+        guard let picture = HDRLook.applied(gain.image(overWidth: width, height: height), stops: gain.stops, to: sdr) else {
+            throw HDRPictureError.noKernel
+        }
+        var created: CVPixelBuffer?
+        let attributes = [kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary, kCVPixelBufferMetalCompatibilityKey: true] as CFDictionary
+        guard CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_ARGB2101010LEPacked, attributes, &created)
+            == kCVReturnSuccess, let buffer = created, let space = CGColorSpace(name: CGColorSpace.displayP3_PQ)
+        else {
+            throw HDRPictureError.noSurface
+        }
+        CVBufferSetAttachment(buffer, kCVImageBufferCGColorSpaceKey, space, .shouldPropagate)
+        let destination = CIRenderDestination(pixelBuffer: buffer)
+        destination.colorSpace = space
+        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        _ = try context.startTask(
+            toRender: picture.settingContentHeadroom(gain.headroom), from: bounds, to: destination, at: .zero
+        ).waitUntilCompleted()
+        var image: CGImage?
+        guard VTCreateCGImageFromCVPixelBuffer(buffer, options: nil, imageOut: &image) == noErr, let image else {
+            throw HDRPictureError.noSurface
+        }
+        return CGImageCreateCopyWithContentHeadroom(gain.headroom, image) ?? image
+    }
+
     /// `image` drawn once into a `DisplayImage`, in its own color space when that is RGB and in
     /// sRGB otherwise (a grayscale or CMYK file). Nil when no surface can be made.
     static func shown(_ image: CGImage) -> DisplayImage? {
         let colorSpace = image.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpace(name: CGColorSpace.sRGB)!
+        return draw(width: image.width, height: image.height, colorSpace: colorSpace) { context in
+            context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        }
+    }
+
+    /// Whether `image`'s own values are HDR light: an HLG or PQ transfer, or values past white.
+    static func isHDRLight(_ image: CGImage) -> Bool {
+        image.colorSpace.map(isHDRLight) ?? false
+    }
+
+    static func isHDRLight(_ space: CGColorSpace) -> Bool {
+        CGColorSpaceUsesITUR_2100TF(space) || CGColorSpaceUsesExtendedRange(space)
+    }
+
+    /// `image` as an SDR picture: drawn into 8-bit Display P3, as a stored preview is
+    /// (`ThumbnailStore`), so the two are the same picture.
+    static func standardRange(_ image: CGImage) -> DisplayImage? {
+        guard let colorSpace = CGColorSpace(name: CGColorSpace.displayP3) else { return nil }
         return draw(width: image.width, height: image.height, colorSpace: colorSpace) { context in
             context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
         }

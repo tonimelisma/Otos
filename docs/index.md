@@ -129,6 +129,7 @@ Reversal plan).
 | [0084](adr/0084-mechanism-here-policy-in-the-consumer.md) | The parser owns mechanisms over bytes; Otos owns policy and cost |
 | [0085](adr/0085-the-loupes-selection-is-handed-over.md) | In the loupe, hand-offs take every photo selected in the filmstrip and judging takes the one shown |
 | [0086](adr/0086-a-failed-copy-is-finished-by-its-own-import.md) | A Failed Copy Is Finished By Its Own Import |
+| [0087](adr/0087-hdr-photos-as-an-iphone-makes-them.md) | HDR photos as an iPhone makes them: the SDR picture and a gain map, RAWs in the iPhone's look |
 
 ## Research
 

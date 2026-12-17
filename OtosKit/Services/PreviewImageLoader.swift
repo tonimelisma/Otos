@@ -425,9 +425,10 @@ actor PreviewImageLoader: PreviewLoading {
         }
     }
 
-    /// The stored preview at `targetLongEdge` at most, as a layer shows it (`DisplayImage.decode`).
+    /// The stored preview at `targetLongEdge` at most, as a layer shows it (`DisplayImage.decodePreview`),
+    /// in HDR when it holds a gain map.
     private nonisolated static func decodeStoredPreview(at url: URL, targetLongEdge: Int) -> DisplayImage? {
-        DisplayImage.decode(url, maxPixelEdge: targetLongEdge)
+        DisplayImage.decodePreview(url, maxPixelEdge: targetLongEdge)
     }
 
     /// A still's original is rendered by the interactive renderer with its saved recipe — a
@@ -450,7 +451,7 @@ actor PreviewImageLoader: PreviewLoading {
         guard let shown = rendered.shown ?? DisplayImage.shown(rendered.image) else {
             return nil
         }
-        return (shown, "render-\(rendered.decoder.rawValue)", rendered.nativePixelSize)
+        return (shown.lit(by: rendered.gain), "render-\(rendered.decoder.rawValue)", rendered.nativePixelSize)
     }
 
     private nonisolated static func decodeVideoPoster(

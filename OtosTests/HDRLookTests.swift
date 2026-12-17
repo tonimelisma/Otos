@@ -1,0 +1,292 @@
+import CoreImage
+import Foundation
+import ImageIO
+@testable import OtosKit
+import Testing
+import UniformTypeIdentifiers
+
+/// HDR photos as an iPhone makes them (ADR 0087): the SDR picture unchanged, and a gray gain map
+/// beside it, through the renderer, a stored preview, an export and the image a layer shows.
+/// Generated pictures only.
+@Suite(.testScope)
+struct HDRLookTests {
+    private static let linear = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)!
+    private static let context = CIContext(options: [.cacheIntermediates: false])
+
+    private static func row(_ values: [Float]) -> CIImage {
+        let pixels: [Float] = values.flatMap { [$0, $0, $0, 1] as [Float] }
+        return CIImage(
+            bitmapData: pixels.withUnsafeBytes { Data($0) }, bytesPerRow: values.count * 16,
+            size: CGSize(width: values.count, height: 1), format: .RGBAf, colorSpace: linear
+        )
+    }
+
+    private static func pixels(_ image: CIImage, colorSpace: CGColorSpace? = linear) -> [SIMD3<Float>] {
+        let bounds = image.extent.integral
+        let (width, height) = (Int(bounds.width), Int(bounds.height))
+        var out = [Float](repeating: 0, count: width * height * 4)
+        context.render(image, toBitmap: &out, rowBytes: width * 16, bounds: bounds, format: .RGBAf, colorSpace: colorSpace)
+        return (0 ..< width * height).map { SIMD3(out[$0 * 4], out[$0 * 4 + 1], out[$0 * 4 + 2]) }
+    }
+
+    /// What a RAW's tone of `sdr` shows in HDR when the decoder holds `extended` there.
+    private static func developed(_ sdr: [Float], extended: [Float]) throws -> [Float] {
+        let gain = try #require(HDRLook.developed(sdr: row(sdr), extended: row(extended)))
+        return zip(sdr, pixels(gain, colorSpace: nil)).map { $0 * exp2($1.x * log2(HDRLook.headroom)) }
+    }
+
+    /// A gain map picture: `base` gray everywhere, `gain` 0…1 on the left half and none on the right.
+    private static func map(width: Int, height: Int, gain: UInt8, headroom: Float) throws -> GainMap {
+        let size = GainMap.size(forWidth: width, height: height)
+        var pixels = Data()
+        for _ in 0 ..< size.height {
+            pixels += Data((0 ..< size.width).map { $0 < size.width / 2 ? gain : 0 })
+        }
+        return try #require(GainMap(pixels: pixels, width: size.width, height: size.height, headroom: headroom))
+    }
+
+    private static func gray(_ level: CGFloat, width: Int, height: Int) throws -> CGImage {
+        let space = try #require(CGColorSpace(name: CGColorSpace.displayP3))
+        let context = try #require(CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        context.setFillColor(CGColor(colorSpace: space, components: [level, level, level, 1])!)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        return try #require(context.makeImage())
+    }
+
+    /// The luminance of `image` in HDR, at the middle of its left and right halves.
+    private static func halves(_ image: CIImage) -> (left: Float, right: Float) {
+        let all = pixels(image)
+        let (width, height) = (Int(image.extent.width), Int(image.extent.height))
+        return (all[height / 2 * width + width / 4].y, all[height / 2 * width + width * 3 / 4].y)
+    }
+
+    private static func hdr(_ url: URL) throws -> CIImage {
+        try #require(CIImage(contentsOf: url, options: [.expandToHDR: true, .applyOrientationProperty: true]))
+    }
+
+    // Validates: APP-114
+    /// The look the owner chose: the iPhone's curve lifts each tone, black stays black, a
+    /// highlight the decoder holds above white is shown where it is brighter than the lift, and
+    /// nothing passes 4.6 times white.
+    @Test func aRAWsTonesAreLiftedAsAnIPhonesAre() throws {
+        // Encoded tones 0.45, 0.95 sit on the curve's own points.
+        let middle: Float = 0.1701, white: Float = 0.8880
+        let out = try Self.developed([0, middle, white, 1, 1, 1], extended: [0, middle, white, 1, 2.4, 40])
+        #expect(out[0] == 0)
+        #expect(abs(log2(out[1] / middle) - 0.475) < 0.01, "\(out)")
+        #expect(abs(log2(out[2] / white) - 0.978) < 0.01, "\(out)")
+        #expect(abs(out[3] - 1.970) < 0.02, "white is lifted a stop: \(out)")
+        #expect(abs(out[4] - 2.4) < 0.02, "the decoder's highlight, brighter than the lift: \(out)")
+        #expect(out[5] > 4.5 && out[5] <= 4.6001, "the most it reaches: \(out)")
+    }
+
+    // Validates: APP-114
+    /// A map written into a HEIC or a JPEG is read back by the system's HDR decode as it was
+    /// made, in the ISO form and, alone, in Apple's older one, and leaves the SDR picture as it is.
+    @Test(arguments: [UTType.heic, .jpeg]) func theSystemReadsTheMapAsItWasWritten(type: UTType) throws {
+        let directory = try makeTestDirectory()
+        let base = try Self.gray(0.5, width: 128, height: 96)
+        let map = try Self.map(width: 128, height: 96, gain: 128, headroom: 4)
+        let sdr = Self.halves(CIImage(cgImage: base))
+        for forms in [GainMap.FileForm.allCases, [.iso], [.apple]] {
+            let url = directory.appending(path: "\(UUID().uuidString).\(type.preferredFilenameExtension!)")
+            let destination = try #require(CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil))
+            CGImageDestinationAddImage(destination, base, [
+                kCGImageDestinationLossyCompressionQuality: 0.95, kCGImagePropertyMakerAppleDictionary: map.makerNotes,
+            ] as CFDictionary)
+            map.add(to: destination, as: forms)
+            #expect(CGImageDestinationFinalize(destination))
+
+            let source = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
+            let decoded = try #require(CGImageSourceCreateImageAtIndex(
+                source, 0, [kCGImageSourceDecodeRequest: kCGImageSourceDecodeToHDR] as CFDictionary
+            ))
+            #expect(abs(decoded.contentHeadroom - 4) < 0.01, "\(forms)")
+            let shown = Self.halves(CIImage(cgImage: decoded))
+            // 128 of 255 of two stops.
+            #expect(abs(log2(shown.left / sdr.left) - 1.004) < 0.05, "\(forms): \(shown) over \(sdr)")
+            #expect(abs(log2(shown.right / sdr.right)) < 0.05, "\(forms): \(shown) over \(sdr)")
+            let plain = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+            #expect(abs(Self.halves(CIImage(cgImage: plain)).left - sdr.left) < 0.01, "\(forms): the SDR picture changed")
+            #expect(forms == [.apple] || GainMap.stored(in: source)?.pixels == map.pixels)
+        }
+    }
+
+    /// An HDR original of each kind there is: a HEIC and a JPEG with a map in both forms, a HEIC
+    /// with each alone, an HLG and a PQ HEIC with none. Its left half is `brightness` times white in HDR.
+    static func original(_ kind: HDRKind, in directory: URL, width: Int = 320, height: Int = 240) throws -> URL {
+        switch kind {
+        case .heicMap, .jpegMap, .isoMap, .appleMap:
+            let type = kind == .jpegMap ? UTType.jpeg : .heic
+            let forms: [GainMap.FileForm] = kind == .isoMap ? [.iso] : kind == .appleMap ? [.apple] : GainMap.FileForm.allCases
+            let gain = try map(width: width, height: height, gain: 255, headroom: 3)
+            let url = directory.appending(path: "\(kind).\(type.preferredFilenameExtension!)")
+            let destination = try #require(CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil))
+            try CGImageDestinationAddImage(
+                destination, gray(1, width: width, height: height), [kCGImagePropertyMakerAppleDictionary: gain.makerNotes] as CFDictionary
+            )
+            gain.add(to: destination, as: forms)
+            #expect(CGImageDestinationFinalize(destination))
+            return url
+        case .hlg, .pq:
+            let url = directory.appending(path: "\(kind).heic")
+            let light = CIImage(color: CIColor(red: 3, green: 3, blue: 3, colorSpace: linear)!)
+                .cropped(to: CGRect(x: 0, y: 0, width: width / 2, height: height))
+                .composited(over: CIImage(color: CIColor(red: 0.18, green: 0.18, blue: 0.18, colorSpace: linear)!)
+                    .cropped(to: CGRect(x: 0, y: 0, width: width, height: height)))
+                .settingContentHeadroom(4)
+            let space = try #require(CGColorSpace(name: kind == .hlg ? CGColorSpace.displayP3_HLG : CGColorSpace.displayP3_PQ))
+            try context.writeHEIF10Representation(of: light, to: url, colorSpace: space)
+            return url
+        }
+    }
+
+    enum HDRKind: CaseIterable {
+        case heicMap, jpegMap, isoMap, appleMap, hlg, pq
+    }
+
+    // Validates: APP-114
+    /// A file that is HDR itself keeps its own HDR: the renderer's SDR picture is the one it gave
+    /// before, and that picture times its map is as bright as the file says, at preview and at
+    /// full size, whether the file has a map or stores HDR light itself.
+    @Test(arguments: HDRKind.allCases) func anHDRFileKeepsItsOwnHDR(kind: HDRKind) async throws {
+        let url = try Self.original(kind, in: makeTestDirectory())
+        for longEdge in [160, nil] {
+            let rendered = try await ImageRenderer.interactive.render(url, longEdge: longEdge)
+            let gain = try #require(rendered.gain, "\(kind) at \(String(describing: longEdge))" as Comment)
+            #expect(gain.width == (rendered.image.width + 1) / 2 && gain.height == (rendered.image.height + 1) / 2)
+            let shown = try #require(DisplayImage.shown(rendered.image)?.lit(by: gain))
+            let hdr = try Self.halves(CIImage(cgImage: #require(shown.hdr), options: [.expandToHDR: true]))
+            let file = try Self.halves(Self.hdr(url))
+            #expect(abs(hdr.left - file.left) < 0.12, "\(kind): \(hdr) against the file's \(file)")
+            #expect(hdr.left > 2.7, "\(kind): \(hdr)")
+            #expect(abs(hdr.right - file.right) < 0.05, "\(kind): \(hdr) against the file's \(file)")
+        }
+    }
+
+    // Validates: APP-114
+    /// A photo taken upright is stored on its side with the turn to make: its map is turned with
+    /// it, though it is read on its own.
+    @Test(arguments: [UTType.heic, .jpeg]) func aMapIsTurnedWithItsPhoto(type: UTType) async throws {
+        let url = try makeTestDirectory().appending(path: "upright").appendingPathExtension(for: type)
+        let gain = try Self.map(width: 320, height: 240, gain: 255, headroom: 3)
+        let destination = try #require(CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil))
+        try CGImageDestinationAddImage(destination, Self.gray(0.7, width: 320, height: 240), [
+            kCGImagePropertyOrientation: CGImagePropertyOrientation.right.rawValue,
+            kCGImagePropertyMakerAppleDictionary: gain.makerNotes,
+        ] as CFDictionary)
+        gain.add(to: destination, as: GainMap.FileForm.allCases)
+        #expect(CGImageDestinationFinalize(destination))
+
+        let read = try #require(try await ImageRenderer.interactive.render(url, longEdge: nil).gain)
+        #expect(read.width == 120 && read.height == 160)
+        // The stored left half, which has the gain, is the top once turned.
+        #expect(read.pixels[10 * 120 + 60] > 240 && read.pixels[150 * 120 + 60] < 15)
+    }
+
+    // Validates: APP-114
+    /// A RAW is lit by the look, in the renderer and the Edit pane alike: each tone of its SDR
+    /// picture is lifted by the curve, so a brighter one is lifted more, and by no more than the
+    /// curve while the decoder holds nothing above white.
+    @Test func aRAWIsLitByTheLook() async throws {
+        let url = try makeTestDirectory().appending(path: "dark.dng")
+        try RAWFixtures.writeDarkScene(to: url)
+        let rendered = try await ImageRenderer.interactive.render(url, longEdge: nil)
+        let live = LiveEditRenderer()
+        _ = try await live.open(url)
+        for image in try await [DisplayImage.shown(rendered.image)?.lit(by: rendered.gain), live.render(url, recipe: .neutral)] {
+            let image = try #require(image)
+            let sdr = Self.halves(CIImage(cgImage: image.cgImage))
+            let hdr = try Self.halves(CIImage(cgImage: #require(image.hdr), options: [.expandToHDR: true]))
+            let lift = (left: log2(hdr.left / sdr.left), right: log2(hdr.right / sdr.right))
+            #expect(lift.left > 0.05 && lift.right > lift.left && lift.right < 0.98, "\(lift) over \(sdr)")
+        }
+    }
+
+    // Validates: APP-114
+    /// An SDR photo has no map and shows no HDR.
+    @Test func anSDRPhotoStaysSDR() async throws {
+        let url = try makeTestDirectory().appending(path: "gray.jpg")
+        try writeSolidJPEG(to: url, red: 1, green: 1, blue: 1)
+        let rendered = try await ImageRenderer.interactive.render(url, longEdge: nil)
+        #expect(rendered.gain == nil)
+        #expect(try #require(DisplayImage.shown(rendered.image)).lit(by: rendered.gain).hdr == nil)
+    }
+
+    // Validates: APP-114
+    /// An edit moves the map with the photo and changes only the SDR picture under it: flipped,
+    /// the bright half is the other one, in the stored renderer and the Edit pane alike.
+    @Test func anEditCarriesTheMapWithThePhoto() async throws {
+        let url = try Self.original(.heicMap, in: makeTestDirectory())
+        let recipe = EditRecipe(exposure: -1, flipHorizontal: true)
+        let rendered = try await ImageRenderer.interactive.render(url, longEdge: nil, recipe: recipe)
+        let stored = try #require(try DisplayImage.shown(rendered.image)?.lit(by: #require(rendered.gain)))
+        let live = LiveEditRenderer()
+        _ = try await live.open(url)
+        let edited = try await live.render(url, recipe: recipe)
+        for image in [stored, edited] {
+            let hdr = try Self.halves(CIImage(cgImage: #require(image.hdr), options: [.expandToHDR: true]))
+            #expect(abs(hdr.right - 1.5) < 0.1 && abs(hdr.left - 0.5) < 0.05, "\(hdr)")
+        }
+    }
+
+    // Validates: APP-114, ENR-016
+    /// A stored preview keeps its map, and is read back with it; its SDR picture is what an SDR
+    /// preview holds.
+    @Test func aStoredPreviewKeepsItsMap() throws {
+        let directory = try makeTestDirectory()
+        let base = try Self.gray(0.5, width: 128, height: 96)
+        let map = try Self.map(width: 128, height: 96, gain: 200, headroom: 4.6)
+        let staged = try ThumbnailStore.stagePreview(base, gain: map, finalRelativeName: "lit.preview.heic", in: directory)
+        let plain = try ThumbnailStore.stagePreview(base, gain: nil, finalRelativeName: "plain.preview.heic", in: directory)
+        let lit = try #require(DisplayImage.decodePreview(directory.appending(path: staged.stagedRelativePath), maxPixelEdge: 128))
+        let dull = try #require(DisplayImage.decodePreview(directory.appending(path: plain.stagedRelativePath), maxPixelEdge: 128))
+        let gain = try #require(lit.gain)
+        #expect(gain.pixels == map.pixels && abs(gain.headroom - map.headroom) < 0.001)
+        #expect(dull.gain == nil && dull.hdr == nil)
+        #expect(Self.halves(CIImage(cgImage: lit.cgImage)) == Self.halves(CIImage(cgImage: dull.cgImage)))
+        // Asked for smaller than it is stored, it is lit all the same.
+        let small = try #require(DisplayImage.decodePreview(directory.appending(path: staged.stagedRelativePath), maxPixelEdge: 64))
+        #expect(small.width == 64 && small.hdr?.width == 64)
+    }
+
+    // Validates: APP-114
+    /// A layer shows HDR only for an HDR photo, with View full HDR on, on a screen that reaches
+    /// past white.
+    @Test func aLayerShowsHDRWhereItCan() throws {
+        let base = try Self.gray(0.5, width: 64, height: 48)
+        let plain = try #require(DisplayImage.shown(base))
+        let lit = try plain.lit(by: Self.map(width: 64, height: 48, gain: 255, headroom: 4))
+        #expect(lit.hdr != nil)
+        #expect(PictureLayer.contents(of: lit, showsHDR: true, screenHeadroom: 2) == (lit.hdr, true))
+        #expect(PictureLayer.contents(of: lit, showsHDR: false, screenHeadroom: 2) == (lit.cgImage, false))
+        #expect(PictureLayer.contents(of: lit, showsHDR: true, screenHeadroom: 1) == (lit.cgImage, false))
+        #expect(PictureLayer.contents(of: plain, showsHDR: true, screenHeadroom: 2) == (plain.cgImage, false))
+    }
+
+    // Validates: APP-114, APP-052
+    /// An export and a hand-off write an HDR photo as an iPhone does: the SDR picture with the
+    /// map in both forms, and the original's metadata.
+    @Test(arguments: [UTType.heic, .jpeg]) func anExportCarriesBothMaps(type: UTType) async throws {
+        let directory = try makeTestDirectory()
+        let url = try Self.original(.heicMap, in: directory)
+        let rendered = try await ImageRenderer.background.render(url, longEdge: nil)
+        let out = directory.appending(path: "out.\(type.preferredFilenameExtension!)")
+        try await MediaFileWriter.writeImage(
+            rendered.image, gain: rendered.gain, as: type, quality: 0.9, metadataOf: url, removingLocation: false, to: out
+        )
+        let source = try #require(CGImageSourceCreateWithURL(out as CFURL, nil))
+        for form in GainMap.FileForm.allCases {
+            #expect(CGImageSourceCopyAuxiliaryDataInfoAtIndex(source, 0, form.auxiliaryType) != nil, "\(form)")
+        }
+        let hdr = try Self.halves(Self.hdr(out))
+        #expect(abs(hdr.left - 3) < 0.1 && abs(hdr.right - 1) < 0.05, "\(hdr)")
+    }
+}
+
+private func == (lhs: (left: Float, right: Float), rhs: (left: Float, right: Float)) -> Bool {
+    lhs.left == rhs.left && lhs.right == rhs.right
+}
