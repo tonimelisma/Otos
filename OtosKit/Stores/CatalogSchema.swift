@@ -3961,6 +3961,20 @@ nonisolated enum CatalogSchema {
         """,
     ]
 
+    /// v96 (ADR 0088): a RAW has two Autos. Settings' row names the one a RAW gets, Normal until
+    /// the person says otherwise, and every RAW recipe Auto wrote that nobody has saved over says
+    /// it is Normal's, as a new one does, so the Auto menu checks it. `auto` is the first member
+    /// of a recipe's sorted text. No value changes, so nothing is drawn again.
+    static let autoKindMigrationIdentifier = "v96_auto_kind"
+
+    static let autoKindStatements = [
+        "ALTER TABLE default_auto ADD COLUMN raw_auto TEXT NOT NULL DEFAULT 'normal' CHECK (raw_auto IN ('normal', 'vivid'))",
+        """
+        UPDATE media_asset SET edit_recipe_json = '{"auto":"normal",' || substr(edit_recipe_json, 2)
+        WHERE default_auto_revision = edit_revision AND best_kind = 'raw' AND edit_recipe_json LIKE '{"%'
+        """,
+    ]
+
     /// v90, and how many recipes it took back (`op=catalog.migration.exposureRange`).
     static func migrateToExposureRange(_ db: Database) throws {
         try db.execute(sql: exposureRangeStatement)

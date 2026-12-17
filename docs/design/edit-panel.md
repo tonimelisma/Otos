@@ -36,7 +36,7 @@ and compare panes follow a drag live; a grid tile updates when the drag ends.
 | `Auto`, `Revert to Original`, the Show Original toggle's tooltip | L2 (`body`, small control) |
 | A video's `Source` and its pop-up's title (`Sony S-Log3 / S-Gamut3.Cine`, `Neutral HLG`) | L2 (`body`; the pop-up a small control, DES-051) |
 | A RAW temperature's scale labels (`2500`, `4000`, `10000`) | L3 (`footnote`, secondary) |
-| Section heading (`Crop`, `Light`, `Color`) | `.title3`, regular, beside the section's symbol |
+| Section heading (`Crop`, `Light`, `Curve`, `Color`) | `.title3`, regular, beside the section's symbol |
 | Control name, control value field, `Reset`, `Crop` / `Done`, `White Balance`, `Level` and its `Auto`, `Suggested` and its `Crop`, `Rotate & Flip`, `Aspect` and its titles | L2 (`body`); values `.monospacedDigit()` (DES-005) |
 | A control's name and value while it is at its neutral value | L2 in secondary color |
 
@@ -50,14 +50,15 @@ above them stays the largest.
 A header zone, then one zone per section in Lightroom desktop's order, laid out as Photos
 lays out its Adjust list. The header is the file name, the histogram (64 pt, DES-100) and a
 row with the Show Original toggle (`square.split.2x1`, drawn pressed while on, DES-097's
-idiom) and `Auto` (a small push button) on the left and `Revert to Original` on the right, 8 pt
+idiom) and `Auto` (a small push button; for a RAW, one with a menu) on the left and `Revert to Original` on the right, 8 pt
 apart. A video's header ends with its Source line (below).
 
 A hairline sits above each section, so where one ends and the next begins reads without
 counting whitespace. Each section is a heading row over its controls: the disclosure
-triangle, the section's symbol (`crop`, `sun.max`, `paintpalette`, `circle.dashed`,
-`triangle.lefthalf.filled`, `camera.aperture`) and its title on the left; on the right a quiet
-borderless `Reset`, so six headings do not read as six push buttons. A section with changes
+triangle, the section's symbol (`crop`, `sun.max`,
+`point.topleft.down.to.point.bottomright.curvepath`, `paintpalette`, `swatchpalette`, `circle.dashed`,
+`triangle.lefthalf.filled`, `camera.aperture`, `camera.filters`) and its title on the left; on the right a quiet
+borderless `Reset`, so the headings do not read as a column of push buttons. A section with changes
 says so (DES-122): a checkmark in the accent right after its title, and its `Reset` in primary
 text; a section without changes has no checkmark and its `Reset` is tertiary. The checkmark
 turns the section's changes off in the loupe to compare, as Photos' adjustment checkmarks do:
@@ -85,17 +86,20 @@ secondary color, as Lightroom dims an untouched slider, so what was changed stan
 Spacing is 16 pt padding, 12 pt on either side of a section's hairline, 8 pt between a
 heading and its controls, and 4 pt between controls (DES-050).
 
-Sections, in order (Lightroom desktop's order, ADR 0036):
+Sections, in order (Lightroom desktop's order, ADR 0036; Calibration, which only Lightroom Classic has, last as there):
 
 | Section | Controls |
 | --- | --- |
 | Trim (a video only) | `Start` and `End` of the trimmed range (`0:07.4`, minutes, seconds and tenths; `Beginning` and `End` while untrimmed), and `Trim…`, which shows the player's trim UI (Photo ▸ Trim Video…, ⌘T); Reset clears the trim |
 | Crop (a tool above the sections) | `Crop` / `Done` (Return while on); Straighten (−45.0…+45.0°, 0.1° steps, positive clockwise); `Level`: `Auto` (a small push button) and the straighten line's ruler (`ruler`, a toggle drawn pressed while armed); `Rotate & Flip`: Rotate Left, Rotate Right, Flip Horizontal, Flip Vertical (borderless icons, as Lightroom's); `Aspect`: its menu (Original, Custom, 1 × 1, 4 × 5, 5 × 7, 2 × 3, 4 × 3, 16 × 9) and Rotate Aspect; `Suggested`: `Crop` (a small push button) |
 | Light | Exposure (−5.00…+5.00 stops, Lightroom's range, 0.05 steps; ADR 0077), Contrast (−100…+100), Highlights (−100…+100), Shadows (−100…+100), Brightness (−100…+100), Black Point (0…100) |
+| Curve | `Black`, `4%`, `10%`, `20%`, `35%`, `50%`, `70%`, `85%`, `95%`, `White`: how far each tone is lifted or lowered (−100…+100, 100 a quarter of the range) |
 | Color | White Balance picker; Warmth (a RAW: 2000–50000 K, even in mireds, 50 K steps, shown `5600 K`; another still: −100…+100), Tint (a RAW: −150…+150; another still: −100…+100), Vibrance (−100…+100), Saturation (−100…+100) |
+| Color Mixer | A row of dots, `All Colors` then Red, Orange, Yellow, Green, Aqua, Blue, Purple, Magenta; under it the chosen one's sliders: Saturation and Vibrance for all, Hue, Saturation and Luminance for one (−100…+100) |
 | Effects | Vignette (−100…+100, negative darkens), Midpoint (0…100), Feather (0…100) |
 | Detail | Sharpness (0…100), Noise Reduction (0…100); for a RAW whose decoder offers them, Color Noise, Detail, Moiré (0…100). A RAW's value starts at its decoder's own amount |
 | Optics | Lens Correction (a checkbox), for a RAW with a lens profile only |
+| Calibration | Red, Green and Blue, each Hue and Saturation (−100…+100) |
 
 Control names are Apple's iPhone Photos names where Photos has the control (Warmth,
 Sharpness, Brightness, Black Point), so a person who edits on an iPhone finds the same words; the rest keep
@@ -117,6 +121,11 @@ The Color section's first row is `White Balance` with the picker button at its t
 edge: `eyedropper` at rest, `eyedropper.full` while armed, never color alone (DES-029). It
 is enabled only in the loupe, with the tooltip `Open the photo in the loupe to pick a neutral
 point` elsewhere.
+
+The Color Mixer shows one color's sliders at a time, as Lightroom desktop's does. The chosen dot is
+ringed and its name stands at the row's start, so it is never told by color alone (DES-029). Stepping
+through the adjustments with , and . chooses the dot of the slider it reaches. An undo step names
+the color with the slider (`Undo Blue Saturation`, `Undo Curve Black`).
 
 ## Sections fold
 
@@ -242,6 +251,22 @@ Exposure from the clip's planned exposure, Highlights and Shadows from its plann
 and Contrast (about +60, the look's mid slope), Brightness, Black Point, Vibrance and Saturation
 fitted to the look; one marked Neutral HLG gets it whatever it carries. Auto is the one way a
 photo or clip gets a look: nothing is drawn under the sliders (ADR 0075).
+
+### Normal and Vivid
+
+A RAW has two Autos (ADR 0088). Its `Auto` button carries a menu, `Normal` and `Vivid`, with a
+checkmark on the one the sliders came from; a click on `Auto` itself, Photo ▸ Auto and ⇧A use the
+one Settings names. Photo ▸ `Normal Auto` and `Vivid Auto` are the menu bar's way to each. Normal is
+the Auto above. Vivid sets Curve, Color Mixer and Calibration to the look of Sony's Vivid picture,
+the same for every RAW, at once and without reading the photo. The checkmark stays when a slider is
+moved afterwards and goes with Revert to Original. Any other photo, and a video, has one Auto and no
+menu.
+
+Settings ▸ General ▸ `Auto for RAW photos` (a pop-up, `Normal` or `Vivid`; tooltip `Normal reads each
+photo; Vivid gives every RAW photo a camera’s vivid contrast and color`) stands under the switch
+below. It is Normal until changed, and stays available with the switch off, since the button uses it.
+Changing it with the switch on changes every RAW Auto was applied to that nobody has edited; a photo
+anyone edited or reverted keeps what it has.
 
 ### Auto applied by default
 

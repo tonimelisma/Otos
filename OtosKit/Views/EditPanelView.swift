@@ -55,6 +55,8 @@ struct EditPanelView: View {
     /// A video's Source line: what its recording is (ADR 0071). Nil is Automatic.
     var setSource: @MainActor (VideoSourceChoice?) -> Void = { _ in }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// The color whose sliders the Color Mixer shows; nil is every color at once.
+    @State private var mixerColor: ColorMixer.Color?
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -90,6 +92,11 @@ struct EditPanelView: View {
             }
             .onChange(of: selectedControl) { _, control in
                 if let control {
+                    switch control {
+                    case let .mixer(color, _): mixerColor = color
+                    case .allColors: mixerColor = nil
+                    default: break
+                    }
                     proxy.scrollTo(control.id)
                 }
             }
@@ -112,7 +119,7 @@ struct EditPanelView: View {
             .accessibilityLabel("Show Original")
             // iPhone Photos' and Lightroom's Auto: every adjustment but straighten and crop,
             // read from the picture (ADR 0068).
-            Button("Auto", action: headerActions.auto)
+            autoButton
                 .controlSize(.small)
                 .disabled(unavailableHelp != nil || !header.canAuto)
                 .help(autoHelp)
@@ -121,6 +128,25 @@ struct EditPanelView: View {
                 .controlSize(.small)
                 .disabled(unavailableHelp != nil || !header.canRevert)
                 .help(unavailableHelp ?? "Remove every edit from this photo")
+        }
+    }
+
+    /// A RAW's Auto has a menu of its two kinds beside it, the one the photo's values came from
+    /// checked; a click on Auto itself uses the one Settings names (ADR 0088). Any other photo has
+    /// one Auto, so no menu.
+    @ViewBuilder
+    private var autoButton: some View {
+        if header.namedAutos.isEmpty {
+            Button("Auto") { headerActions.auto(nil) }
+        } else {
+            Menu("Auto") {
+                ForEach(header.namedAutos) { kind in
+                    Toggle(kind.title, isOn: Binding(get: { recipe.auto == kind }, set: { _ in headerActions.auto(kind) }))
+                }
+            } primaryAction: {
+                headerActions.auto(nil)
+            }
+            .fixedSize()
         }
     }
 
@@ -289,11 +315,59 @@ struct EditPanelView: View {
                 if section == .optics {
                     lensCorrectionToggle
                 }
-                ForEach(section.controls.filter { $0.isAvailable(facts ?? .still) }) { control in
+                if section == .colorMixer {
+                    mixerColors
+                }
+                ForEach(section.controls.filter { $0.isAvailable(facts ?? .still) && isShown($0) }) { control in
                     sliderRow(control)
                 }
             }
         }
+    }
+
+    /// The Color Mixer shows the sliders of one color, or of all, at a time.
+    private func isShown(_ control: EditControl) -> Bool {
+        switch control {
+        case .allColors: mixerColor == nil
+        case let .mixer(color, _): mixerColor == color
+        default: true
+        }
+    }
+
+    /// Lightroom desktop's row of color dots: All, then the eight colors. The one whose sliders
+    /// are shown is ringed, and its name is said at the row's start, never by color alone (DES-029).
+    private var mixerColors: some View {
+        HStack(spacing: 6) {
+            Text(mixerColor?.title ?? "All Colors")
+                .font(.body)
+            Spacer(minLength: 0)
+            mixerDot(nil)
+            ForEach(ColorMixer.Color.allCases, id: \.self) { mixerDot($0) }
+        }
+    }
+
+    private func mixerDot(_ color: ColorMixer.Color?) -> some View {
+        let title = color?.title ?? "All Colors"
+        return Button {
+            mixerColor = color
+        } label: {
+            Circle()
+                .fill(color.map { AnyShapeStyle($0.swatch) } ?? AnyShapeStyle(
+                    AngularGradient(colors: ColorMixer.Color.allCases.map(\.swatch) + [ColorMixer.Color.red.swatch], center: .center)
+                ))
+                .frame(width: 12, height: 12)
+                .padding(2)
+                .overlay {
+                    if mixerColor == color {
+                        Circle().strokeBorder(.primary, lineWidth: 1)
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(title)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(mixerColor == color ? .isSelected : [])
     }
 
     /// Crop is one tool with three jobs, so its rows stand in three groups a step apart —
@@ -727,6 +801,22 @@ private struct EditSliderRow: View {
 }
 
 /// Show Original, Auto and Revert to Original as the panel shows them.
+private extension ColorMixer.Color {
+    /// The dot that stands for the color.
+    var swatch: Color {
+        switch self {
+        case .red: .red
+        case .orange: .orange
+        case .yellow: .yellow
+        case .green: .green
+        case .aqua: .cyan
+        case .blue: .blue
+        case .purple: .purple
+        case .magenta: .pink
+        }
+    }
+}
+
 struct EditPanelHeaderState {
     let isShowingOriginal: Bool
     let canShowOriginal: Bool
@@ -734,12 +824,15 @@ struct EditPanelHeaderState {
     var canAuto = false
     /// Auto is being read; its button waits.
     var isReadingAuto = false
+    /// The Autos the button's menu offers by name: a RAW's two (ADR 0088).
+    var namedAutos: [AutoKind] = []
 }
 
 struct EditPanelHeaderActions {
     let toggleShowOriginal: @MainActor () -> Void
     let revert: @MainActor () -> Void
-    var auto: @MainActor () -> Void = {}
+    /// Auto of the kind named, or the one Settings names.
+    var auto: @MainActor (AutoKind?) -> Void = { _ in }
 }
 
 /// The crop tool's state as the panel shows it.

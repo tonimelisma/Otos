@@ -619,7 +619,7 @@ nonisolated struct EnrichmentResult: Equatable {
     /// Settings' Apply Auto the rendering was decided under (ADR 0075), for an item Auto covers
     /// with no recipe saved; nil for any other. The store applies such a rendering only while
     /// Settings still says it and the item still has no recipe.
-    let defaultAuto: Bool?
+    let defaultAuto: DefaultAutoSetting?
     /// Auto's values the rendering was drawn with, when it applied Auto by default (ADR 0075):
     /// the store writes them as the item's recipe, in the write that applies the rendering.
     let defaultAutoRecipe: EditRecipe?
@@ -645,7 +645,7 @@ nonisolated struct EnrichmentResult: Equatable {
         sourceMTimeSeconds: Int?,
         contentHash: ContentDigest?,
         editRevision: Int64 = 0,
-        defaultAuto: Bool? = nil,
+        defaultAuto: DefaultAutoSetting? = nil,
         defaultAutoRecipe: EditRecipe? = nil,
         decodeVerdict: DecodeVerdict? = nil,
         videoFaces: EnrichedVideoFaces? = nil

@@ -706,6 +706,11 @@ extension CatalogStore {
                 try db.execute(sql: statement)
             }
         }
+        register(CatalogSchema.autoKindMigrationIdentifier) { db in
+            for statement in CatalogSchema.autoKindStatements {
+                try db.execute(sql: statement)
+            }
+        }
         return migrator
     }
 
@@ -1217,7 +1222,10 @@ extension CatalogStore {
             switch self {
             case .sourceProducts: AssetEnrichmentSQL.showsSourceProductsSQL
             case .rendering:
-                "edit_revision = ? AND (? IS NULL OR (edit_recipe_json IS NULL AND (SELECT applies FROM default_auto) = ?))"
+                """
+                edit_revision = ? AND (? IS NULL OR (edit_recipe_json IS NULL
+                    AND EXISTS (SELECT 1 FROM default_auto WHERE applies = ? AND raw_auto = ?)))
+                """
             case .any: "1"
             }
         }
@@ -1235,7 +1243,9 @@ extension CatalogStore {
             edit = .sourceProducts
         } else if result.rendering != nil || result.provisionalThumbnail != nil {
             edit = .rendering
-            editArguments = [result.editRevision, result.defaultAuto, result.defaultAuto]
+            editArguments = [
+                result.editRevision, result.defaultAuto?.applies, result.defaultAuto?.applies, result.defaultAuto?.raw.rawValue,
+            ]
         } else {
             edit = .any
         }

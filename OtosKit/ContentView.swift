@@ -758,7 +758,8 @@ struct InspectorColumn: View {
                     canShowOriginal: viewModel.editSession.canShowOriginal,
                     canRevert: viewModel.editSession.canRevertToOriginal,
                     canAuto: viewModel.editSession.canApplyAuto,
-                    isReadingAuto: viewModel.editSession.readingAuto != nil
+                    isReadingAuto: viewModel.editSession.readingAuto != nil,
+                    namedAutos: viewModel.editSession.namedAutos
                 ),
                 selectedControl: viewModel.editSession.selectedEditControl,
                 isPickingNeutral: viewModel.editSession.isPickingNeutral,
@@ -791,7 +792,7 @@ struct InspectorColumn: View {
                 headerActions: EditPanelHeaderActions(
                     toggleShowOriginal: viewModel.editSession.toggleShowOriginal,
                     revert: viewModel.editSession.revertToOriginal,
-                    auto: viewModel.editSession.applyAuto
+                    auto: { viewModel.editSession.applyAuto($0) }
                 ),
                 fileSwitch: viewModel.shownPhoto.flatMap { photo in
                     viewModel.editSession.editTarget.map { ShownFileSwitchTarget(photo: photo, shown: $0.id) }

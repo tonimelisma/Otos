@@ -381,6 +381,7 @@ struct CatalogStoreSchemaMigrationTests {
             CatalogSchema.noEraseJournalMigrationIdentifier,
             CatalogSchema.noUnreadIndexMigrationIdentifier,
             CatalogSchema.previewHDRMigrationIdentifier,
+            CatalogSchema.autoKindMigrationIdentifier,
         ])
         #expect(columns.contains("file_identifier"))
         #expect(rows == 1)
@@ -1117,6 +1118,56 @@ struct CatalogStoreSchemaMigrationTests {
         #expect(rows["phone.MOV"] == MigratedEdit(recipe: nil, revision: 0, rendered: true))
         #expect(rows["edited.MP4"] == MigratedEdit(recipe: recipe, revision: 3, rendered: true))
         #expect(rows["still.JPG"] == MigratedEdit(recipe: nil, revision: 0, rendered: true))
+    }
+
+    // Validates: APP-116
+    /// v96 (ADR 0088): RAWs keep Normal, and a RAW recipe Auto wrote that nobody saved over says it
+    /// is Normal's, its revision and rendering kept; any other recipe is left as it is.
+    @Test func theAutoKindMigrationNamesTheAutoRAWsHave() async throws {
+        let databaseURL = try makeTestDirectory().appending(path: "db/catalog.sqlite")
+        try FileManager.default.createDirectory(at: databaseURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let queue = try makeTestDatabaseQueue(path: databaseURL.path(percentEncoded: false))
+        try CatalogStore.migrator.migrate(queue, upTo: CatalogSchema.previewHDRMigrationIdentifier)
+        let recipe = EditRecipe(exposure: 0.5, shadows: 20)
+        let json = try CatalogStore.editRecipeJSON(recipe)
+        let seeds = [
+            V89Seed(path: "auto.ARW", kind: "raw", recipe: json, revision: 1, auto: 1, make: nil),
+            V89Seed(path: "changed.ARW", kind: "raw", recipe: json, revision: 2, auto: 1, make: nil),
+            V89Seed(path: "camera.MP4", kind: "video", recipe: json, revision: 1, auto: 1, make: nil),
+            V89Seed(path: "unedited.ARW", kind: "raw", recipe: nil, revision: 0, auto: nil, make: nil),
+        ]
+        try await queue.write { db in
+            try db.execute(sql: "INSERT INTO library_root (id, path, kind) VALUES (1, '/Pictures', 'library')")
+            for seed in seeds {
+                try db.execute(sql: """
+                INSERT INTO media_asset (library_root_id, relative_path, name_sort_key, name, kind, byte_size,
+                                         rendered_source_size, rendered_source_mtime, edit_recipe_json, edit_revision,
+                                         rendered_revision, default_auto_revision)
+                VALUES (1, ?, ?, ?, ?, 100, 100, 1600000000, ?, ?, ?, ?)
+                """, arguments: [
+                    seed.path, seed.path.lowercased(), seed.path, seed.kind, seed.recipe, seed.revision, seed.revision, seed.auto,
+                ])
+            }
+        }
+        try CatalogStore.migrator.migrate(queue)
+
+        let named = try CatalogStore.editRecipeJSON(EditRecipe(exposure: 0.5, shadows: 20, auto: .normal))
+        for seed in seeds {
+            let row = try #require(try await queue.read { db in
+                try Row.fetchOne(
+                    db, sql: "SELECT edit_recipe_json, edit_revision, rendered_source_size FROM media_asset WHERE relative_path = ?",
+                    arguments: [seed.path]
+                ).map {
+                    MigratedEdit(
+                        recipe: $0["edit_recipe_json"], revision: $0["edit_revision"], rendered: ($0["rendered_source_size"] as Int64?) != nil
+                    )
+                }
+            })
+            let recipe = seed.path == "auto.ARW" ? named : seed.recipe
+            #expect(row == MigratedEdit(recipe: recipe, revision: seed.revision, rendered: true), "\(seed.path)")
+        }
+        let kind = try await queue.read { try String.fetchOne($0, sql: "SELECT raw_auto FROM default_auto") }
+        #expect(kind == "normal")
     }
 
     // Validates: APP-109

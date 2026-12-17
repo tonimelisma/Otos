@@ -399,6 +399,13 @@ public struct OtosApp: App {
                 }
                 .keyboardShortcut("a", modifiers: .shift)
                 .disabled(!catalogViewModel.editSession.canApplyAuto)
+                // A RAW's two Autos by name (ADR 0088); Auto above is the one Settings names.
+                ForEach(AutoKind.allCases) { kind in
+                    Button("\(kind.title) Auto") {
+                        catalogViewModel.editSession.applyAuto(kind)
+                    }
+                    .disabled(!catalogViewModel.editSession.canApplyAuto || !catalogViewModel.editSession.namedAutos.contains(kind))
+                }
                 // Lightroom Classic's Develop keys: W for the white balance selector, , and
                 // . to step through the adjustments, = and - to move the chosen one.
                 Button("Pick White Balance") {
@@ -604,8 +611,8 @@ public struct OtosApp: App {
                 setViewsFullHDR: catalogViewModel.setViewsFullHDR,
                 showsRawPairsAsOne: catalogViewModel.showsRawPairsAsOne,
                 setShowsRawPairsAsOne: catalogViewModel.setShowsRawPairsAsOne,
-                appliesDefaultAuto: catalogViewModel.appliesDefaultAuto,
-                setAppliesDefaultAuto: catalogViewModel.setAppliesDefaultAuto,
+                defaultAuto: catalogViewModel.defaultAuto,
+                setDefaultAuto: catalogViewModel.setDefaultAuto,
                 searchLanguages: catalogViewModel.searchLanguages,
                 searchLanguageChoices: catalogViewModel.searchLanguageChoices,
                 setSearchLanguages: catalogViewModel.setSearchLanguages,

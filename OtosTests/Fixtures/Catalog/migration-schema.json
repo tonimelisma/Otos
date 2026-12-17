@@ -825,5 +825,11 @@
     "indexes": {
       "idx_media_asset_preview_hdr_owed": "CREATE INDEX idx_media_asset_preview_hdr_owed ON media_asset(library_root_id, relative_path)\nWHERE preview_hdr_owed = 1\n  AND preview_path IS NOT NULL\n  AND rendered_source_size IS NOT NULL\n  AND kind IN ('image', 'raw')\n  AND pending_trash_batch_unix_ms IS NULL\n  AND trash_path IS NULL"
     }
+  },
+  {
+    "migration": "v96_auto_kind",
+    "tables": {
+      "default_auto": "CREATE TABLE \"default_auto\" (applies INTEGER NOT NULL CHECK (applies IN (0, 1)), raw_auto TEXT NOT NULL DEFAULT 'normal' CHECK (raw_auto IN ('normal', 'vivid')))"
+    }
   }
 ]

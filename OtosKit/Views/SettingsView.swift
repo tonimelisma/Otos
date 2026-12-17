@@ -25,8 +25,8 @@ struct SettingsView: View {
     let setViewsFullHDR: (Bool) -> Void
     let showsRawPairsAsOne: Bool
     let setShowsRawPairsAsOne: (Bool) -> Void
-    let appliesDefaultAuto: Bool
-    let setAppliesDefaultAuto: (Bool) -> Void
+    let defaultAuto: DefaultAutoSetting
+    let setDefaultAuto: (DefaultAutoSetting) -> Void
     let searchLanguages: [String]
     let searchLanguageChoices: [SearchLanguageChoice]
     let setSearchLanguages: ([String]) -> Void
@@ -61,11 +61,24 @@ struct SettingsView: View {
                 Toggle(
                     "Apply Auto to unedited RAW photos and camera videos",
                     isOn: Binding(
-                        get: { appliesDefaultAuto },
-                        set: { value in setAppliesDefaultAuto(value) }
+                        get: { defaultAuto.applies },
+                        set: { value in setDefaultAuto(DefaultAutoSetting(applies: value, raw: defaultAuto.raw)) }
                     )
                 )
                 .help("Set the sliders of each unedited RAW photo and camera HDR or log video with Auto")
+                // ADR 0088. It stays available with the switch above off: the Auto button uses it.
+                Picker(
+                    "Auto for RAW photos",
+                    selection: Binding(
+                        get: { defaultAuto.raw },
+                        set: { value in setDefaultAuto(DefaultAutoSetting(applies: defaultAuto.applies, raw: value)) }
+                    )
+                ) {
+                    ForEach(AutoKind.allCases) { kind in
+                        Text(kind.title).tag(kind)
+                    }
+                }
+                .help("Normal reads each photo; Vivid gives every RAW photo a camera’s vivid contrast and color")
                 // The name and the act of iPhone's Settings ▸ Photos ▸ View Full HDR (ADR 0087).
                 Toggle(
                     "View full HDR",
@@ -89,7 +102,7 @@ struct SettingsView: View {
                 )
             }
             .formStyle(.grouped)
-            .frame(width: 520, height: 340)
+            .frame(width: 520, height: 380)
             .tabItem {
                 Label("General", systemImage: "gearshape")
             }
@@ -535,8 +548,8 @@ private struct LibrariesSettingsView: View {
         setViewsFullHDR: { _ in },
         showsRawPairsAsOne: true,
         setShowsRawPairsAsOne: { _ in },
-        appliesDefaultAuto: true,
-        setAppliesDefaultAuto: { _ in },
+        defaultAuto: DefaultAutoSetting(),
+        setDefaultAuto: { _ in },
         searchLanguages: ["fi", "en"],
         searchLanguageChoices: [
             SearchLanguageChoice(code: "en", name: "English"),

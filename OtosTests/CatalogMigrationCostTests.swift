@@ -19,13 +19,12 @@
     @Suite(.testScope, .serialized)
     struct CatalogMigrationCostTests {
         /// The newest migration, and the statements that put a catalog it migrated back to the
-        /// schema before it: v95 adds a column and its index, so both go, and its record.
-        static let newest = CatalogSchema.previewHDRMigrationIdentifier
+        /// schema before it: v96 adds a column, so it goes, and its record.
+        static let newest = CatalogSchema.autoKindMigrationIdentifier
 
         static func schemaBeforeNewest() throws -> [String] {
             [
-                "DROP INDEX \(PreviewHDRSQL.owedIndexName)",
-                "ALTER TABLE media_asset DROP COLUMN preview_hdr_owed",
+                "ALTER TABLE default_auto DROP COLUMN raw_auto",
                 "DELETE FROM grdb_migrations WHERE identifier = '\(newest)'",
             ]
         }

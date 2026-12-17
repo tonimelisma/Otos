@@ -244,6 +244,8 @@ final class EditSession {
         let showsSelectedScope: @MainActor () -> Bool
         /// The inspector shows the Edit pane.
         let isEditPanelPresented: @MainActor () -> Bool
+        /// The Auto a RAW gets when none is named (Settings ▸ General, ADR 0088).
+        let rawAuto: @MainActor () -> AutoKind
         /// The pane's own decode for a slot, and the asset the slot is meant to show.
         let panePreview: @MainActor (PaneSlot) -> PanePreview?
         let expectedAsset: @MainActor (PaneSlot) -> MediaAssetID?
@@ -510,9 +512,17 @@ final class EditSession {
     /// read from the picture, saved as one `Auto` step (ADR 0068). The reading runs on the
     /// edit lane, in order with saves; the edit made meanwhile is saved first, and the reading
     /// is applied only if the photo's geometry and trim are still the ones it read.
-    func applyAuto() {
+    ///
+    /// A RAW has two: `kind`, or Settings' when none is named. Vivid's values are the same for
+    /// every RAW (`AutoKind`), so they are set at once. Every other photo has only Normal.
+    func applyAuto(_ kind: AutoKind? = nil) {
         guard canApplyAuto, let target = editTarget else { return }
         commitPendingEdit()
+        if editPhotoFacts?.isRAW == true, (kind ?? window.rawAuto()) == .vivid {
+            OtosLog.ui.noticeOperation("edit.auto", phase: "vivid", fields: ["id": target.id.relativePath.rawValue])
+            setAutoRecipe(editDraft.vivid)
+            return
+        }
         readingAuto = target.id
         submittedEditCommandCount += 1
         editCommandContinuation.yield(.auto(
@@ -521,6 +531,12 @@ final class EditSession {
         OtosLog.ui.noticeOperation("edit.auto", phase: "requested", fields: [
             "id": target.id.relativePath.rawValue, "video": "\(target.isVideo)",
         ])
+    }
+
+    /// The Autos the open photo can be given by name: a RAW's two, and none for another photo,
+    /// whose one Auto is the button itself.
+    var namedAutos: [AutoKind] {
+        editPhotoFacts?.isRAW == true ? AutoKind.allCases : []
     }
 
     var canApplyAuto: Bool {
@@ -729,7 +745,7 @@ final class EditSession {
         editDraft = next
         requestLiveEditRender()
         if editDraggingControl != control {
-            commitEdit(actionName: control.title)
+            commitEdit(actionName: control.actionName)
         }
     }
 
@@ -741,7 +757,7 @@ final class EditSession {
             selectedEditControl = control
         } else if editDraggingControl == control {
             editDraggingControl = nil
-            commitEdit(actionName: control.title)
+            commitEdit(actionName: control.actionName)
         }
     }
 
@@ -797,7 +813,7 @@ final class EditSession {
 
     func commitPendingEdit() {
         guard editTarget != nil, editDraft != editSavedRecipe else { return }
-        commitEdit(actionName: editDraggingControl?.title ?? "Edit")
+        commitEdit(actionName: editDraggingControl?.actionName ?? "Edit")
         editDraggingControl = nil
     }
 
@@ -1138,8 +1154,12 @@ final class EditSession {
             ])
             return
         }
-        guard reading.recipe != editDraft else { return }
-        editDraft = reading.recipe
+        setAutoRecipe(reading.recipe)
+    }
+
+    private func setAutoRecipe(_ recipe: EditRecipe) {
+        guard recipe != editDraft else { return }
+        editDraft = recipe
         requestLiveEditRender()
         commitEdit(actionName: "Auto")
     }

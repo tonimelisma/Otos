@@ -52,7 +52,7 @@ final class CatalogWindowViewModel {
         case acknowledgeIdentityRemaps([Int64])
         case setDuplicatesReach(DuplicatesReach)
         case setRawPairing(RawPairing)
-        case setDefaultAuto(Bool)
+        case setDefaultAuto(DefaultAutoSetting)
     }
 
     /// What a finished mutation tells the user, when it tells them anything.
@@ -404,10 +404,11 @@ final class CatalogWindowViewModel {
     /// Settings ▸ General's View Full HDR (ADR 0087): photos that are HDR are shown so. Display
     /// only: what is stored, exported and edited is the same either way.
     var viewsFullHDR: Bool
-    /// Settings ▸ General's Apply Auto (ADR 0075): whether Auto is applied to every unedited RAW.
+    /// Settings ▸ General's Apply Auto (ADR 0075): whether Auto is applied to every unedited RAW,
+    /// and which Auto a RAW gets, then and from the Auto button (ADR 0088).
     /// The catalog holds it, since enrichment applies it and a turn off takes back what it
     /// applied; the window reads it once at start and is its one editor.
-    var appliesDefaultAuto = true
+    var defaultAuto = DefaultAutoSetting()
     /// Times the person chose Apply Auto this session: the value read at start applies only
     /// while none came first.
     @ObservationIgnored var defaultAutoChoices = 0
