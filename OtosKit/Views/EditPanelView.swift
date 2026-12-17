@@ -338,8 +338,9 @@ struct EditPanelView: View {
     /// are shown is ringed, and its name is said at the row's start, never by color alone (DES-029).
     private var mixerColors: some View {
         HStack(spacing: 6) {
-            Text(mixerColor?.title ?? "All Colors")
+            Text(mixerColor?.title ?? "All")
                 .font(.body)
+                .lineLimit(1)
             Spacer(minLength: 0)
             mixerDot(nil)
             ForEach(ColorMixer.Color.allCases, id: \.self) { mixerDot($0) }
@@ -811,7 +812,8 @@ private extension ColorMixer.Color {
         case .aqua: .cyan
         case .blue: .blue
         case .purple: .purple
-        case .magenta: .pink
+        // The system's pink is all but its red at this size.
+        case .magenta: Color(hue: 0.89, saturation: 0.65, brightness: 0.95)
         }
     }
 }

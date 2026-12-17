@@ -95,7 +95,7 @@ Sections, in order (Lightroom desktop's order, ADR 0036; Calibration, which only
 | Light | Exposure (−5.00…+5.00 stops, Lightroom's range, 0.05 steps; ADR 0077), Contrast (−100…+100), Highlights (−100…+100), Shadows (−100…+100), Brightness (−100…+100), Black Point (0…100) |
 | Curve | `Black`, `4%`, `10%`, `20%`, `35%`, `50%`, `70%`, `85%`, `95%`, `White`: how far each tone is lifted or lowered (−100…+100, 100 a quarter of the range) |
 | Color | White Balance picker; Warmth (a RAW: 2000–50000 K, even in mireds, 50 K steps, shown `5600 K`; another still: −100…+100), Tint (a RAW: −150…+150; another still: −100…+100), Vibrance (−100…+100), Saturation (−100…+100) |
-| Color Mixer | A row of dots, `All Colors` then Red, Orange, Yellow, Green, Aqua, Blue, Purple, Magenta; under it the chosen one's sliders: Saturation and Vibrance for all, Hue, Saturation and Luminance for one (−100…+100) |
+| Color Mixer | A row of dots, `All` then Red, Orange, Yellow, Green, Aqua, Blue, Purple, Magenta; under it the chosen one's sliders: Saturation and Vibrance for all, Hue, Saturation and Luminance for one (−100…+100) |
 | Effects | Vignette (−100…+100, negative darkens), Midpoint (0…100), Feather (0…100) |
 | Detail | Sharpness (0…100), Noise Reduction (0…100); for a RAW whose decoder offers them, Color Noise, Detail, Moiré (0…100). A RAW's value starts at its decoder's own amount |
 | Optics | Lens Correction (a checkbox), for a RAW with a lens profile only |
