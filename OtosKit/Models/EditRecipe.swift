@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import MediaMetadata
+import UniformTypeIdentifiers
 
 /// One photo's current edit (ADR 0036): the values of every control the
 /// edit panel offers, applied on top of the original when it is rendered. The original
@@ -557,17 +558,52 @@ nonisolated struct EditedMediaItem: Equatable, Sendable {
     /// The saved edit; neutral when it was never edited.
     let recipe: EditRecipe
     let sourceSize: Int64?
+    /// The file a hand-off makes of it when it is a RAW, as Settings said when it was asked for,
+    /// so a drag's name, type and bytes agree whatever Settings says later. An export has a
+    /// format of its own.
+    var rawFormat = RAWHandOffFormat.jpeg
+}
+
+/// The file a RAW photo is made into when it is handed to another app (Settings ▸ General,
+/// ADR 0037).
+nonisolated enum RAWHandOffFormat: String, CaseIterable, Equatable, Sendable {
+    /// What every app and browser can show.
+    case jpeg
+    /// What an iPhone's camera makes: smaller, and Chrome cannot display it.
+    case heif
+
+    var title: String {
+        switch self {
+        case .jpeg: "JPEG"
+        case .heif: "HEIF"
+        }
+    }
+
+    var type: UTType {
+        switch self {
+        case .jpeg: .jpeg
+        case .heif: .heic
+        }
+    }
+
+    var fileExtension: String {
+        switch self {
+        case .jpeg: "jpg"
+        case .heif: "heic"
+        }
+    }
 }
 
 extension EditedMediaItem {
     /// The item as its catalog row describes it. A target with no row (gone since it was
     /// chosen) is its path as it is, unedited, which is what Finder would hand over.
-    nonisolated init(id: MediaAssetID, detail: MediaTileDetail?) {
+    nonisolated init(id: MediaAssetID, detail: MediaTileDetail?, rawFormat: RAWHandOffFormat = .jpeg) {
         self.init(
             id: id,
             isVideo: detail?.bestKind == .video,
             recipe: detail?.editRecipe ?? .neutral,
-            sourceSize: detail?.byteSize
+            sourceSize: detail?.byteSize,
+            rawFormat: rawFormat
         )
     }
 }

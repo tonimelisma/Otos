@@ -19,8 +19,9 @@ import UniformTypeIdentifiers
 ///   as the user's work, so the app that receives it reads a file that is there and a
 ///   download that fails is Otos's to report (`Wanted.handOffFile`).
 /// - **An edited still or any RAW:** a full-size JPEG rendered from the original with its
-///   recipe (RAW9 defaults for an unedited RAW). It keeps the original's metadata, with
-///   the orientation reset because the pixels are already upright.
+///   recipe (RAW9 defaults for an unedited RAW), or a HEIF for a RAW when Settings says so
+///   (`RAWHandOffFormat`). It keeps the original's metadata, with the orientation reset because
+///   the pixels are already upright, and an HDR photo's gain map (ADR 0087).
 /// - **An edited or trimmed video:** its range, re-encoded through its edit in the source's
 ///   own format when the edit changes pixels, cut from the original's samples when it only
 ///   trims, in the source's container with its other tracks (`MediaFileWriter.writeVideo`,
@@ -57,13 +58,16 @@ extension EditedMediaItem {
             // A log choice alone is how Otos reads the recording, not a change of the file.
             return recipe.editsPixels || recipe.trimStart != nil || recipe.trimEnd != nil ? .editedVideo : .original
         }
-        return ImageRenderer.isRAW(id.fileURL) || !recipe.isNeutral ? .renderedStill : .original
+        if ImageRenderer.isRAW(id.fileURL) {
+            return .renderedStill(rawFormat)
+        }
+        return recipe.isNeutral ? .original : .renderedStill(.jpeg)
     }
 }
 
 nonisolated enum HandOffForm: Equatable, Sendable {
     case original
-    case renderedStill
+    case renderedStill(RAWHandOffFormat)
     /// A video's trimmed range, re-encoded through its edit when the edit changes pixels
     /// (`MediaFileWriter.writeVideo`).
     case editedVideo
@@ -305,7 +309,7 @@ actor HandOffPreparer {
                 at: target.deletingLastPathComponent(), withIntermediateDirectories: true
             )
             switch item.handOffForm {
-            case .renderedStill:
+            case let .renderedStill(format):
                 let renderStart = ContinuousClock.now
                 let rendered = try await ImageRenderer.interactive.render(
                     item.id.fileURL, longEdge: nil, recipe: item.recipe
@@ -313,7 +317,7 @@ actor HandOffPreparer {
                 renderMs = DiagnosticsTiming.milliseconds(since: renderStart)
                 try Task.checkCancellation()
                 try await MediaFileWriter.writeImage(
-                    rendered.image, gain: rendered.gain, as: .jpeg, quality: 0.92, metadataOf: item.id.fileURL,
+                    rendered.image, gain: rendered.gain, as: format.type, quality: 0.92, metadataOf: item.id.fileURL,
                     removingLocation: false, to: staging
                 )
             case .editedVideo:
@@ -343,11 +347,12 @@ actor HandOffPreparer {
             throw failure
         }
         // `renderMs` is the still's render (its develop's own split is `op=render.still`); the
-        // rest of `elapsedMs` past `ensureLocalMs` is the JPEG write, or a video's encode.
+        // rest of `elapsedMs` past `ensureLocalMs` is the file's write, or a video's encode.
         let elapsedMs = DiagnosticsTiming.milliseconds(since: start)
         OtosLog.mediaIO.noticeOperation("handOff.prepare", phase: "finish", fields: [
             "id": item.id.relativePath.rawValue,
             "form": item.handOffForm == .editedVideo ? "editedVideo" : "renderedStill",
+            "type": target.pathExtension,
             "ensureLocalMs": "\(ensureLocalMs)",
             "renderMs": "\(renderMs)",
             "writeMs": "\(elapsedMs - ensureLocalMs - renderMs)",
@@ -416,8 +421,8 @@ actor HandOffPreparer {
         }
     }
 
-    /// `<directory>/<digest of path and recipe>/<original name>.jpg` (or `.mov`): one file
-    /// per photo and recipe, named as the original so the receiver sees a familiar name.
+    /// `<directory>/<digest of path and recipe>/<original name>.jpg` (or `.heic`, `.mov`): one
+    /// file per photo, recipe and format, named as the original so the receiver sees a familiar name.
     nonisolated static func preparedURL(for item: EditedMediaItem, in directory: URL) throws -> URL {
         let key = try item.id.fileURL.path(percentEncoded: false) + "\n" + CatalogStore.editRecipeJSON(item.recipe)
         let digest = SHA256.hash(data: Data(key.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
@@ -432,7 +437,7 @@ actor HandOffPreparer {
         let stem = item.id.fileURL.deletingPathExtension().lastPathComponent
         return switch item.handOffForm {
         case .original: item.id.fileURL.lastPathComponent
-        case .renderedStill: "\(stem).jpg"
+        case let .renderedStill(format): "\(stem).\(format.fileExtension)"
         case .editedVideo: "\(stem).\(MediaFileWriter.videoFileExtension(for: item.id.fileURL))"
         }
     }
@@ -599,7 +604,7 @@ final nonisolated class HandOffPromise: NSFilePromiseProvider, NSFilePromiseProv
         switch subject {
         case let .item(item):
             switch item.handOffForm {
-            case .renderedStill: .jpeg
+            case let .renderedStill(format): format.type
             case .editedVideo: .quickTimeMovie
             case .original: UTType(filenameExtension: item.id.fileURL.pathExtension) ?? .data
             }

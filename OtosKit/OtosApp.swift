@@ -602,6 +602,8 @@ public struct OtosApp: App {
                 setFindsDuplicatesAcrossLibraries: catalogViewModel.setFindsDuplicatesAcrossLibraries,
                 viewsFullHDR: catalogViewModel.viewsFullHDR,
                 setViewsFullHDR: catalogViewModel.setViewsFullHDR,
+                rawHandOffFormat: catalogViewModel.rawHandOffFormat,
+                setRawHandOffFormat: catalogViewModel.setRawHandOffFormat,
                 showsRawPairsAsOne: catalogViewModel.showsRawPairsAsOne,
                 setShowsRawPairsAsOne: catalogViewModel.setShowsRawPairsAsOne,
                 appliesDefaultAuto: catalogViewModel.appliesDefaultAuto,

@@ -182,6 +182,15 @@ extension CatalogWindowViewModel {
         handledHandOffCount == submittedHandOffCount
     }
 
+    /// The one writer of the preference (Settings ▸ General). A file already prepared in the
+    /// other format stays ready under its own name.
+    func setRawHandOffFormat(_ format: RAWHandOffFormat) {
+        guard rawHandOffFormat != format else { return }
+        rawHandOffFormat = format
+        preferences.set(format.rawValue, forKey: Self.rawHandOffFormatDefaultsKey)
+        OtosLog.ui.noticeOperation("handOff.rawFormat", phase: "chosen", fields: ["format": format.rawValue])
+    }
+
     func dismissHandOffAlert() {
         handOffAlertMessage = nil
     }
@@ -215,6 +224,7 @@ extension CatalogWindowViewModel {
         }
         let preparer = handOffPreparer
         let reader = tileDetailReader
+        let rawFormat = rawHandOffFormat
         let task = Task { [weak self, preparer, reader] () -> HandOffOutcome in
             let details: [MediaAssetID: MediaTileDetail]
             do {
@@ -223,7 +233,7 @@ extension CatalogWindowViewModel {
                 // The reader logged it; nothing is handed over for an unread target.
                 return Task.isCancelled ? .cancelled : .failed(.detailsUnread)
             }
-            let items = request.ids.map { EditedMediaItem(id: $0, detail: details[$0]) }
+            let items = request.ids.map { EditedMediaItem(id: $0, detail: details[$0], rawFormat: rawFormat) }
             let wanted = request.action.wanted
             // Asked once, before progress shows, so the status bar counts only photos that
             // take work: a file to download, render or export.
@@ -402,7 +412,7 @@ extension CatalogWindowViewModel {
                 pending.append(item)
                 return HandOffPromise(.pending(item), preparer: preparer)
             }
-            let item = EditedMediaItem(id: id, detail: detail)
+            let item = EditedMediaItem(id: id, detail: detail, rawFormat: rawHandOffFormat)
             if let ready = preparer.readyURL(for: item, as: .draggedFile) {
                 return MediaGridClipboard.pasteboardItem(for: ready)
             }
@@ -419,11 +429,12 @@ extension CatalogWindowViewModel {
     /// answer on the main thread (`PendingHandOffItem.wait()`).
     private func readDragDetails(_ pending: [PendingHandOffItem]) {
         let reader = tileDetailReader
+        let rawFormat = rawHandOffFormat
         dragDetailsTask = Task.detached(priority: .userInitiated) {
             do {
                 let details = try await reader.details(for: pending.map(\.id))
                 for item in pending {
-                    item.resolve(.success(EditedMediaItem(id: item.id, detail: details[item.id])))
+                    item.resolve(.success(EditedMediaItem(id: item.id, detail: details[item.id], rawFormat: rawFormat)))
                 }
             } catch {
                 // The reader logged it; each promise fails with the read's error.
