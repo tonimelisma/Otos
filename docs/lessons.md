@@ -69,6 +69,12 @@ here.
   `synchronizeInputs` to false: by default Core Image waits on the CPU for every input first,
   which doubled the cost of rendering Auto's 17 small candidates with Highlights and Shadows
   (`docs/research/2026-11-30-local-contrast-stage.md`).
+- Core Image takes two kernels compiled from one Metal source for one another: once a context has
+  drawn the first, it draws the second with the first's code when their inputs have the same
+  shape (macOS 27.2; seen in Vivid's Curve and Color Mixer, and in the HDR look's kernels on
+  like inputs, though no photo was drawn wrong). Every kernel has a source of its own:
+  `MetalKernel.compiled(from:)` refuses any other, and the lint `kernel_has_its_own_source`
+  keeps callers on it.
 - A thumbnail, preview or face-frame encode called from the cooperative pool goes through
   `ThumbnailStore.offThePool`; every stage logs the queue it held
   (`op=thumbnail.stage phase=finished queue=`), and one on the pool logs a fault

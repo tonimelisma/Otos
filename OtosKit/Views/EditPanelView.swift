@@ -800,7 +800,6 @@ private struct EditSliderRow: View {
     }
 }
 
-/// Show Original, Auto and Revert to Original as the panel shows them.
 private extension ColorMixer.Color {
     /// The dot that stands for the color.
     var swatch: Color {
@@ -817,6 +816,7 @@ private extension ColorMixer.Color {
     }
 }
 
+/// Show Original, Auto and Revert to Original as the panel shows them.
 struct EditPanelHeaderState {
     let isShowingOriginal: Bool
     let canShowOriginal: Bool

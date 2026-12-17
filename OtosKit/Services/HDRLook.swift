@@ -68,15 +68,10 @@ nonisolated enum HDRLook {
     static let kernels: Result<Kernels, any Error> = {
         let start = ContinuousClock.now
         do {
-            let compiled = try CIKernel.kernels(withMetalString: source)
-            func kernel(_ name: String) throws -> CIColorKernel {
-                guard let kernel = compiled.first(where: { $0.name == name }) as? CIColorKernel else {
-                    throw HDRLookError.kernelMissing(name)
-                }
-                return kernel
-            }
             let kernels = try Kernels(
-                developed: kernel("otosHDRDeveloped"), recorded: kernel("otosHDRRecorded"), applied: kernel("otosHDRApplied")
+                developed: MetalKernel.compiled(from: developedSource),
+                recorded: MetalKernel.compiled(from: recordedSource),
+                applied: MetalKernel.compiled(from: appliedSource)
             )
             OtosLog.rendering.noticeOperation("hdrLook.kernel", phase: "compiled", fields: [
                 "ms": "\(DiagnosticsTiming.milliseconds(since: start))",
@@ -88,11 +83,12 @@ nonisolated enum HDRLook {
         }
     }()
 
-    private static let source = """
-    #include <CoreImage/CoreImage.h>
-    using namespace metal;
-
+    private static let luminanceSource = """
     static float luminance(float3 c) { return max(dot(c, float3(0.2126f, 0.7152f, 0.0722f)), 0.0f); }
+
+    """
+
+    private static let developedSource = MetalKernel.header + luminanceSource + """
     static float encoded(float v) { return v <= 0.0031308f ? v * 12.92f : 1.055f * pow(v, 1.0f / 2.4f) - 0.055f; }
 
     [[stitchable]] float4 otosHDRDeveloped(coreimage::sample_t sdr, coreimage::sample_t extended,
@@ -107,19 +103,19 @@ nonisolated enum HDRLook {
         float gain = y > 1e-5f ? log2(hdr / y) / log2(headroom) : 0.0f;
         return float4(float3(clamp(gain, 0.0f, 1.0f)), 1.0f);
     }
+    """
 
+    private static let recordedSource = MetalKernel.header + luminanceSource + """
     [[stitchable]] float4 otosHDRRecorded(coreimage::sample_t sdr, coreimage::sample_t hdr, float stops) {
         // The floor keeps noise at black from reading as a gain.
         float gain = log2((luminance(hdr.rgb) + 1e-3f) / (luminance(sdr.rgb) + 1e-3f)) / stops;
         return float4(float3(clamp(gain, 0.0f, 1.0f)), 1.0f);
     }
+    """
 
+    private static let appliedSource = MetalKernel.header + """
     [[stitchable]] float4 otosHDRApplied(coreimage::sample_t sdr, coreimage::sample_t gain, float stops) {
         return float4(sdr.rgb * exp2(clamp(gain.r, 0.0f, 1.0f) * stops), sdr.a);
     }
     """
-}
-
-nonisolated enum HDRLookError: Error, Equatable {
-    case kernelMissing(String)
 }

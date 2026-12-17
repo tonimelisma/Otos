@@ -71,6 +71,13 @@ disabled_rules:
 # framework's sources and nothing else; a rule that also covers the tests names both
 # folders. `Otos/` alone would also match the checkout folder itself (`…/Otos/OtosTests/…`).
 custom_rules:
+  kernel_has_its_own_source:
+    name: "A Core Image kernel is compiled from a source of its own"
+    excluded: 'OtosKit/Support/MetalKernel\.swift'
+    regex: '\bkernels?\((withMetalString|functionName):|withMetalString:'
+    message: "Core Image draws one kernel for another compiled from the same source. Compile it with MetalKernel.compiled(from:), which takes one kernel per source."
+    severity: error
+
   structured_log_via_helper:
     name: "Structured op= log must use an Operation helper"
     regex: '\.(debug|info)\(\s*(//[^\n]*\n\s*)?"{1,3}\s*op='

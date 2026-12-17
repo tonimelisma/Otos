@@ -95,9 +95,7 @@ nonisolated enum LuminanceCurve {
     static let kernel: Result<CIColorKernel, any Error> = {
         let start = ContinuousClock.now
         do {
-            guard let kernel = try CIKernel.kernels(withMetalString: source).first as? CIColorKernel else {
-                throw LuminanceCurveError.kernelMissing
-            }
+            let kernel = try MetalKernel.compiled(CIColorKernel.self, from: source)
             OtosLog.rendering.noticeOperation("luminanceCurve.kernel", phase: "compiled", fields: [
                 "ms": "\(DiagnosticsTiming.milliseconds(since: start))",
             ])
@@ -108,10 +106,7 @@ nonisolated enum LuminanceCurve {
         }
     }()
 
-    static let source = """
-    #include <CoreImage/CoreImage.h>
-    using namespace metal;
-
+    static let source = MetalKernel.header + """
     [[stitchable]] float4 otosLuminanceCurve(coreimage::sample_t s, float gain, float gainShoulder, float slope,
                                              float slopeBend, float whiteStops, float grey, float peak) {
         float3 rgb = s.rgb;
@@ -140,8 +135,4 @@ nonisolated enum LuminanceCurve {
         return float4(rgb, s.a);
     }
     """
-}
-
-nonisolated enum LuminanceCurveError: Error, Equatable {
-    case kernelMissing
 }

@@ -11,7 +11,7 @@ import Foundation
 ///
 /// A recipe names the one it came from (`EditRecipe.auto`), which the Auto menu checks and which
 /// decides a RAW's HDR: Normal's is the iPhone's look; Vivid shows just the light its own sliders
-/// put above white, as the camera's picture does (`ImageRenderer.developedGain`).
+/// put above white, as the camera's picture does (`ImageRenderer.vividGain`).
 nonisolated enum AutoKind: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
     case normal
     case vivid

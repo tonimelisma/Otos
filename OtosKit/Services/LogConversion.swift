@@ -232,10 +232,7 @@ nonisolated extension LogConversion {
     static let kernel: Result<CIColorKernel, any Error> = {
         let start = ContinuousClock.now
         do {
-            let kernels = try CIKernel.kernels(withMetalString: kernelSource)
-            guard let kernel = kernels.first(where: { $0.name == "otosLogToHLG" }) as? CIColorKernel else {
-                throw LogConversionError.kernelDidNotApply
-            }
+            let kernel = try MetalKernel.compiled(CIColorKernel.self, from: kernelSource)
             let elapsed = DiagnosticsTiming.milliseconds(since: start)
             OtosLog.rendering.notice("op=logConversion.kernel outcome=compiled ms=\(elapsed, privacy: .public)")
             return .success(kernel)
@@ -247,10 +244,7 @@ nonisolated extension LogConversion {
 
     /// Every maker's inverse curve, as published (research 2026-11-29 quotes each), from the
     /// curve's value `v` to scene-linear reflectance; then the gamut matrix and the HLG OETF.
-    static let kernelSource = """
-    #include <CoreImage/CoreImage.h>
-    using namespace metal;
-
+    static let kernelSource = MetalKernel.header + """
     static float decodeLog(float v, int curve) {
         switch (curve) {
         case 1: { // Sony S-Log2: legal to full, S-Log, reflection ×0.9, then ×219/155

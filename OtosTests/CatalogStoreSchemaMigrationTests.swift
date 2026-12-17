@@ -116,8 +116,8 @@ struct CatalogStoreSchemaMigrationTests {
         let run = try CatalogStore.applyPendingMigrations(queue) { step, total in
             steps.record("\(step)/\(total)")
         }
-        #expect(steps.recorded == (1 ... 33).map { "\($0)/33" })
-        #expect(run.applied == 33)
+        #expect(steps.recorded == (1 ... 34).map { "\($0)/34" })
+        #expect(run.applied == 34)
         let applied = try await queue.read { db in try CatalogStore.migrator.appliedIdentifiers(db) }
         #expect(applied == Set(CatalogStore.knownMigrationIdentifiers))
 
@@ -151,8 +151,8 @@ struct CatalogStoreSchemaMigrationTests {
         let run = try CatalogStore.applyPendingMigrations(queue) { step, total in
             steps.record("\(step)/\(total)")
         }
-        #expect(steps.recorded == (1 ... 33).map { "\($0)/33" })
-        #expect(run.applied == 33)
+        #expect(steps.recorded == (1 ... 34).map { "\($0)/34" })
+        #expect(run.applied == 34)
     }
 
     private final class StepLog: Sendable {
@@ -1099,7 +1099,7 @@ struct CatalogStoreSchemaMigrationTests {
                 }
             }
         }
-        try CatalogStore.migrator.migrate(queue)
+        try CatalogStore.migrator.migrate(queue, upTo: CatalogSchema.cameraAutoMigrationIdentifier)
 
         let rows = try await queue.read { db in
             try Row.fetchAll(db, sql: """
@@ -1204,7 +1204,7 @@ struct CatalogStoreSchemaMigrationTests {
                 ])
             }
         }
-        try CatalogStore.migrator.migrate(queue)
+        try CatalogStore.migrator.migrate(queue, upTo: CatalogSchema.exposureRangeMigrationIdentifier)
 
         let rows = try await queue.read { db in
             try Row.fetchAll(db, sql: """

@@ -226,10 +226,7 @@ nonisolated enum LocalContrast {
     static let applyKernel: Result<CIKernel, any Error> = {
         let start = ContinuousClock.now
         do {
-            let kernels = try CIKernel.kernels(withMetalString: applySource)
-            guard let kernel = kernels.first(where: { $0.name == "otosLocalContrastApply" }) else {
-                throw LocalContrastError.kernelMissing("otosLocalContrastApply")
-            }
+            let kernel = try MetalKernel.compiled(CIKernel.self, from: applySource)
             OtosLog.rendering.noticeOperation("localContrast.kernel", phase: "apply", fields: [
                 "outcome": "compiled", "ms": "\(DiagnosticsTiming.milliseconds(since: start))",
             ])
@@ -245,10 +242,7 @@ nonisolated enum LocalContrast {
     /// The guided reconstruction, the peak guard and the gain, per full-resolution pixel. The
     /// coefficients hold, per grid texel, a linear map from log RGB (in the analysis's 0…1
     /// domain) to the gain in stops: `a` in RGB, `b` in alpha.
-    static let applySource = """
-    #include <CoreImage/CoreImage.h>
-    using namespace metal;
-
+    static let applySource = MetalKernel.header + """
     [[stitchable]] float4 otosLocalContrastApply(coreimage::sampler image, coreimage::sampler coefficients,
                                                  float2 scale, float2 origin, float logMin, float range, float logPeak,
                                                  coreimage::destination dest) {

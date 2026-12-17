@@ -70,15 +70,13 @@ nonisolated enum CameraAutoTarget {
     static let kernels: Result<Kernels, any Error> = {
         let start = ContinuousClock.now
         do {
-            guard let scene = try CIKernel.kernels(withMetalString: sceneSource).first as? CIColorKernel,
-                  let look = try CIKernel.kernels(withMetalString: lookSource).first as? CIColorKernel
-            else {
-                throw CameraAutoTargetError.kernelDidNotApply
-            }
+            let kernels = try Kernels(
+                scene: MetalKernel.compiled(from: sceneSource), look: MetalKernel.compiled(from: lookSource)
+            )
             OtosLog.rendering.noticeOperation("cameraLook.kernel", phase: "compiled", fields: [
                 "ms": "\(DiagnosticsTiming.milliseconds(since: start))",
             ])
-            return .success(Kernels(scene: scene, look: look))
+            return .success(kernels)
         } catch {
             OtosLog.rendering.errorOperation("cameraLook.kernel", phase: "failed", fields: ["error": String(describing: error)])
             return .failure(error)
@@ -86,10 +84,7 @@ nonisolated enum CameraAutoTarget {
     }()
 
     /// The helpers both kernels share: the curve, BT.2020 luminance and HLG's two halves.
-    static let helperSource = """
-    #include <CoreImage/CoreImage.h>
-    using namespace metal;
-
+    static let helperSource = MetalKernel.header + """
     \(CameraCurve.metalSource)
 
     constant float3 Y2020 = float3(0.2627f, 0.6780f, 0.0593f);
@@ -112,9 +107,7 @@ nonisolated enum CameraAutoTarget {
     }
     """
 
-    /// S1, per pixel. Each kernel is compiled from a source of its own: Core Image takes two
-    /// kernels compiled from one source for one another when it caches a render
-    /// (`docs/lessons.md`), and drew one kernel's output for the other's.
+    /// S1, per pixel.
     static let sceneSource = helperSource + """
     [[stitchable]] float4 otosCameraScene(coreimage::sample_t s) {
         return float4(3.74f * hlgInverse(s.r), 3.74f * hlgInverse(s.g), 3.74f * hlgInverse(s.b), s.a);

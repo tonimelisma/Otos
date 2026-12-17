@@ -46,8 +46,8 @@ struct ColorGradeTests {
         let out = Self.rendered(EditRecipe.neutral.vivid, Self.colors)
         #expect(Self.error(out, from: [
             SIMD3(0.2100, 0.2100, 0.2100), SIMD3(0.6575, 0.6575, 0.6575), SIMD3(1.0925, 1.0925, 1.0925),
-            SIMD3(0.7394, 0.3335, 0.2014), SIMD3(-0.1020, 0.6132, 0.9702), SIMD3(0.9520, 0.4376, 0.9231),
-            SIMD3(0.3578, 0.7889, 0.3575), SIMD3(-0.8088, 0.7483, 0.7455),
+            SIMD3(0.7394, 0.3335, 0.2014), SIMD3(-0.0854, 0.6132, 0.9702), SIMD3(0.9520, 0.4376, 0.9231),
+            SIMD3(0.3578, 0.7889, 0.3575), SIMD3(-0.2776, 0.7483, 0.7455),
         ]) < 0.003, "\(out)")
         #expect(abs(ColorGradeFilters.linear(EditRecipe.neutral.vivid.curve.output(.white)) - 1.2235) < 0.0005)
     }
@@ -166,8 +166,12 @@ struct ColorGradeTests {
         }
         let vivid = EditRecipe.neutral.vivid
         let stored = try await ImageRenderer.background.render(url, longEdge: nil, recipe: vivid)
-        let light1 = try light(stored.gain)
-        #expect(abs(light1.left - 1.2235) < 0.02 && abs(light1.right - 1) < 0.01, "\(light1)")
+        let live = LiveEditRenderer()
+        _ = try await live.open(url)
+        for gain in try await [stored.gain, live.render(url, recipe: vivid).gain] {
+            let light = try light(gain)
+            #expect(abs(light.left - 1.2235) < 0.02 && abs(light.right - 1) < 0.01, "\(light)")
+        }
         let normal = try await ImageRenderer.background.render(url, longEdge: nil, recipe: EditRecipe(auto: .normal))
         let lifted = try light(normal.gain)
         #expect(lifted.left > 1.8 && lifted.right > 1.1, "\(lifted)")

@@ -65,14 +65,9 @@ nonisolated enum ColorGradeFilters {
     static let kernels: Result<Kernels, any Error> = {
         let start = ContinuousClock.now
         do {
-            let compiled = try CIKernel.kernels(withMetalString: source)
-            func kernel(_ name: String) throws -> CIColorKernel {
-                guard let kernel = compiled.first(where: { $0.name == name }) as? CIColorKernel else {
-                    throw ColorGradeError.kernelMissing(name)
-                }
-                return kernel
-            }
-            let kernels = try Kernels(curve: kernel("otosToneCurve"), mixer: kernel("otosColorMixer"))
+            let kernels = try Kernels(
+                curve: MetalKernel.compiled(from: curveSource), mixer: MetalKernel.compiled(from: mixerSource)
+            )
             OtosLog.rendering.noticeOperation("colorGrade.kernel", phase: "compiled", fields: [
                 "ms": "\(DiagnosticsTiming.milliseconds(since: start))",
             ])
@@ -83,10 +78,7 @@ nonisolated enum ColorGradeFilters {
         }
     }()
 
-    private static let source = """
-    #include <CoreImage/CoreImage.h>
-    using namespace metal;
-
+    private static let tonesSource = """
     // The sRGB tone curve, mirrored under black.
     static float3 encoded(float3 v) {
         float3 a = abs(v);
@@ -97,6 +89,9 @@ nonisolated enum ColorGradeFilters {
         return sign(v) * select(pow((a + 0.055f) / 1.055f, 2.4f), a / 12.92f, a <= 0.04045f);
     }
 
+    """
+
+    private static let curveSource = MetalKernel.header + tonesSource + """
     [[stitchable]] float4 otosToneCurve(coreimage::sample_t s, float4 a, float4 b, float2 c) {
         const float x[10] = { \(ToneCurve.Point.allCases.map { "\($0.tone)f" }.joined(separator: ", ")) };
         float y[10] = { a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w, c.x, c.y };
@@ -119,7 +114,9 @@ nonisolated enum ColorGradeFilters {
         }
         return float4(decoded(out), s.a);
     }
+    """
 
+    private static let mixerSource = MetalKernel.header + tonesSource + """
     static float3 cubeRooted(float3 t) {
         return select(7.787037f * t + 16.0f / 116.0f, pow(max(t, 0.0f), 1.0f / 3.0f), t > 0.008856452f);
     }
@@ -175,8 +172,4 @@ nonisolated enum ColorGradeFilters {
         return float4(rgb, s.a);
     }
     """
-}
-
-nonisolated enum ColorGradeError: Error, Equatable {
-    case kernelMissing(String)
 }
