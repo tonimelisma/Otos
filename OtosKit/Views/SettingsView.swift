@@ -23,6 +23,8 @@ struct SettingsView: View {
     let setFindsDuplicatesAcrossLibraries: (Bool) -> Void
     let viewsFullHDR: Bool
     let setViewsFullHDR: (Bool) -> Void
+    let rawHandOffFormat: RAWHandOffFormat
+    let setRawHandOffFormat: (RAWHandOffFormat) -> Void
     let showsRawPairsAsOne: Bool
     let setShowsRawPairsAsOne: (Bool) -> Void
     let appliesDefaultAuto: Bool
@@ -75,6 +77,18 @@ struct SettingsView: View {
                     )
                 )
                 .help("Show HDR and RAW photos at the display’s full brightness")
+                Picker(
+                    "Copy and share RAW photos as",
+                    selection: Binding(
+                        get: { rawHandOffFormat },
+                        set: { value in setRawHandOffFormat(value) }
+                    )
+                ) {
+                    ForEach(RAWHandOffFormat.allCases, id: \.self) { format in
+                        Text(format.title).tag(format)
+                    }
+                }
+                .help("The file made when a RAW photo is copied, dragged, shared or opened in another app")
                 Toggle(
                     "Find duplicates across libraries and accounts",
                     isOn: Binding(
@@ -89,7 +103,7 @@ struct SettingsView: View {
                 )
             }
             .formStyle(.grouped)
-            .frame(width: 520, height: 340)
+            .frame(width: 520, height: 375)
             .tabItem {
                 Label("General", systemImage: "gearshape")
             }
@@ -533,6 +547,8 @@ private struct LibrariesSettingsView: View {
         setFindsDuplicatesAcrossLibraries: { _ in },
         viewsFullHDR: true,
         setViewsFullHDR: { _ in },
+        rawHandOffFormat: .jpeg,
+        setRawHandOffFormat: { _ in },
         showsRawPairsAsOne: true,
         setShowsRawPairsAsOne: { _ in },
         appliesDefaultAuto: true,

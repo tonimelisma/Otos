@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import Foundation
+import ImageIO
 @testable import OtosKit
 import Synchronization
 import Testing
@@ -17,13 +18,19 @@ private let localOriginals = ClosureMaterializationRequester { _ in .cancelled }
 struct HandOffTests {
     // Validates: APP-051
     @Test func eachPhotoIsHandedOverInTheFormItsEditCalls() {
-        func form(_ name: String, video: Bool = false, _ recipe: EditRecipe = .neutral) -> HandOffForm {
+        func form(
+            _ name: String, video: Bool = false, _ recipe: EditRecipe = .neutral, raw: RAWHandOffFormat = .jpeg
+        ) -> HandOffForm {
             let id = MediaAssetID(libraryRootPath: LibraryRootPath(rawValue: "/P"), relativePath: MediaRelativePath(rawValue: name))
-            return EditedMediaItem(id: id, isVideo: video, recipe: recipe, sourceSize: nil).handOffForm
+            return EditedMediaItem(id: id, isVideo: video, recipe: recipe, sourceSize: nil, rawFormat: raw).handOffForm
         }
         #expect(form("a.jpg") == .original)
-        #expect(form("a.jpg", EditRecipe(exposure: 1)) == .renderedStill)
-        #expect(form("b.arw") == .renderedStill)
+        #expect(form("a.jpg", EditRecipe(exposure: 1)) == .renderedStill(.jpeg))
+        #expect(form("b.arw") == .renderedStill(.jpeg))
+        // The choice is for RAWs: any other photo is handed over as before.
+        #expect(form("b.arw", raw: .heif) == .renderedStill(.heif))
+        #expect(form("a.jpg", EditRecipe(exposure: 1), raw: .heif) == .renderedStill(.jpeg))
+        #expect(form("a.jpg", raw: .heif) == .original)
         #expect(form("c.mov", video: true) == .original)
         #expect(form("c.mov", video: true, EditRecipe(trimEnd: 2)) == .editedVideo)
         #expect(form("c.mov", video: true, EditRecipe(exposure: 1)) == .editedVideo)
@@ -226,7 +233,7 @@ struct HandOffTests {
         let handOff = directory.appending(path: "HandOff")
         let preparer = HandOffPreparer(directory: handOff, materialization: source)
         let item = EditedMediaItem(id: id, isVideo: false, recipe: EditRecipe(exposure: 1), sourceSize: nil)
-        #expect(item.handOffForm == .renderedStill)
+        #expect(item.handOffForm == .renderedStill(.jpeg))
         #expect(preparer.readyURL(for: item, as: .original) == nil)
 
         await #expect(throws: HandOffPreparer.PrepareError.sourceUnavailable(.cameraDisconnected)) {
@@ -401,6 +408,59 @@ struct HandOffTests {
             }
         }
         #expect(delivered?.localizedDescription == "Otos couldn’t read this photo from its catalog.")
+    }
+
+    // Validates: APP-051, APP-114
+    /// Copying a RAW makes the file Settings names, JPEG until HEIF is chosen: its name, its drag's
+    /// type and its bytes agree, it carries the photo's HDR either way, and the choice is kept.
+    @Test func aRAWIsCopiedInTheFormatSettingsNames() async throws {
+        try await withEditableLibrary(fileCount: 1, fileExtension: "dng", write: RAWFixtures.writeDarkScene) { library in
+            let preferences = PreferencesDomain.suite(UUID().uuidString)
+            @MainActor func makeModel() -> CatalogWindowViewModel {
+                CatalogWindowViewModel(
+                    catalogStore: library.store,
+                    startsStallMonitor: false,
+                    startsEnrichment: false,
+                    startsSourceMonitoring: false,
+                    preferencesDomain: preferences,
+                    volumeCapacity: ampleVolumeCapacity,
+                    trashFiles: .refusing
+                )
+            }
+            let model = makeModel()
+            model.applyState(CatalogWindowState(
+                title: "Hand-off",
+                libraries: [],
+                removableSources: [],
+                mediaGrid: CatalogMediaGridState(scope: .allMedia, orderedAssetIDs: library.ids),
+                filterOptions: .empty,
+                resolvedSidebarSelection: .allMedia,
+                mediaEmptyState: .noMedia,
+                deviceConnectionBanner: nil
+            ))
+            model.startHandOff(store: library.store)
+            defer { model.handOffTask?.cancel() }
+            model.selectAll()
+            #expect(model.rawHandOffFormat == .jpeg)
+
+            for (format, name, type) in [(RAWHandOffFormat.jpeg, "jpg", UTType.jpeg), (.heif, "heic", .heic)] {
+                model.setRawHandOffFormat(format)
+                let pasteboard = NSPasteboard(name: NSPasteboard.Name(UUID().uuidString))
+                defer { pasteboard.releaseGlobally() }
+                model.copyCurrentTargets(to: pasteboard)
+                try await waitUntil { model.hasSettledHandOffs }
+
+                let copied = try #require(pasteboard.readObjects(forClasses: [NSURL.self], options: nil) as? [URL])
+                let file = try #require(copied.first)
+                #expect(file.lastPathComponent == library.ids[0].fileURL.deletingPathExtension().lastPathComponent + ".\(name)")
+                let source = try #require(CGImageSourceCreateWithURL(file as CFURL, nil))
+                #expect(CGImageSourceGetType(source) as String? == type.identifier)
+                #expect(OriginalHeader.hdrForm(source) == .isoMap)
+                let item = EditedMediaItem(id: library.ids[0], isVideo: false, recipe: .neutral, sourceSize: nil, rawFormat: format)
+                #expect(HandOffPromise.fileType(for: .item(item)) == type)
+            }
+            #expect(makeModel().rawHandOffFormat == .heif)
+        }
     }
 
     // Validates: APP-051

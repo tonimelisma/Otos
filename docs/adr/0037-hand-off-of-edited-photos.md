@@ -13,7 +13,8 @@ show, or an ARW that browsers and most apps cannot display.
 
 Product decisions (2026-10-25):
 - Hand-off behaves like Finder: one full-size file per photo.
-- An unedited RAW hands over a rendered JPEG, not the ARW.
+- An unedited RAW hands over a rendered JPEG, not the ARW; or a HEIF, when Settings says so
+  (2026-12-16).
 - The acceptance case is a mixed selection of edited and unedited photos, copied and
   pasted into Chrome and Safari, arriving as one file per photo.
 
@@ -71,6 +72,13 @@ Measured (`2026-10-25-browser-multi-file-paste-and-drop.md`):
 - Bad: pasted files must exist when pasted, and browsers do not read promises.
 - Failure modes: a paste into a browser that receives nothing.
 
+### HEIF for every RAW
+
+- Good: what an iPhone makes, and smaller.
+- Bad: Chrome cannot display it, so the acceptance case, a paste into Chrome, would break.
+- Failure modes: a web page that takes the file and shows nothing. JPEG stays the default, and
+  carries the same HDR (ADR 0087), so HEIF is a choice.
+
 ### Disable Reveal in Finder for an unstaged original
 
 - Good: no fetch before a reveal.
@@ -89,14 +97,17 @@ Measured (`2026-10-25-browser-multi-file-paste-and-drop.md`):
     its path is never handed over;
   - an edited still or any RAW: a full-size JPEG rendered from the original with its
     recipe, which carries the original's Exif, GPS, TIFF and IPTC metadata with
-    orientation and pixel size reset;
+    orientation and pixel size reset. For a RAW, Settings ▸ General chooses JPEG or HEIF
+    (`RAWHandOffFormat`); the item carries the choice from when it was asked for, so a drag's
+    name, type and bytes agree. An edited photo that is not a RAW is always a JPEG, and an
+    export has a format of its own (ADR 0038);
   - a trimmed video: its range, exported by passthrough.
 
   The files are written by `MediaFileWriter`, which export (ADR 0038) also uses, so a
   photo handed off and a photo exported as full-size JPEG are the same file.
 - **Where prepared files live.** One folder in Application Support (`HandOff`), never a
   media folder, holding a folder of the launch's own. A file's path in it is fixed by the
-  photo and its recipe, so a photo handed off twice in one launch reuses its file, and an
+  photo, its recipe and its format, so a photo handed off twice in one launch reuses its file, and an
   earlier launch's file is never taken for one. The earlier launches' folders are cleared
   once, before this launch's first preparation writes. Nothing full-size is kept beyond
   that launch.
