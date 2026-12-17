@@ -115,7 +115,10 @@ here.
   `MediaOperationCoordinatorTests`, `CatalogProjectionShownFirstTests`, `EditedVideoExportTests`
   (a 4:2:2 export once decoded 5 of 30 RPUs on a loaded shard, [issue #43](https://github.com/tonimelisma/Otos/issues/43)),
   `DevelopCensusTests` (it compared the process-wide develop count with one read earlier,
-  which another suite's develop had raised; it now asserts only its own develop). A suite leaves the list
+  which another suite's develop had raised; it now asserts only its own develop), `DefaultAutoTests`
+  (one of 70 readings of its RAW fitted other sliders, Exposure 0.17 for 0.19, from the same Apple's
+  Auto; the two `op=edit.auto` lines differ first in the fit's second stage, 0.60 for 0.59, so one
+  small render of the fit came back different, and why is unknown). A suite leaves the list
   once its cause is fixed and a weekly repeat has passed since.
 - The rest of the blank-slate architecture review (the fix-table recount, Duplicates waiting
   behind People, an HEVC frame-seek failure seen only on real files) is tracked in

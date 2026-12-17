@@ -44,7 +44,7 @@ struct BackgroundOwnersIdleTests {
 
     static let owners: Set<String> = [
         "projection", "duplicates", "people", "peopleGallery", "derivedFolder", "materialization", "enrichment",
-        "renderSignatures", "previewFaces", "placeNames", "searchIndex", "descriptions", "metadataRefresh", "immichSync",
+        "renderSignatures", "previewFaces", "placeNames", "searchIndex", "descriptions", "metadataRefresh", "previewHDR", "immichSync",
     ]
 
     private static func measure(scale: Double, named name: String) async throws -> [OwnerRound] {

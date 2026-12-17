@@ -11,7 +11,7 @@ import OSLog
 /// The order: the derived folder's once-a-launch load (it waits behind every admitted load),
 /// enrichment, the materializer it feeds and the screen's missing images (`ScreenImages`), the Immich
 /// accounts' sync, the walks that read stored thumbnails, the search index, descriptions, and
-/// the metadata re-read last, which `start()` runs to its end. Every owner's tasks run below
+/// the metadata re-read and the previews' HDR last, which `start()` runs to their end. Every owner's tasks run below
 /// the window's priority (`TaskPriority.backgroundOwner`), inherited from the caller.
 ///
 /// `quiescentOwners()` lists every owner that reports quiescence (`QuiescentOwner`), the
@@ -31,11 +31,12 @@ nonisolated struct BackgroundOwnerSet: Sendable {
     let searchIndex: PhotoSearchIndex?
     let descriptions: PhotoDescriptionWriter?
     let metadata: MetadataRefresher?
+    let previewHDR: PreviewHDRRefresher?
     let derivedFolder: DerivedFolderLoad?
     /// Which owners this session starts (`BackgroundOwners`).
     let starts: BackgroundOwners
 
-    /// Starts every owner `starts` names, in order, and returns when the metadata pass ends.
+    /// Starts every owner `starts` names, in order, and returns when the once-a-launch passes end.
     func start() async {
         await derivedFolder?.start()
         if starts.starts(.enrichment), let enrichment {
@@ -63,6 +64,9 @@ nonisolated struct BackgroundOwnerSet: Sendable {
         }
         if starts.starts(.metadataRefresh) {
             await metadata?.refresh()
+        }
+        if starts.starts(.previewHDR) {
+            await previewHDR?.refresh()
         }
     }
 
@@ -92,6 +96,7 @@ nonisolated struct BackgroundOwnerSet: Sendable {
         let walkers: [(BackgroundOwner, (any QuiescentOwner)?)] = [
             (.renderSignatures, renderSignatures), (.previewFaces, previewFaces), (.placeNames, placeNames),
             (.searchIndex, searchIndex), (.descriptions, descriptions), (.metadataRefresh, metadata),
+            (.previewHDR, previewHDR),
         ]
         return owners + walkers.compactMap { owner, running in starts.starts(owner) ? running : nil }
     }
@@ -118,6 +123,7 @@ extension BackgroundOwnerSet {
             (.renderSignatures, .findingDuplicates, renderSignatures), (.previewFaces, .scanningFaces, previewFaces),
             (.placeNames, .lookingUpPlaces, placeNames), (.searchIndex, .indexingForSearch, searchIndex),
             (.descriptions, .writingDescriptions, descriptions), (.metadataRefresh, .readingPhotoInfo, metadata),
+            (.previewHDR, .makingThumbnails, previewHDR),
         ]
         for (owner, kind, running) in named where starts.starts(owner) {
             if let running {

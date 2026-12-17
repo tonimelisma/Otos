@@ -215,13 +215,21 @@ nonisolated enum DecodeCost {
     /// - `wholeDrawn`: the whole decode, four bytes a pixel, the YCbCr image Image I/O decodes
     ///   it from, a byte and a half, and the rendering drawn from it: 87 MB for a 12 MP JPEG
     ///   at 2,560 pixels, which peaked at 86–92 MB.
+    ///
+    /// An HDR original's HDR is read beside that (ADR 0087): a byte and a half a pixel for its
+    /// gain map, ten for a file whose whole picture is decoded in HDR.
     static func renderBytes(_ header: OriginalHeader, longEdge: Int?, route: OriginalRoute) -> Int {
         let (width, height) = (header.width, header.height)
+        let hdr = switch header.hdr {
+        case .isoMap: width * height * 3 / 2
+        case .whole: width * height * 10
+        case nil: 0
+        }
         switch route {
         case .thumbnail:
-            return renderBytes(width: width, height: height, longEdge: longEdge, decoding: header.decoding)
+            return hdr + renderBytes(width: width, height: height, longEdge: longEdge, decoding: header.decoding)
         case .wholeDrawn:
-            return width * height * 4 + width * height * 3 / 2
+            return hdr + width * height * 4 + width * height * 3 / 2
                 + bytes(width: width, height: height, longEdge: longEdge, decoding: .atAskedSize)
         }
     }

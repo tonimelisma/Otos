@@ -401,6 +401,9 @@ final class CatalogWindowViewModel {
     /// default, as Apple Photos and Lightroom Classic pair them; Settings ▸ General is its one
     /// editor.
     var showsRawPairsAsOne: Bool
+    /// Settings ▸ General's View Full HDR (ADR 0087): photos that are HDR are shown so. Display
+    /// only: what is stored, exported and edited is the same either way.
+    var viewsFullHDR: Bool
     /// Settings ▸ General's Apply Auto (ADR 0075): whether Auto is applied to every unedited RAW.
     /// The catalog holds it, since enrichment applies it and a turn off takes back what it
     /// applied; the window reads it once at start and is its one editor.
@@ -459,6 +462,8 @@ final class CatalogWindowViewModel {
     /// Re-reads metadata an older MediaMetadata revision produced, from local bytes only
     /// (ADR 0039); runs once per launch with enrichment.
     @ObservationIgnored let metadataRefresher: MetadataRefresher?
+    /// Gives previews rendered before HDR their gain maps, from originals on this Mac (ADR 0087).
+    @ObservationIgnored let previewHDRRefresher: PreviewHDRRefresher?
     /// Signs stored thumbnails for same-photo duplicates (ADR 0042); starts with enrichment.
     @ObservationIgnored let renderSignatureRefresher: RenderSignatureRefresher?
     /// Reads Immich stills' faces from their stored previews (ADR 0047); starts with
@@ -891,6 +896,7 @@ final class CatalogWindowViewModel {
             as? Bool ?? true
         findsDuplicatesAcrossLibraries = preferences.bool(forKey: Self.findsDuplicatesAcrossLibrariesDefaultsKey)
         showsRawPairsAsOne = preferences.object(forKey: Self.showsRawPairsAsOneDefaultsKey) as? Bool ?? true
+        viewsFullHDR = preferences.object(forKey: Self.viewsFullHDRDefaultsKey) as? Bool ?? true
         searchLanguages = SearchLanguages.resolved(
             stored: preferences.object(forKey: Self.searchLanguagesDefaultsKey) as? [String],
             systemPreferred: Locale.preferredLanguages
@@ -998,6 +1004,11 @@ final class CatalogWindowViewModel {
                 }
                 : nil
         )
+        previewHDRRefresher = startsEnrichment && enrichmentCoordinator == nil
+            ? PreviewHDRRefresher(store: catalogStore, thumbnailDirectory: catalogStore.thumbnailDirectory) { [materializationCoordinator] in
+                await materializationCoordinator.locality(of: $0)
+            }
+            : nil
         renderSignatureRefresher = startsEnrichment && enrichmentCoordinator == nil
             ? RenderSignatureRefresher(store: catalogStore, thumbnailDirectory: catalogStore.thumbnailDirectory)
             : nil
@@ -1206,6 +1217,7 @@ final class CatalogWindowViewModel {
         let enrichment = enrichmentCoordinator
         let materialization = materializationCoordinator
         let refresher = metadataRefresher
+        let previewHDR = previewHDRRefresher
         let immich = immichAccounts
         let screenImages = screenImages
         let searchIndex = photoSearchIndex
@@ -1222,6 +1234,7 @@ final class CatalogWindowViewModel {
                 group.addTask { await mediaOps?.shutdown() }
                 group.addTask { await mediaTrash.shutdown() }
                 group.addTask { await refresher?.shutdown() }
+                group.addTask { await previewHDR?.shutdown() }
                 group.addTask {
                     await enrichment?.shutdown()
                     await materialization.shutdown()
@@ -1433,6 +1446,7 @@ extension CatalogWindowViewModel {
             searchIndex: photoSearchIndex,
             descriptions: photoDescriptionWriter,
             metadata: metadataRefresher,
+            previewHDR: previewHDRRefresher,
             derivedFolder: derivedFolderLoad,
             starts: backgroundOwners
         )
@@ -2323,6 +2337,7 @@ extension CatalogWindowViewModel {
     static let searchLanguagesDefaultsKey = "search.languages"
     static let findsDuplicatesAcrossLibrariesDefaultsKey = "duplicates.acrossLibraries"
     static let showsRawPairsAsOneDefaultsKey = "stacks.rawPairsAsOne"
+    static let viewsFullHDRDefaultsKey = "photos.viewFullHDR"
     static let dismissedCameraBannersDefaultsKey = "dismissedCameraConnectionBannerIdentities"
     static let foldedInfoSectionsDefaultsKey = "infoPane.foldedSections"
     static let foldedEditSectionsDefaultsKey = "editPanel.foldedSections"

@@ -36,12 +36,14 @@ struct LoupeZoomView: NSViewRepresentable {
         LoupeZoomScrollView(frame: .zero)
     }
 
-    func updateNSView(_ view: LoupeZoomScrollView, context _: Context) {
+    func updateNSView(_ view: LoupeZoomScrollView, context: Context) {
         view.onReport = onReport
         view.onDoubleClick = onDoubleClick
         view.setPicking(isPicking, onPick: onPick)
         view.setFaceOutlines(faceOutlines)
-        view.setContent(image: image, nativeLongEdge: nativeLongEdge, assetID: assetID)
+        view.setContent(
+            image: image, showsHDR: context.environment.viewsFullHDR, nativeLongEdge: nativeLongEdge, assetID: assetID
+        )
         view.apply(command)
     }
 
@@ -58,6 +60,7 @@ final class LoupeZoomScrollView: NSScrollView {
     private let document = LoupeZoomDocumentView(frame: .zero)
     private var currentAssetID: MediaAssetID?
     private var nativeLongEdge: CGFloat?
+    private var showsHDR = false
     private var appliedGeneration: UInt64 = 0
     private var lastReported: LoupeZoomReport?
     private var needsRefit = true
@@ -121,12 +124,13 @@ final class LoupeZoomScrollView: NSScrollView {
     }
 
     func releaseContent() {
-        document.image = nil
+        document.show(nil, showsHDR: false)
         currentAssetID = nil
     }
 
-    func setContent(image: DisplayImage, nativeLongEdge: CGFloat?, assetID: MediaAssetID) {
-        document.image = image
+    func setContent(image: DisplayImage, showsHDR: Bool, nativeLongEdge: CGFloat?, assetID: MediaAssetID) {
+        document.show(image, showsHDR: showsHDR)
+        self.showsHDR = showsHDR
         self.nativeLongEdge = nativeLongEdge
         let size = LoupeZoomPolicy.documentSize(
             imagePixelSize: CGSize(width: image.width, height: image.height),
@@ -151,7 +155,7 @@ final class LoupeZoomScrollView: NSScrollView {
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
         if let currentAssetID, let image = document.image {
-            setContent(image: image, nativeLongEdge: nativeLongEdge, assetID: currentAssetID)
+            setContent(image: image, showsHDR: showsHDR, nativeLongEdge: nativeLongEdge, assetID: currentAssetID)
         }
     }
 
@@ -225,12 +229,24 @@ final class LoupeZoomDocumentView: NSView {
     var onDoubleClick: (CGPoint) -> Void = { _ in }
     var isPicking = false
     var onPick: (CGPoint) -> Void = { _ in }
-    var image: DisplayImage? {
-        didSet {
-            if image?.cgImage !== oldValue?.cgImage {
-                layer?.contents = image?.cgImage
-            }
-        }
+    private(set) var image: DisplayImage?
+    private var showsHDR = false
+
+    func show(_ image: DisplayImage?, showsHDR: Bool) {
+        self.image = image
+        self.showsHDR = showsHDR
+        PictureLayer.show(image, on: self, showsHDR: showsHDR)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        PictureLayer.show(image, on: self, showsHDR: showsHDR)
+    }
+
+    /// The window moved to a screen of another scale or color space: it may reach further.
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        PictureLayer.show(image, on: self, showsHDR: showsHDR)
     }
 
     /// Face outlines in fractions of the image, drawn as a sublayer so they zoom and pan

@@ -192,14 +192,15 @@ nonisolated enum MediaExporter {
                 }
             }
         } else if let rendered = settings.format.renderedType {
-            let image = try await ImageRenderer.background.render(
+            let rendering = try await ImageRenderer.background.render(
                 original, longEdge: settings.outputLongEdge, recipe: item.recipe
-            ).image
+            )
             // The uncompressed size bounds the encoded file from above.
-            try requireRoom(Int64(image.width) * Int64(image.height) * 3, onVolumeOf: folder, volumeCapacity)
+            try requireRoom(Int64(rendering.image.width) * Int64(rendering.image.height) * 3, onVolumeOf: folder, volumeCapacity)
             let staged = scratch.appending(path: "export.\(rendered.fileExtension)")
             try await MediaFileWriter.writeImage(
-                image,
+                rendering.image,
+                gain: rendering.gain,
                 as: rendered.type,
                 quality: settings.quality,
                 metadataOf: original,

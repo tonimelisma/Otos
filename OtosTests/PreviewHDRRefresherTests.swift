@@ -1,0 +1,116 @@
+import Foundation
+import GRDB
+import ImageIO
+@testable import OtosKit
+import Testing
+
+/// ADR 0087: a preview rendered before previews kept HDR gains its gain map from an original on
+/// this Mac, once, and nothing is downloaded for it.
+@Suite(.testScope)
+@MainActor
+struct PreviewHDRRefresherTests {
+    /// Gives each row the SDR preview an Otos without HDR stored.
+    private static func storeSDRPreviews(_ library: EditableLibrary) async throws {
+        let state = try await catalogStoreTestState(library.store)
+        let image = try #require(gradientImage(width: 48, height: 32))
+        for asset in state.testAssets {
+            let directory = library.thumbnailDirectory
+            let id = asset.id
+            let (thumbnail, preview) = try await ThumbnailStore.offThePool {
+                try (
+                    ThumbnailStore.stage(image, finalRelativeName: ThumbnailStore.relativeName(for: id), in: directory),
+                    ThumbnailStore.stagePreview(
+                        image, gain: nil, finalRelativeName: ThumbnailStore.previewRelativeName(for: id), in: directory
+                    )
+                )
+            }
+            let outcome = await library.store.applyEnrichmentBatch([EnrichmentResult(
+                id: id, metadata: nil,
+                rendering: EnrichedRendering(
+                    thumbnailPath: thumbnail.finalRelativePath, generatedThumbnail: thumbnail,
+                    previewPath: preview.finalRelativePath, generatedPreview: preview
+                ),
+                sourceSize: asset.byteSize, sourceMTimeSeconds: MediaAsset.mtimeSeconds(asset.contentModifiedAt), contentHash: nil
+            )])
+            #expect(outcome == .applied(count: 1))
+        }
+        #expect(try await owed(library) == [], "a rendering answers for itself")
+        try await database(library).write { db in
+            try db.execute(sql: "UPDATE media_asset SET preview_hdr_owed = 1")
+        }
+    }
+
+    private static func database(_ library: EditableLibrary) throws -> DatabaseQueue {
+        try makeTestDatabaseQueue(path: library.databaseURL.path(percentEncoded: false))
+    }
+
+    private static func owed(_ library: EditableLibrary) async throws -> [String] {
+        try await database(library).read { db in
+            try String.fetchAll(db, sql: "SELECT relative_path FROM media_asset WHERE preview_hdr_owed = 1 ORDER BY relative_path")
+        }
+    }
+
+    /// What everything read from a thumbnail knows it by.
+    private static func identities(_ library: EditableLibrary) async throws -> [String] {
+        try await database(library).read { db in
+            try String.fetchAll(
+                db, sql: "SELECT \(StoredThumbnailSQL.identity("media_asset")) FROM media_asset ORDER BY relative_path"
+            )
+        }
+    }
+
+    private static func gain(_ id: MediaAssetID, in library: EditableLibrary) -> GainMap? {
+        DisplayImage.decodePreview(
+            library.thumbnailDirectory.appending(path: ThumbnailStore.previewRelativeName(for: id)), maxPixelEdge: 2560
+        )?.gain
+    }
+
+    private static func writeHDR(_ url: URL) throws {
+        let made = try HDRLookTests.original(.heicMap, in: makeTestDirectory())
+        try FileManager.default.copyItem(at: made, to: url)
+    }
+
+    // Validates: ENR-041
+    @Test func aPreviewGainsItsHDROnceItsOriginalIsHere() async throws {
+        try await withEditableLibrary(fileCount: 2, fileExtension: "heic", write: Self.writeHDR) { library in
+            try await Self.storeSDRPreviews(library)
+            let (local, cloud) = (library.ids[0], library.ids[1])
+            let before = try await Self.identities(library)
+
+            let first = await PreviewHDRRefresher(
+                store: library.store, thumbnailDirectory: library.thumbnailDirectory,
+                locality: { $0 == local ? .local : .fetchable }, pageSize: 1
+            ).refresh()
+
+            #expect(first == PreviewHDRRefreshSummary(rendered: 1, settled: 0, skipped: 1))
+            #expect(Self.gain(local, in: library) != nil)
+            #expect(Self.gain(cloud, in: library) == nil)
+            #expect(try await Self.owed(library) == [cloud.relativePath.rawValue])
+            #expect(try await Self.identities(library) == before, "nothing read from a thumbnail is made again")
+
+            // The next launch, the original now here: only it is read.
+            let second = await PreviewHDRRefresher(
+                store: library.store, thumbnailDirectory: library.thumbnailDirectory, locality: { _ in .local }
+            ).refresh()
+            #expect(second == PreviewHDRRefreshSummary(rendered: 1, settled: 0, skipped: 0))
+            #expect(Self.gain(cloud, in: library) != nil)
+            #expect(try await Self.owed(library) == [])
+        }
+    }
+
+    // Validates: ENR-041
+    /// An SDR photo is settled by its header: its preview is not written again.
+    @Test func anSDRPhotoKeepsItsPreview() async throws {
+        try await withEditableLibrary(fileCount: 1) { library in
+            try await Self.storeSDRPreviews(library)
+            let url = library.thumbnailDirectory.appending(path: ThumbnailStore.previewRelativeName(for: library.ids[0]))
+            let before = try Data(contentsOf: url)
+            let refresher = PreviewHDRRefresher(
+                store: library.store, thumbnailDirectory: library.thumbnailDirectory, locality: { _ in .local }
+            )
+            #expect(await refresher.refresh() == PreviewHDRRefreshSummary(rendered: 0, settled: 1, skipped: 0))
+            #expect(try Data(contentsOf: url) == before)
+            #expect(try await Self.owed(library) == [])
+        }
+    }
+}

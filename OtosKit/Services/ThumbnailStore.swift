@@ -116,13 +116,17 @@ nonisolated enum ThumbnailStore {
 
     /// Writes `image` as a staged 8-bit Display P3 HEIC preview. Eight bits on purpose:
     /// a deeper or HDR image encoded straight to HEIC misrenders (ADR 0009's rejected
-    /// HEIC thumbnails), so the preview is normalized exactly as the thumbnail is.
+    /// HEIC thumbnails), so the preview is normalized exactly as the thumbnail is. An HDR
+    /// photo's `gain` is kept beside it, as an iPhone keeps one (ADR 0087).
     static func stagePreview(
         _ image: CGImage,
+        gain: GainMap?,
         finalRelativeName: String,
         in directory: URL
     ) throws -> StagedDerivedImage {
-        try stageEncoded([image], as: .heic, colorSpaceName: CGColorSpace.displayP3, finalRelativeName: finalRelativeName, in: directory)
+        try stageEncoded(
+            [image], gain: gain, as: .heic, colorSpaceName: CGColorSpace.displayP3, finalRelativeName: finalRelativeName, in: directory
+        )
     }
 
     /// Writes `frames` as the images of one staged 8-bit Display P3 HEIC, in order, each
@@ -167,6 +171,7 @@ nonisolated enum ThumbnailStore {
 
     private static func stageEncoded(
         _ images: [CGImage],
+        gain: GainMap? = nil,
         as type: UTType,
         colorSpaceName: CFString,
         finalRelativeName: String,
@@ -201,6 +206,7 @@ nonisolated enum ThumbnailStore {
         for image in normalized {
             CGImageDestinationAddImage(destination, image, properties)
         }
+        gain?.add(to: destination, as: [.iso])
         guard CGImageDestinationFinalize(destination) else {
             do {
                 try FileManager.default.removeItem(at: stagedURL)
@@ -220,6 +226,7 @@ nonisolated enum ThumbnailStore {
             "name": finalRelativeName,
             "format": type.preferredFilenameExtension ?? type.identifier,
             "images": "\(normalized.count)",
+            "hdr": gain.map { "\($0.headroom)" } ?? "none",
             "width": "\(normalized.first?.width ?? 0)",
             "height": "\(normalized.first?.height ?? 0)",
             "writeMs": "\(writeMs)",

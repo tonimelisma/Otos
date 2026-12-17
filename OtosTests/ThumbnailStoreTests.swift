@@ -83,7 +83,7 @@ struct ThumbnailStoreTests {
         let image = try #require(context.makeImage())
 
         let staged = try await ThumbnailStore.offThePool { try ThumbnailStore.stagePreview(
-            image, finalRelativeName: ThumbnailStore.previewRelativeName(for: id), in: directory
+            image, gain: nil, finalRelativeName: ThumbnailStore.previewRelativeName(for: id), in: directory
         ) }
         let name = try ThumbnailStore.promote(staged, in: directory)
         let source = try #require(CGImageSourceCreateWithURL(ThumbnailStore.url(for: name, in: directory) as CFURL, nil))

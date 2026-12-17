@@ -21,7 +21,7 @@ nonisolated enum SourceProducts {
     ) async throws -> EnrichmentResult {
         let (preview, thumbnail) = try await ThumbnailStore.offThePool {
             let preview = kind == .video ? nil : try ThumbnailStore.stagePreview(
-                image, finalRelativeName: ThumbnailStore.previewRelativeName(for: id), in: directory
+                image, gain: nil, finalRelativeName: ThumbnailStore.previewRelativeName(for: id), in: directory
             )
             let thumbnail = try ThumbnailStore.stage(
                 ThumbnailStore.scaled(image, toLongEdge: ThumbnailStore.maxPixelSize),

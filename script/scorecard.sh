@@ -56,7 +56,7 @@ usage:
       Short tours with every background owner off (the floor), with each owner alone
       running, and with none off; prints one table.
 
-Owners: enrichment metadataRefresh renderSignatures previewFaces placeNames searchIndex
+Owners: enrichment metadataRefresh previewHDR renderSignatures previewFaces placeNames searchIndex
 descriptions duplicates people immich. --home gives the dev build a sandbox home
 (CFFIXED_USER_HOME and HOME). --seed <photos> makes a fresh sandbox home (at --home, which
 must not exist, or under build/sandbox-homes/) with a library of that many generated photos
@@ -74,7 +74,7 @@ the dev bundle id, never /Applications. The tour never runs while Otos is alread
 EOF
 }
 
-OWNERS=(enrichment metadataRefresh renderSignatures previewFaces placeNames searchIndex descriptions duplicates people immich)
+OWNERS=(enrichment metadataRefresh previewHDR renderSignatures previewFaces placeNames searchIndex descriptions duplicates people immich)
 
 DEV=0
 LAST="1h"

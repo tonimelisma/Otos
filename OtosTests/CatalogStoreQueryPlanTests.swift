@@ -1354,8 +1354,12 @@ extension CatalogStoreQueryPlanTests {
                     #expect(!plan.contains("TEMP B-TREE FOR ORDER BY"), "\(walk.name): \(plan)")
                 }
             }
-            for (name, sql) in [("renderSignatures", RenderSignatureSQL.candidatesSQL), ("metadataRefresh", AssetEnrichmentSQL.metadataRefreshCandidatesSQL)] {
-                let tree = "INDEX " + (name == "renderSignatures" ? RenderSignatureSQL.owedIndexName : "sqlite_autoindex_media_asset_1")
+            for (name, sql, index) in [
+                ("renderSignatures", RenderSignatureSQL.candidatesSQL, RenderSignatureSQL.owedIndexName),
+                ("metadataRefresh", AssetEnrichmentSQL.metadataRefreshCandidatesSQL, "sqlite_autoindex_media_asset_1"),
+                ("previewHDR", PreviewHDRSQL.candidatesSQL, PreviewHDRSQL.owedIndexName),
+            ] {
+                let tree = "INDEX \(index)"
                 let plan = try explainPlan(db, sql: sql, arguments: [1, "x", 16])
                 #expect(plan.contains("\(tree) (library_root_id=? AND relative_path>?)"), "\(name): \(plan)")
                 #expect(!usesTemporarySort(plan), "\(name): \(plan)")
@@ -1591,6 +1595,7 @@ extension CatalogStoreQueryPlanTests {
             ("AssetEnrichmentSQL.releaseContentHashClaimSQL", AssetEnrichmentSQL.releaseContentHashClaimSQL),
             ("AssetEnrichmentSQL.requestEnrichmentDownloadSQL", AssetEnrichmentSQL.requestEnrichmentDownloadSQL),
             ("AssetEnrichmentSQL.metadataRefreshStillOwedSQL", AssetEnrichmentSQL.metadataRefreshStillOwedSQL),
+            ("PreviewHDRSQL.settleSQL", PreviewHDRSQL.settleSQL),
             ("AssetRowSQL.sourceHiddenSQL", AssetRowSQL.sourceHiddenSQL),
             ("AssetRowSQL.sourceItemFactsSQL", AssetRowSQL.sourceItemFactsSQL),
             ("AssetRowSQL.sourceDigestSQL", AssetRowSQL.sourceDigestSQL),

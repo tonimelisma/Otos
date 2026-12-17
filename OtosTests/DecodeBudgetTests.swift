@@ -149,6 +149,14 @@ struct DecodeBudgetMachineTests {
             == 4032 * 3024 * 4 + 4032 * 3024 * 3 / 2 + 2560 * 1920 * 4)
         #expect(DecodeCost.renderBytes(OriginalRouteTests.jpeg(6000, 4000), longEdge: preview, route: .thumbnail)
             == DecodeCost.renderBytes(width: 6000, height: 4000, longEdge: preview, decoding: .scaledByHalves))
+
+        // An HDR original's HDR is read beside its SDR picture (ADR 0087).
+        var lit = phone
+        lit.hdr = .isoMap
+        let sdr = DecodeCost.renderBytes(phone, longEdge: preview, route: .wholeDrawn)
+        #expect(DecodeCost.renderBytes(lit, longEdge: preview, route: .wholeDrawn) == sdr + 4032 * 3024 * 3 / 2)
+        lit.hdr = .whole
+        #expect(DecodeCost.renderBytes(lit, longEdge: preview, route: .wholeDrawn) == sdr + 4032 * 3024 * 10)
     }
 
     // Validates: ENR-016

@@ -120,7 +120,8 @@ and is never shown at full size except when zoomed to 100%.
   (`docs/research/2026-11-22-raw-camera-support-resources.md`).
 - **Two stored products per still,** made from one rendering while the original's bytes
   are local, and stamped together as the row's rendering (ADR 0009):
-  - a 2560 px preview, 8-bit Display P3 HEIC, in `media_asset.preview_path`;
+  - a 2560 px preview, 8-bit Display P3 HEIC, in `media_asset.preview_path`, with an HDR
+    photo's gain map beside it (ADR 0087);
   - the 256 px grid thumbnail, drawn from that rendering.
 
   A card's metadata pass, the pass an import waits on, renders nothing: each row gets
@@ -168,7 +169,8 @@ and is never shown at full size except when zoomed to 100%.
   (ADR 0009 §9).
 - **No re-render on OS updates.** A macOS update that changes RAW9's output does not
   re-render, because re-rendering means re-downloading the library. Products follow the
-  file's `(size, mtime)` and, from the editing increments on, the edit recipe.
+  file's `(size, mtime)` and, from the editing increments on, the edit recipe. Previews stored
+  before they kept HDR are rendered again only from originals already on the Mac (ADR 0087).
 
 ## Consequences
 

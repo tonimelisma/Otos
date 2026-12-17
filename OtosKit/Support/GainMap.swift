@@ -1,0 +1,209 @@
+import CoreGraphics
+import CoreImage
+import CoreVideo
+import Foundation
+import ImageIO
+
+/// Gain map guide (ADR 0087)
+///
+/// An HDR still in Otos is what an iPhone's is: the SDR picture every screen can show, and a
+/// gray map of how much brighter each part of it is in HDR. The SDR picture is never changed by
+/// having a map, so a screen, an app or a setting without HDR shows exactly what it would show
+/// of an SDR photo; HDR is that picture times the map.
+///
+/// `GainMap` is the map in memory: 8-bit gray, half the picture's width and height as an
+/// iPhone's is, 0 for no gain and 255 for `headroom`, evenly spaced in stops between. It is the
+/// one form every owner passes on: `ImageRenderer` makes it, `ThumbnailStore` keeps it in a
+/// preview, `MediaFileWriter` writes it into an export, and `DisplayImage` multiplies it out
+/// for a layer.
+///
+/// In a file it is an auxiliary image of the picture's, in up to two encodings (`FileForm`):
+/// ISO 21496-1's, which current systems read, and Apple's own from before it, which is all
+/// that iOS 17 and macOS 14 read. An iPhone writes both, and so does an export.
+nonisolated struct GainMap: Equatable, Sendable {
+    /// `width` bytes a row, `height` rows, from the top.
+    let pixels: Data
+    let width: Int
+    let height: Int
+    /// How many times reference white the map's 255 lifts white to: above 1.
+    let headroom: Float
+
+    /// The stops 255 stands for.
+    var stops: Float {
+        log2(headroom)
+    }
+
+    /// Nil when the sizes and the bytes disagree, or the headroom says there is no HDR.
+    init?(pixels: Data, width: Int, height: Int, headroom: Float) {
+        guard width > 0, height > 0, pixels.count == width * height, headroom > 1, headroom.isFinite else { return nil }
+        self.pixels = pixels
+        self.width = width
+        self.height = height
+        self.headroom = headroom
+    }
+
+    /// The size of the map of a `width` × `height` picture: half of it each way, as an iPhone's.
+    static func size(forWidth width: Int, height: Int) -> (width: Int, height: Int) {
+        (max(1, (width + 1) / 2), max(1, (height + 1) / 2))
+    }
+
+    // MARK: - Core Image
+
+    /// Renders `gain` — a gray image of stops over the map's 255, 0…1 — as the map of a
+    /// `width` × `height` picture, whatever size `gain` is. Nil when nothing in it is brighter
+    /// in HDR than in SDR: a map that does nothing is not kept.
+    static func rendered(_ gain: CIImage, forWidth width: Int, height: Int, headroom: Float, context: CIContext) throws -> GainMap? {
+        let size = size(forWidth: width, height: height)
+        let placed = gain.resampled(toWidth: size.width, height: size.height)
+        var pixels = Data(count: size.width * size.height)
+        try pixels.withUnsafeMutableBytes { buffer in
+            let destination = CIRenderDestination(
+                bitmapData: buffer.baseAddress!, width: size.width, height: size.height, bytesPerRow: size.width, format: .R8
+            )
+            // The map's values are stops, not light: nothing converts them.
+            destination.colorSpace = nil
+            let bounds = CGRect(x: 0, y: 0, width: size.width, height: size.height)
+            _ = try context.startTask(toRender: placed, from: bounds, to: destination, at: .zero).waitUntilCompleted()
+        }
+        guard pixels.contains(where: { $0 > 1 }) else { return nil }
+        return GainMap(pixels: pixels, width: size.width, height: size.height, headroom: headroom)
+    }
+
+    /// The map as Core Image reads it, 0…1 in red, scaled over a `width` × `height` picture.
+    func image(overWidth width: Int, height: Int) -> CIImage {
+        CIImage(
+            bitmapData: pixels, bytesPerRow: self.width, size: CGSize(width: self.width, height: self.height), format: .R8, colorSpace: nil
+        ).resampled(toWidth: width, height: height)
+    }
+
+    // MARK: - In a file
+
+    /// The two encodings of one map in a HEIC or JPEG.
+    enum FileForm: CaseIterable, Sendable {
+        /// ISO 21496-1: the map's own values, stops evenly spaced.
+        case iso
+        /// Apple's before it: the share of the way from 1 to the headroom, sRGB encoded.
+        case apple
+
+        var auxiliaryType: CFString {
+            switch self {
+            case .iso: kCGImageAuxiliaryDataTypeISOGainMap
+            case .apple: kCGImageAuxiliaryDataTypeHDRGainMap
+            }
+        }
+    }
+
+    /// What the picture's own properties say for the `apple` form: a reader of it takes the
+    /// headroom from an iPhone's maker notes 33 and 48, by Apple's published formula, and leaves
+    /// the map alone without them.
+    var makerNotes: [String: Double] {
+        let stops = Double(stops)
+        return ["33": 1, "48": stops < 2.3 ? (2.303 - stops) / 0.303 : max((3 - stops) / 70, 0)]
+    }
+
+    /// Adds the map to the picture last added to `destination`, in each of `forms`.
+    func add(to destination: CGImageDestination, as forms: [FileForm]) {
+        for form in forms {
+            guard let metadata = metadata(form) else { continue }
+            var info: [CFString: Any] = [
+                kCGImageAuxiliaryDataInfoData: encoded(form) as CFData,
+                kCGImageAuxiliaryDataInfoDataDescription: [
+                    "PixelFormat": kCVPixelFormatType_OneComponent8, "Width": width, "Height": height, "BytesPerRow": width,
+                ] as CFDictionary,
+                kCGImageAuxiliaryDataInfoMetadata: metadata,
+            ]
+            if form == .iso, let space = CGColorSpace(name: CGColorSpace.displayP3_PQ) {
+                info[kCGImageAuxiliaryDataInfoColorSpace] = space
+            }
+            CGImageDestinationAddAuxiliaryDataInfo(destination, form.auxiliaryType, info as CFDictionary)
+        }
+    }
+
+    /// The map of a picture Otos stored (`ThumbnailStore`), as it was written; nil for a picture
+    /// stored without one. Any other file's map is read by Core Image's HDR decode, which knows
+    /// every maker's encoding.
+    static func stored(in source: CGImageSource) -> GainMap? {
+        guard let info = CGImageSourceCopyAuxiliaryDataInfoAtIndex(source, 0, kCGImageAuxiliaryDataTypeISOGainMap) as? [CFString: Any],
+              let data = info[kCGImageAuxiliaryDataInfoData] as? Data,
+              let description = info[kCGImageAuxiliaryDataInfoDataDescription] as? [String: Any],
+              let width = description["Width"] as? Int, let height = description["Height"] as? Int,
+              let rowBytes = description["BytesPerRow"] as? Int, width > 0, rowBytes >= width, data.count >= rowBytes * height,
+              let held = info[kCGImageAuxiliaryDataInfoMetadata], CFGetTypeID(held as CFTypeRef) == CGImageMetadataGetTypeID()
+        else {
+            return nil
+        }
+        let metadata = held as! CGImageMetadata // swiftlint:disable:this force_cast
+        guard let value = CGImageMetadataCopyStringValueWithPath(metadata, nil, "HDRToneMap:AlternateHeadroom" as CFString) as String?,
+              let stops = Float(value)
+        else {
+            return nil
+        }
+        var pixels = Data(capacity: width * height)
+        for row in 0 ..< height {
+            let start = data.startIndex + row * rowBytes
+            pixels.append(data[start ..< start + width])
+        }
+        return GainMap(pixels: pixels, width: width, height: height, headroom: exp2(stops))
+    }
+
+    private func encoded(_ form: FileForm) -> Data {
+        switch form {
+        case .iso:
+            return pixels
+        case .apple:
+            let table = (0 ... 255).map { step -> UInt8 in
+                let gain = exp2(Float(step) / 255 * stops)
+                let share = (gain - 1) / (headroom - 1)
+                let encoded = share <= 0.0031308 ? share * 12.92 : 1.055 * pow(share, 1 / 2.4) - 0.055
+                return UInt8((min(max(encoded, 0), 1) * 255).rounded())
+            }
+            return Data(pixels.map { table[Int($0)] })
+        }
+    }
+
+    private func metadata(_ form: FileForm) -> CGImageMetadata? {
+        let properties = switch form {
+        case .iso:
+            """
+            <rdf:Description rdf:about="" xmlns:HDRToneMap="http://ns.apple.com/HDRToneMap/1.0/">
+            <HDRToneMap:Version>1</HDRToneMap:Version>
+            <HDRToneMap:BaseHeadroom>0.000000</HDRToneMap:BaseHeadroom>
+            <HDRToneMap:AlternateHeadroom>\(stops)</HDRToneMap:AlternateHeadroom>
+            <HDRToneMap:ChannelMetadata><rdf:Seq><rdf:li rdf:parseType="Resource">
+            <HDRToneMap:GainMapMin>0.000000</HDRToneMap:GainMapMin>
+            <HDRToneMap:GainMapMax>\(stops)</HDRToneMap:GainMapMax>
+            <HDRToneMap:Gamma>1.000000</HDRToneMap:Gamma>
+            <HDRToneMap:BaseOffset>0.000000</HDRToneMap:BaseOffset>
+            <HDRToneMap:AlternateOffset>0.000000</HDRToneMap:AlternateOffset>
+            </rdf:li></rdf:Seq></HDRToneMap:ChannelMetadata>
+            <HDRToneMap:BaseColorIsWorkingColor>True</HDRToneMap:BaseColorIsWorkingColor>
+            </rdf:Description>
+            """
+        case .apple:
+            """
+            <rdf:Description rdf:about="" xmlns:HDRGainMap="http://ns.apple.com/HDRGainMap/1.0/">
+            <HDRGainMap:HDRGainMapVersion>131072</HDRGainMap:HDRGainMapVersion>
+            <HDRGainMap:HDRGainMapHeadroom>\(headroom)</HDRGainMap:HDRGainMapHeadroom>
+            </rdf:Description>
+            """
+        }
+        let packet = """
+        <x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+        \(properties)
+        </rdf:RDF></x:xmpmeta>
+        """
+        return CGImageMetadataCreateFromXMPData(Data(packet.utf8) as CFData)
+    }
+}
+
+extension CIImage {
+    /// The image at `width` × `height` with its corner at the origin, its own edge held where
+    /// the scale reaches past it.
+    nonisolated func resampled(toWidth width: Int, height: Int) -> CIImage {
+        let origin = transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
+        let target = CGRect(x: 0, y: 0, width: width, height: height)
+        guard origin.extent.size != target.size, extent.width > 0, extent.height > 0 else { return origin }
+        let scale = CGAffineTransform(scaleX: CGFloat(width) / extent.width, y: CGFloat(height) / extent.height)
+        return origin.clampedToExtent().transformed(by: scale, highQualityDownsample: true).cropped(to: target)
+    }
+}

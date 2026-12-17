@@ -498,6 +498,17 @@ struct BrowserPlaceTests {
 
     // MARK: - Tour session
 
+    // Validates: APP-114
+    /// View full HDR is on until it is turned off, and stays off at the next launch.
+    @Test func viewFullHDRIsOnUntilTurnedOffAndIsRemembered() {
+        let preferences = PreferencesDomain.suite(UUID().uuidString)
+        let model = makeViewModel(preferences)
+        #expect(model.viewsFullHDR)
+        model.setViewsFullHDR(false)
+        #expect(!model.viewsFullHDR)
+        #expect(!makeViewModel(preferences).viewsFullHDR)
+    }
+
     // Validates: APP-043
     /// A tour session's preferences are session-only (ADR 0020): its filter, sort, search,
     /// selection, Compare, inspector, zoom and scope are the session's alone, and what the

@@ -357,6 +357,15 @@ extension CatalogWindowViewModel {
         }
     }
 
+    /// The one writer of the preference (Settings ▸ General). The panes hold each photo both ways
+    /// (`PictureLayer`), so the photo on screen changes at once and nothing is read again.
+    func setViewsFullHDR(_ views: Bool) {
+        guard viewsFullHDR != views else { return }
+        viewsFullHDR = views
+        preferences.set(views, forKey: Self.viewsFullHDRDefaultsKey)
+        OtosLog.ui.noticeOperation("photos.viewFullHDR", phase: "chosen", fields: ["views": "\(views)"])
+    }
+
     /// Idempotent reconciliation of all three slots against expectation. `setFocus`
     /// runs it for every focus change; call it after every pair/mode mutation — this
     /// is the only pane-request entry point.

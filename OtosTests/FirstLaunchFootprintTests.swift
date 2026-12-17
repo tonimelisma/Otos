@@ -113,7 +113,7 @@ struct FirstLaunchFootprintTests {
                             let staged = try await ImageRenderer.background.render(
                                 url, longEdge: ThumbnailStore.previewMaxPixelSize
                             ) { rendered in
-                                (try? ThumbnailStore.stagePreview(rendered.image, finalRelativeName: "\(index).heic", in: staging)) != nil
+                                (try? ThumbnailStore.stagePreview(rendered.image, gain: nil, finalRelativeName: "\(index).heic", in: staging)) != nil
                                     && (try? ThumbnailStore.stage(
                                         ThumbnailStore.scaled(rendered.image, toLongEdge: ThumbnailStore.maxPixelSize),
                                         finalRelativeName: "\(index).jpg", in: staging

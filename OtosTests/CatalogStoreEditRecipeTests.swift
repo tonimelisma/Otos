@@ -253,7 +253,7 @@ private func stagedProducts(
     let (thumbnail, preview) = try await ThumbnailStore.offThePool {
         try (
             ThumbnailStore.stage(image, finalRelativeName: ThumbnailStore.relativeName(for: id), in: directory),
-            ThumbnailStore.stagePreview(image, finalRelativeName: ThumbnailStore.previewRelativeName(for: id), in: directory)
+            ThumbnailStore.stagePreview(image, gain: nil, finalRelativeName: ThumbnailStore.previewRelativeName(for: id), in: directory)
         )
     }
     return RenderedEditProducts(

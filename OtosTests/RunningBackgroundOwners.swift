@@ -58,6 +58,7 @@ actor RunningBackgroundOwners {
     let searchIndex: PhotoSearchIndex
     let descriptions: PhotoDescriptionWriter
     let metadata: MetadataRefresher
+    let previewHDR: PreviewHDRRefresher
     let derivedFolder: DerivedFolderLoad
     let projection: CatalogProjection
     /// The account's sync, when the catalog has an account.
@@ -102,6 +103,7 @@ actor RunningBackgroundOwners {
             retryPacing: backoffs.descriptions.retry, busyPacing: backoffs.descriptions.busy
         )
         metadata = MetadataRefresher(store: store) { _ in .unreachable }
+        previewHDR = PreviewHDRRefresher(store: store, thumbnailDirectory: thumbnails) { _ in .unreachable }
         derivedFolder = DerivedFolderLoad(store: store, admission: admission)
         projection = CatalogProjection(volumeCapacity: ampleVolumeCapacity, admission: admission)
         accountSync = account.map { account in
@@ -122,6 +124,7 @@ actor RunningBackgroundOwners {
             searchIndex: searchIndex,
             descriptions: descriptions,
             metadata: metadata,
+            previewHDR: previewHDR,
             derivedFolder: derivedFolder,
             starts: .all
         )

@@ -54,7 +54,7 @@ nonisolated struct RenderedEditImages: Sendable {
             "queue": String(cString: __dispatch_queue_get_label(nil)),
         ])
         let preview = try ThumbnailStore.stagePreview(
-            image.cgImage, finalRelativeName: ThumbnailStore.previewRelativeName(for: id), in: directory
+            image.cgImage, gain: image.gain, finalRelativeName: ThumbnailStore.previewRelativeName(for: id), in: directory
         )
         do {
             let thumbnail = try ThumbnailStore.stage(
@@ -73,8 +73,8 @@ nonisolated struct RenderedEditImages: Sendable {
 actor LiveEditRenderer {
     private enum Source {
         case raw(CIRAWFilter)
-        /// A decoded still and the long edge it was decoded at.
-        case image(CIImage, decodedLongEdge: Int)
+        /// A decoded still, the long edge it was decoded at, and the gain an HDR file has (ADR 0087).
+        case image(CIImage, decodedLongEdge: Int, gain: GainMap?)
         /// A video's frame at `seconds`, upright and as recorded — a log clip's converted, as
         /// the player draws it, by the source override it was decoded with (ADR 0071) — decoded once
         /// at the preview's size: the histogram, the white balance picker and the crop tool
@@ -91,6 +91,11 @@ actor LiveEditRenderer {
         var source: Source
         /// The original's oriented full-resolution size.
         let nativeSize: CGSize
+        /// A RAW's second filter, which keeps its highlights above white for the gain map. Its
+        /// own, because `CIRAWFilter` develops again from the sensor when the range it is asked
+        /// for changes, about 0.7 s, and answers at once while it stays: with one filter for each
+        /// range, a control that moves develops neither again.
+        var extended: CIRAWFilter?
         var facts: EditPhotoFacts
     }
 
@@ -192,7 +197,11 @@ actor LiveEditRenderer {
     /// The photo at `url` with `recipe` applied, at the preview's size, as a pane shows it.
     func render(_ url: URL, recipe: EditRecipe) throws -> DisplayImage {
         let start = ContinuousClock.now
-        guard let image = try counted({ try DisplayImage.rendered(developed(url, recipe: recipe), context: context) }) else {
+        let rendered = try counted { () throws -> DisplayImage? in
+            guard let picture = try DisplayImage.rendered(developed(url, recipe: recipe), context: context) else { return nil }
+            return picture.lit(by: gain(url, recipe: recipe, picture: picture.cgImage), context: context)
+        }
+        guard let image = rendered else {
             throw ImageRenderer.RenderError.renderFailed
         }
         // The size is logged because the scale factor decides it, and a wrong one costs a
@@ -203,6 +212,40 @@ actor LiveEditRenderer {
             "path": url.path(percentEncoded: false),
         ])
         return image
+    }
+
+    /// The gain of `picture`, the photo at `url` just rendered with `recipe`, as `ImageRenderer`
+    /// makes it for the stored preview: a RAW's by the look, from its second filter; an HDR
+    /// file's its own, moved with the photo; nil for a photo that is SDR, or a video's frame.
+    private func gain(_ url: URL, recipe: EditRecipe, picture: CGImage) -> GainMap? {
+        guard var photo = open, photo.url == url else { return nil }
+        switch photo.source {
+        case .frame:
+            return nil
+        case let .image(decoded, _, gain):
+            return ImageRenderer.editedGain(gain, of: decoded.extent.size, recipe: recipe, edited: picture)
+        case let .raw(filter):
+            return ImageRenderer.gain("live") {
+                guard let still = photo.still else { throw ImageRenderer.RenderError.unreadable }
+                let extended: CIRAWFilter
+                if let opened = photo.extended {
+                    extended = opened
+                } else {
+                    extended = try ImageRenderer.openRAW(still, outputLongEdge: nil, recipe: .neutral).filter
+                    photo.extended = extended
+                    open = photo
+                }
+                extended.scaleFactor = filter.scaleFactor
+                let image = try ImageRenderer.developed(
+                    extended, recipe: Self.resolved(recipe, facts: photo.facts), extendedRange: HDRLook.extendedRangeAmount
+                )
+                return try ImageRenderer.developedGain(
+                    sdr: picture,
+                    extended: ImageRenderer.applyingEffects(recipe, ImageRenderer.applyingGeometry(recipe, image)),
+                    context: context
+                )
+            }
+        }
     }
 
     /// The white balance that makes the photo neutral at `point` of the photo as it is
@@ -236,7 +279,7 @@ actor LiveEditRenderer {
                     y: developed.extent.minY + location.y
                 )
                 return (Double(filter.neutralTemperature), Double(filter.neutralTint))
-            case let .image(image, _), let .frame(image, _, _):
+            case let .image(image, _, _), let .frame(image, _, _):
                 let sample = try sampledColor(image, at: location)
                 return try relativeWhiteBalanceNeutralizing(sample)
             }
@@ -352,7 +395,7 @@ actor LiveEditRenderer {
         switch photo.source {
         case let .frame(image, _, _):
             return ImageRenderer.applying(recipe, toDevelopedRAW: false, image)
-        case let .image(image, decodedLongEdge):
+        case let .image(image, decodedLongEdge, _):
             guard let still = photo.still else {
                 throw ImageRenderer.RenderError.unreadable
             }
@@ -365,7 +408,9 @@ actor LiveEditRenderer {
             // A crop changed how much of the frame is kept: decode again at the size it needs.
             let decoded = try ImageRenderer.decodeImage(still, outputLongEdge: previewLongEdge, recipe: recipe)
             let redecoded = CIImage(cgImage: decoded.image)
-            photo.source = .image(redecoded, decodedLongEdge: max(decoded.image.width, decoded.image.height))
+            photo.source = .image(
+                redecoded, decodedLongEdge: max(decoded.image.width, decoded.image.height), gain: decoded.gain
+            )
             open = photo
             context.clearCaches()
             return ImageRenderer.applying(recipe, toDevelopedRAW: false, redecoded)
@@ -436,7 +481,8 @@ actor LiveEditRenderer {
                 still: still,
                 source: .image(
                     CIImage(cgImage: decoded.image),
-                    decodedLongEdge: max(decoded.image.width, decoded.image.height)
+                    decodedLongEdge: max(decoded.image.width, decoded.image.height),
+                    gain: decoded.gain
                 ),
                 nativeSize: decoded.nativePixelSize,
                 facts: .still
