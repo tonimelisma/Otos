@@ -248,7 +248,7 @@ extension CatalogReads {
     }
 
     /// Settings ▸ General's Apply Auto (ADR 0075).
-    func defaultAuto() async throws -> Bool {
+    func defaultAuto() async throws -> DefaultAutoSetting {
         try await store.defaultAuto(lane: lane)
     }
 

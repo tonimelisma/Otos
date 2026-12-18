@@ -207,6 +207,30 @@ struct HDRLookTests {
     }
 
     // Validates: APP-114
+    /// Photos of both kinds are drawn by one context, one after another, and each is lit by its
+    /// own rule whatever was drawn before it.
+    @Test func eachPhotoIsLitByItsOwnRuleWhateverWasDrawnBefore() throws {
+        let sdr = Self.row([0.25, 0.5]), hdr = Self.row([0.5, 2])
+        let gain = Self.row([0.5, 1])
+        let drawings = try [
+            #require(HDRLook.developed(sdr: sdr, extended: hdr)),
+            #require(HDRLook.recorded(sdr: sdr, hdr: hdr, headroom: 4)),
+            #require(HDRLook.applied(gain, stops: 2, to: sdr)),
+        ]
+        func drawn(_ image: CIImage, by context: CIContext) -> [Float] {
+            var out = [Float](repeating: 0, count: 8)
+            context.render(image, toBitmap: &out, rowBytes: 32, bounds: image.extent, format: .RGBAf, colorSpace: Self.linear)
+            return out
+        }
+        let alone = drawings.map { drawn($0, by: CIContext(options: [.cacheIntermediates: false])) }
+        for order in [[0, 1, 2], [2, 1, 0], [1, 2, 0]] {
+            let shared = CIContext(options: [.cacheIntermediates: false])
+            let inTurn = order.map { drawn(drawings[$0], by: shared) }
+            #expect(inTurn == order.map { alone[$0] }, "drawn in the order \(order)")
+        }
+    }
+
+    // Validates: APP-114
     /// An SDR photo has no map and shows no HDR.
     @Test func anSDRPhotoStaysSDR() async throws {
         let url = try makeTestDirectory().appending(path: "gray.jpg")

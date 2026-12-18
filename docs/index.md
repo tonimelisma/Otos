@@ -130,6 +130,7 @@ Reversal plan).
 | [0085](adr/0085-the-loupes-selection-is-handed-over.md) | In the loupe, hand-offs take every photo selected in the filmstrip and judging takes the one shown |
 | [0086](adr/0086-a-failed-copy-is-finished-by-its-own-import.md) | A Failed Copy Is Finished By Its Own Import |
 | [0087](adr/0087-hdr-photos-as-an-iphone-makes-them.md) | HDR photos as an iPhone makes them: the SDR picture and a gain map, RAWs in the iPhone's look |
+| [0088](adr/0088-two-autos-for-raw-photos.md) | Two Autos for RAW photos: Normal, and Vivid, learned from a camera's own pictures, in new sliders |
 
 ## Research
 

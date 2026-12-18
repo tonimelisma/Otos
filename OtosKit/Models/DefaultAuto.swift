@@ -19,6 +19,10 @@ import UniformTypeIdentifiers
 /// off takes Auto back from every photo it applied to that nobody has changed since; turning it on
 /// applies it to every unedited RAW. A recipe Auto wrote by default is not the person's work: it
 /// carries no edited mark and counts as no edit for Photo Info and Duplicates (`EditSQL`).
+///
+/// A RAW has two Autos, Normal and Vivid (`AutoKind`, ADR 0088), and the setting names the one it
+/// gets. Choosing the other takes Auto back from the RAWs it applied to that nobody has changed,
+/// and enrichment applies the new one.
 nonisolated enum DefaultAuto {
     /// Whether Auto may be applied by default to the item at `url`: a RAW photo, or a video. Which
     /// videos it is applied to only their track says — a camera's neutral HDR or log
@@ -49,6 +53,13 @@ nonisolated enum DefaultAuto {
     }
 }
 
+/// Settings' Apply Auto as the catalog holds it: whether Auto is applied to items nobody has
+/// edited, and which of its two kinds a RAW gets, then and from the Auto button.
+nonisolated struct DefaultAutoSetting: Equatable, Sendable {
+    var applies = true
+    var raw = AutoKind.normal
+}
+
 /// Reads Auto for the item at a URL as Apply Auto applies it: a RAW's
 /// (`LiveEditRenderer.defaultAutoReading`), or a video's (`VideoAutoAdjustment.defaultAutoReading`),
 /// nil for a video Auto is not applied to by default.
@@ -62,7 +73,7 @@ typealias DefaultAutoReader = @Sendable (URL) async throws -> AutoAdjustmentRead
 nonisolated struct RenderingEdit: Equatable, Sendable {
     let saved: EditRecipe?
     let revision: Int64
-    let defaultAuto: Bool
+    let defaultAuto: DefaultAutoSetting
 
     /// The recipe a rendering draws; neutral when none is saved.
     var recipe: EditRecipe {
@@ -72,13 +83,13 @@ nonisolated struct RenderingEdit: Equatable, Sendable {
     /// Whether a rendering of the item at `url` applies Auto first: an item Auto covers with no
     /// recipe saved, while Settings says so.
     func appliesAuto(to url: URL) -> Bool {
-        decidingSetting(for: url) == true
+        decidingSetting(for: url)?.applies == true
     }
 
     /// The setting a rendering of the item at `url` is decided under: Settings' value for an
     /// item Auto covers with no recipe saved, nil for any other, whose rendering no setting
     /// changes.
-    func decidingSetting(for url: URL) -> Bool? {
+    func decidingSetting(for url: URL) -> DefaultAutoSetting? {
         saved == nil && DefaultAuto.covers(url) ? defaultAuto : nil
     }
 }

@@ -720,7 +720,11 @@ nonisolated struct MediaEnricher {
             return StillRendering(rendering: nil, verdict: nil)
         }
         let defaultAuto: EditRecipe?
-        if edit.appliesAuto(to: url) {
+        if edit.appliesAuto(to: url), edit.defaultAuto.raw == .vivid {
+            // Vivid's values are the same for every RAW, so there is nothing to read (ADR 0088).
+            defaultAuto = EditRecipe.neutral.vivid
+            recipe = EditRecipe.neutral.vivid
+        } else if edit.appliesAuto(to: url) {
             defaultAuto = try await Self.readDefaultAuto(id: id, url: url, read: readDefaultAuto)
             recipe = defaultAuto ?? recipe
         } else {

@@ -498,6 +498,18 @@ final nonisolated class ImageRenderer: Sendable {
         return try GainMap.rendered(gain, forWidth: sdr.width, height: sdr.height, headroom: HDRLook.headroom, context: context)
     }
 
+    /// The gain of a RAW with Vivid's values (ADR 0088): the light its own sliders put above white
+    /// in `finished`, the picture before it was made `sdr`, and nothing else, as the camera's own
+    /// Vivid picture has it. Nil when they put none there.
+    static func vividGain(sdr: CGImage, finished: CIImage, recipe: EditRecipe, context: CIContext) throws -> GainMap? {
+        // The decoder holds nothing above white, so where the curve puts white is the most there is.
+        let headroom = min(Float(ColorGradeFilters.linear(recipe.curve.output(.white))), HDRLook.headroom)
+        guard headroom > 1 else { return nil }
+        let placed = finished.resampled(toWidth: sdr.width, height: sdr.height)
+        guard let gain = HDRLook.recorded(sdr: CIImage(cgImage: sdr), hdr: placed, headroom: headroom) else { return nil }
+        return try GainMap.rendered(gain, forWidth: sdr.width, height: sdr.height, headroom: headroom, context: context)
+    }
+
     /// The gain an HDR file's own HDR has over `image`, the SDR picture decoded from it: its gain
     /// map applied to that picture at the map's size, or the whole file decoded in HDR.
     ///
@@ -696,7 +708,8 @@ final nonisolated class ImageRenderer: Sendable {
     /// A neutral value applies no filter.
     static func applying(_ recipe: EditRecipe, toDevelopedRAW isRAW: Bool, _ image: CIImage) -> CIImage {
         let peak = LocalContrast.peak(of: image)
-        var output = image
+        // What the primaries are comes before everything done with them, as in Lightroom.
+        var output = ColorGradeFilters.calibrated(image, by: recipe.calibration)
         if !isRAW, recipe.temperature != nil || recipe.tint != nil {
             output = relativeWhiteBalance(temperature: recipe.temperature ?? 0, tint: recipe.tint ?? 0, output)
         }
@@ -732,6 +745,7 @@ final nonisolated class ImageRenderer: Sendable {
         output = applyingTones(recipe, output)
         // Contrast is a slope about mid grey that keeps black and white (`LuminanceCurve`, #15).
         output = LuminanceCurve.applied(gainStops: 0, slope: LuminanceCurve.slope(contrast: recipe.contrast), peak: peak, to: output)
+        output = ColorGradeFilters.curved(output, by: recipe.curve)
         if recipe.saturation != 0 {
             let controls = CIFilter.colorControls()
             controls.inputImage = output
@@ -744,7 +758,7 @@ final nonisolated class ImageRenderer: Sendable {
             vibrance.amount = Float(recipe.vibrance / 100)
             output = vibrance.outputImage ?? output
         }
-        return output
+        return ColorGradeFilters.mixed(output, by: recipe.colorMixer)
     }
 
     /// Brightness and Black Point (ADR 0067), as one `CIToneCurve` — the filter Apple's Auto
@@ -850,6 +864,9 @@ final nonisolated class ImageRenderer: Sendable {
         let image = try applyingEffects(recipe, applyingGeometry(recipe, developed(opened.filter, recipe: recipe)))
         let (bitmap, work) = try measuredBitmap(image)
         let gain = gain("developed") {
+            if recipe.auto == .vivid {
+                return try vividGain(sdr: bitmap, finished: image, recipe: recipe, context: gainContext)
+            }
             let extended = try applyingEffects(
                 recipe, applyingGeometry(recipe, developed(opened.filter, recipe: recipe, extendedRange: HDRLook.extendedRangeAmount))
             )

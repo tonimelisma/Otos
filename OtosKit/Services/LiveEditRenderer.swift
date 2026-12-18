@@ -226,6 +226,11 @@ actor LiveEditRenderer {
             return ImageRenderer.editedGain(gain, of: decoded.extent.size, recipe: recipe, edited: picture)
         case let .raw(filter):
             return ImageRenderer.gain("live") {
+                if recipe.auto == .vivid {
+                    return try ImageRenderer.vividGain(
+                        sdr: picture, finished: developed(url, recipe: recipe), recipe: recipe, context: context
+                    )
+                }
                 guard let still = photo.still else { throw ImageRenderer.RenderError.unreadable }
                 let extended: CIRAWFilter
                 if let opened = photo.extended {
@@ -318,7 +323,7 @@ actor LiveEditRenderer {
         let apple = AppleAuto(reading: fit.cached(fit.scaled(frame, to: AutoAdjustment.analysisLongEdge)))
         let analysed = ContinuousClock.now
         guard var photo = open else { return nil }
-        let result: AutoAdjustmentResult
+        var result: AutoAdjustmentResult
         switch photo.source {
         case .image:
             result = fit.fitStill(frame, apple: apple, base: base)
@@ -355,6 +360,7 @@ actor LiveEditRenderer {
                 apple: apple,
                 base: base
             )
+            result.recipe.auto = .normal
             if filter !== opened {
                 photo.source = .raw(filter)
                 open = photo

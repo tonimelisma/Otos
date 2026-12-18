@@ -46,6 +46,11 @@ nonisolated struct EditRecipe: Codable, Equatable, Hashable, Sendable {
     /// −100…100 through `CIColorControls` saturation.
     var saturation: Double = 0
 
+    /// The Curve, Color Mixer and Calibration sections (`ColorGradeFilters`, ADR 0088).
+    var curve = ToneCurve.neutral
+    var colorMixer = ColorMixer.neutral
+    var calibration = ColorCalibration.neutral
+
     // Effects: a vignette on the edited photo, after its crop.
     /// −100…100 through `CIVignetteEffect`; negative darkens the corners, as in Lightroom.
     var vignette: Double = 0
@@ -94,10 +99,16 @@ nonisolated struct EditRecipe: Codable, Equatable, Hashable, Sendable {
     /// export without other edits still copies the original.
     var source: VideoSourceChoice?
 
+    /// The Auto a RAW's values came from (`AutoKind`), whatever was moved since; nil for values no
+    /// Auto set. Not an edit by itself.
+    var auto: AutoKind?
+
     static let neutral = EditRecipe()
 
     var isNeutral: Bool {
-        self == .neutral
+        var values = self
+        values.auto = nil
+        return values == .neutral
     }
 
     init(
@@ -127,7 +138,11 @@ nonisolated struct EditRecipe: Codable, Equatable, Hashable, Sendable {
         crop: EditCrop? = nil,
         trimStart: Double? = nil,
         trimEnd: Double? = nil,
-        source: VideoSourceChoice? = nil
+        source: VideoSourceChoice? = nil,
+        curve: ToneCurve = .neutral,
+        colorMixer: ColorMixer = .neutral,
+        calibration: ColorCalibration = .neutral,
+        auto: AutoKind? = nil
     ) {
         self.exposure = exposure
         self.contrast = contrast
@@ -156,6 +171,10 @@ nonisolated struct EditRecipe: Codable, Equatable, Hashable, Sendable {
         self.trimStart = trimStart
         self.trimEnd = trimEnd
         self.source = source
+        self.curve = curve
+        self.colorMixer = colorMixer
+        self.calibration = calibration
+        self.auto = auto
     }
 
     init(from decoder: any Decoder) throws {
@@ -187,6 +206,10 @@ nonisolated struct EditRecipe: Codable, Equatable, Hashable, Sendable {
         trimStart = try container.decodeIfPresent(Double.self, forKey: .trimStart)
         trimEnd = try container.decodeIfPresent(Double.self, forKey: .trimEnd)
         source = try container.decodeIfPresent(VideoSourceChoice.self, forKey: .source)
+        curve = try container.decodeIfPresent(ToneCurve.self, forKey: .curve) ?? .neutral
+        colorMixer = try container.decodeIfPresent(ColorMixer.self, forKey: .colorMixer) ?? .neutral
+        calibration = try container.decodeIfPresent(ColorCalibration.self, forKey: .calibration) ?? .neutral
+        auto = try container.decodeIfPresent(AutoKind.self, forKey: .auto)
     }
 }
 
@@ -643,7 +666,8 @@ nonisolated struct RenderedEditProducts: Equatable, Sendable {
     let preview: StagedDerivedImage
 }
 
-/// The panel's sections, in Lightroom desktop's order (ADR 0036).
+/// The panel's sections, in Lightroom desktop's order (ADR 0036), with Calibration last as in
+/// Lightroom Classic, which alone has it.
 nonisolated enum EditSection: String, CaseIterable, Identifiable, Sendable {
     /// A video's trimmed range, first as Photos puts a video's trim above its adjustments.
     case trim
@@ -651,10 +675,13 @@ nonisolated enum EditSection: String, CaseIterable, Identifiable, Sendable {
     /// quarter turns and flips.
     case crop
     case light
+    case curve
     case color
+    case colorMixer
     case effects
     case detail
     case optics
+    case calibration
 
     var id: String {
         rawValue
@@ -665,10 +692,13 @@ nonisolated enum EditSection: String, CaseIterable, Identifiable, Sendable {
         case .trim: "Trim"
         case .crop: "Crop"
         case .light: "Light"
+        case .curve: "Curve"
         case .color: "Color"
+        case .colorMixer: "Color Mixer"
         case .effects: "Effects"
         case .detail: "Detail"
         case .optics: "Optics"
+        case .calibration: "Calibration"
         }
     }
 
@@ -678,10 +708,13 @@ nonisolated enum EditSection: String, CaseIterable, Identifiable, Sendable {
         case .trim: "timeline.selection"
         case .crop: "crop"
         case .light: "sun.max"
+        case .curve: "point.topleft.down.to.point.bottomright.curvepath"
         case .color: "paintpalette"
+        case .colorMixer: "swatchpalette"
         case .effects: "circle.dashed"
         case .detail: "triangle.lefthalf.filled"
         case .optics: "camera.aperture"
+        case .calibration: "camera.filters"
         }
     }
 
@@ -730,6 +763,12 @@ nonisolated enum EditSection: String, CaseIterable, Identifiable, Sendable {
             reset.tint = nil
             reset.vibrance = 0
             reset.saturation = 0
+        case .curve:
+            reset.curve = .neutral
+        case .colorMixer:
+            reset.colorMixer = .neutral
+        case .calibration:
+            reset.calibration = .neutral
         case .effects:
             reset.vignette = 0
             reset.vignetteMidpoint = 50
@@ -755,7 +794,7 @@ nonisolated enum EditSection: String, CaseIterable, Identifiable, Sendable {
 /// position; for most the position is the recipe value itself. A RAW's temperature
 /// slider moves evenly in mireds (one million over kelvin), the way white balance is
 /// perceived, so the common 3000–8000 K span is not squeezed into a fifth of its width.
-nonisolated enum EditControl: String, CaseIterable, Identifiable, Sendable {
+nonisolated enum EditControl: Hashable, CaseIterable, Identifiable, Sendable {
     case straighten
     case exposure
     case contrast
@@ -775,6 +814,57 @@ nonisolated enum EditControl: String, CaseIterable, Identifiable, Sendable {
     case colorNoiseReduction
     case detail
     case moireReduction
+    case curve(ToneCurve.Point)
+    case allColors(ColorMixer.AllColors)
+    case mixer(ColorMixer.Color, ColorMixer.Property)
+    case calibration(ColorCalibration.Primary, ColorCalibration.Property)
+
+    static let allCases: [EditControl] = [
+        .straighten, .exposure, .contrast, .highlights, .shadows, .brightness, .blackPoint,
+        .temperature, .tint, .vibrance, .saturation, .vignette, .vignetteMidpoint, .vignetteFeather,
+        .sharpening, .noiseReduction, .colorNoiseReduction, .detail, .moireReduction,
+    ] + ToneCurve.Point.allCases.map(EditControl.curve)
+        + ColorMixer.AllColors.allCases.map(EditControl.allColors)
+        + ColorMixer.Color.allCases.flatMap { color in ColorMixer.Property.allCases.map { .mixer(color, $0) } }
+        + ColorCalibration.Primary.allCases.flatMap { primary in ColorCalibration.Property.allCases.map { .calibration(primary, $0) } }
+
+    /// Where a recipe holds a control's value as its slider shows it; nil for a control whose
+    /// value can be the photo's own (`ownable`).
+    private var value: WritableKeyPath<EditRecipe, Double>? {
+        switch self {
+        case .straighten: \.straighten
+        case .exposure: \.exposure
+        case .contrast: \.contrast
+        case .highlights: \.highlights
+        case .shadows: \.shadows
+        case .brightness: \.brightness
+        case .blackPoint: \.blackPoint
+        case .vibrance: \.vibrance
+        case .saturation: \.saturation
+        case .vignette: \.vignette
+        case .vignetteMidpoint: \.vignetteMidpoint
+        case .vignetteFeather: \.vignetteFeather
+        case let .curve(point): \.curve[point]
+        case let .allColors(property): \.colorMixer[property]
+        case let .mixer(color, property): \.colorMixer[color, property]
+        case let .calibration(primary, property): \.calibration[primary, property]
+        case .temperature, .tint, .sharpening, .noiseReduction, .colorNoiseReduction, .detail, .moireReduction: nil
+        }
+    }
+
+    /// Where a recipe holds a white balance or a Detail amount, nil there being the photo's own.
+    private var ownable: WritableKeyPath<EditRecipe, Double?>? {
+        switch self {
+        case .temperature: \.temperature
+        case .tint: \.tint
+        case .sharpening: \.sharpening
+        case .noiseReduction: \.noiseReduction
+        case .colorNoiseReduction: \.colorNoiseReduction
+        case .detail: \.detail
+        case .moireReduction: \.moireReduction
+        default: nil
+        }
+    }
 
     /// Exposure's range in stops for every picture: Lightroom's −5…+5 (issue #71). Auto searches
     /// it whole (`AutoAdjustmentFit.Slider.range`).
@@ -783,8 +873,19 @@ nonisolated enum EditControl: String, CaseIterable, Identifiable, Sendable {
     static let rawTemperatureRange: ClosedRange<Double> = 2000 ... 50000
     static let rawTintRange: ClosedRange<Double> = -150 ... 150
 
-    var id: String {
-        rawValue
+    var id: Self {
+        self
+    }
+
+    /// The control's name where its row does not stand under its section: an undo step.
+    var actionName: String {
+        switch self {
+        case .curve: "Curve \(title)"
+        case .allColors: "All Colors \(title)"
+        case let .mixer(color, _): "\(color.title) \(title)"
+        case .calibration: "Calibration \(title)"
+        default: title
+        }
     }
 
     var title: String {
@@ -808,6 +909,10 @@ nonisolated enum EditControl: String, CaseIterable, Identifiable, Sendable {
         case .colorNoiseReduction: "Color Noise"
         case .detail: "Detail"
         case .moireReduction: "Moiré"
+        case let .curve(point): point.title
+        case let .allColors(property): property.title
+        case let .mixer(_, property): property.title
+        case let .calibration(primary, property): "\(primary.title) \(property.title)"
         }
     }
 
@@ -818,6 +923,9 @@ nonisolated enum EditControl: String, CaseIterable, Identifiable, Sendable {
         case .temperature, .tint, .vibrance, .saturation: .color
         case .vignette, .vignetteMidpoint, .vignetteFeather: .effects
         case .sharpening, .noiseReduction, .colorNoiseReduction, .detail, .moireReduction: .detail
+        case .curve: .curve
+        case .allColors, .mixer: .colorMixer
+        case .calibration: .calibration
         }
     }
 
@@ -842,7 +950,8 @@ nonisolated enum EditControl: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .straighten: -45 ... 45
         case .exposure: Self.exposureRange
-        case .contrast, .highlights, .shadows, .brightness, .vibrance, .saturation, .vignette: -100 ... 100
+        case .contrast, .highlights, .shadows, .brightness, .vibrance, .saturation, .vignette,
+             .curve, .allColors, .mixer, .calibration: -100 ... 100
         case .blackPoint,
              .vignetteMidpoint, .vignetteFeather, .sharpening, .noiseReduction,
              .colorNoiseReduction, .detail, .moireReduction: 0 ... 100
@@ -853,30 +962,15 @@ nonisolated enum EditControl: String, CaseIterable, Identifiable, Sendable {
 
     /// Where the slider sits for `recipe`.
     func sliderValue(in recipe: EditRecipe, facts: EditPhotoFacts) -> Double {
-        switch self {
-        case .straighten: recipe.straighten
-        case .exposure: recipe.exposure
-        case .contrast: recipe.contrast
-        case .highlights: recipe.highlights
-        case .shadows: recipe.shadows
-        case .brightness: recipe.brightness
-        case .blackPoint: recipe.blackPoint
-        case .vibrance: recipe.vibrance
-        case .saturation: recipe.saturation
-        case .vignette: recipe.vignette
-        case .vignetteMidpoint: recipe.vignetteMidpoint
-        case .vignetteFeather: recipe.vignetteFeather
-        case .sharpening: recipe.sharpening ?? facts.rawDetail[self] ?? 0
-        case .noiseReduction: recipe.noiseReduction ?? facts.rawDetail[self] ?? 0
-        case .colorNoiseReduction: recipe.colorNoiseReduction ?? facts.rawDetail[self] ?? 0
-        case .detail: recipe.detail ?? facts.rawDetail[self] ?? 0
-        case .moireReduction: recipe.moireReduction ?? facts.rawDetail[self] ?? 0
-        case .temperature:
-            facts.isRAW
-                ? Self.position(ofKelvin: recipe.temperature ?? facts.asShotTemperature ?? 5500)
-                : recipe.temperature ?? 0
-        case .tint:
-            recipe.tint ?? (facts.isRAW ? facts.asShotTint ?? 0 : 0)
+        if let value {
+            return recipe[keyPath: value]
+        }
+        let held = ownable.flatMap { recipe[keyPath: $0] }
+        return switch self {
+        case .temperature where facts.isRAW: Self.position(ofKelvin: held ?? facts.asShotTemperature ?? 5500)
+        case .temperature: held ?? 0
+        case .tint: held ?? (facts.isRAW ? facts.asShotTint ?? 0 : 0)
+        default: held ?? facts.rawDetail[self] ?? 0
         }
     }
 
@@ -885,27 +979,11 @@ nonisolated enum EditControl: String, CaseIterable, Identifiable, Sendable {
     /// photo's own (`nil`), as its section's Reset does.
     func reset(_ recipe: EditRecipe) -> EditRecipe {
         var reset = recipe
-        let neutral = EditRecipe.neutral
-        switch self {
-        case .straighten: reset.straighten = neutral.straighten
-        case .exposure: reset.exposure = neutral.exposure
-        case .contrast: reset.contrast = neutral.contrast
-        case .highlights: reset.highlights = neutral.highlights
-        case .shadows: reset.shadows = neutral.shadows
-        case .brightness: reset.brightness = neutral.brightness
-        case .blackPoint: reset.blackPoint = neutral.blackPoint
-        case .temperature: reset.temperature = neutral.temperature
-        case .tint: reset.tint = neutral.tint
-        case .vibrance: reset.vibrance = neutral.vibrance
-        case .saturation: reset.saturation = neutral.saturation
-        case .vignette: reset.vignette = neutral.vignette
-        case .vignetteMidpoint: reset.vignetteMidpoint = neutral.vignetteMidpoint
-        case .vignetteFeather: reset.vignetteFeather = neutral.vignetteFeather
-        case .sharpening: reset.sharpening = neutral.sharpening
-        case .noiseReduction: reset.noiseReduction = neutral.noiseReduction
-        case .colorNoiseReduction: reset.colorNoiseReduction = neutral.colorNoiseReduction
-        case .detail: reset.detail = neutral.detail
-        case .moireReduction: reset.moireReduction = neutral.moireReduction
+        if let value {
+            reset[keyPath: value] = EditRecipe.neutral[keyPath: value]
+        }
+        if let ownable {
+            reset[keyPath: ownable] = nil
         }
         return reset
     }
@@ -936,34 +1014,22 @@ nonisolated enum EditControl: String, CaseIterable, Identifiable, Sendable {
         var recipe = recipe
         let range = sliderRange(facts)
         let clamped = min(max(position, range.lowerBound), range.upperBound)
+        let rounded = clamped.rounded()
         switch self {
         case .straighten: recipe.straighten = Self.snapped(clamped, step: 0.1)
         case .exposure: recipe.exposure = Self.snapped(clamped, step: 0.05)
-        case .contrast: recipe.contrast = clamped.rounded()
-        case .highlights: recipe.highlights = clamped.rounded()
-        case .shadows: recipe.shadows = clamped.rounded()
-        case .brightness: recipe.brightness = clamped.rounded()
-        case .blackPoint: recipe.blackPoint = clamped.rounded()
-        case .vibrance: recipe.vibrance = clamped.rounded()
-        case .saturation: recipe.saturation = clamped.rounded()
-        case .vignette: recipe.vignette = clamped.rounded()
-        case .vignetteMidpoint: recipe.vignetteMidpoint = clamped.rounded()
-        case .vignetteFeather: recipe.vignetteFeather = clamped.rounded()
-        case .sharpening: recipe.sharpening = clamped.rounded()
-        case .noiseReduction: recipe.noiseReduction = clamped.rounded()
-        case .colorNoiseReduction: recipe.colorNoiseReduction = clamped.rounded()
-        case .detail: recipe.detail = clamped.rounded()
-        case .moireReduction: recipe.moireReduction = clamped.rounded()
-        case .temperature:
-            if facts.isRAW {
-                recipe.temperature = Self.snapped(Self.kelvin(atPosition: clamped), step: 50)
-            } else {
-                let value = clamped.rounded()
-                recipe.temperature = value == 0 ? nil : value
+        case .temperature where facts.isRAW:
+            recipe.temperature = Self.snapped(Self.kelvin(atPosition: clamped), step: 50)
+        case .temperature, .tint:
+            if let ownable {
+                recipe[keyPath: ownable] = !facts.isRAW && rounded == 0 ? nil : rounded
             }
-        case .tint:
-            let value = clamped.rounded()
-            recipe.tint = !facts.isRAW && value == 0 ? nil : value
+        default:
+            if let value {
+                recipe[keyPath: value] = rounded
+            } else if let ownable {
+                recipe[keyPath: ownable] = rounded
+            }
         }
         return recipe
     }

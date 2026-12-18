@@ -121,6 +121,6 @@ extension EditSession {
         guard reset != editDraft else { return }
         editDraft = reset
         requestLiveEditRender()
-        commitEdit(actionName: "Reset \(control.title)")
+        commitEdit(actionName: "Reset \(control.actionName)")
     }
 }

@@ -52,7 +52,7 @@ final class CatalogWindowViewModel {
         case acknowledgeIdentityRemaps([Int64])
         case setDuplicatesReach(DuplicatesReach)
         case setRawPairing(RawPairing)
-        case setDefaultAuto(Bool)
+        case setDefaultAuto(DefaultAutoSetting)
     }
 
     /// What a finished mutation tells the user, when it tells them anything.
@@ -407,10 +407,11 @@ final class CatalogWindowViewModel {
     /// Settings ▸ General's file for a RAW photo copied, dragged, shared or opened in another app
     /// (ADR 0037).
     var rawHandOffFormat: RAWHandOffFormat
-    /// Settings ▸ General's Apply Auto (ADR 0075): whether Auto is applied to every unedited RAW.
+    /// Settings ▸ General's Apply Auto (ADR 0075): whether Auto is applied to every unedited RAW,
+    /// and which Auto a RAW gets, then and from the Auto button (ADR 0088).
     /// The catalog holds it, since enrichment applies it and a turn off takes back what it
     /// applied; the window reads it once at start and is its one editor.
-    var appliesDefaultAuto = true
+    var defaultAuto = DefaultAutoSetting()
     /// Times the person chose Apply Auto this session: the value read at start applies only
     /// while none came first.
     @ObservationIgnored var defaultAutoChoices = 0
