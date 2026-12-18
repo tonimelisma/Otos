@@ -44,8 +44,10 @@ behavior, `docs/adr/` the decisions, and `docs/design/design-system.md` the desi
   authored overlay. The user's files change only through explicit, user-initiated operations:
   import (copying media and its existing `.xmp`/`.srt` companions into a library), library
   reorganization (moves within it), export (new files into a folder the user chooses, never
-  overwriting), Move to Trash, and card Erase on removable volumes and cameras only. The default
-  is that nothing on disk changes. ([ADR 0008](docs/adr/0008-filesystem-source-of-truth-and-overlay-lifecycle.md), [ADR 0022](docs/adr/0022-recoverable-media-deletion.md), [ADR 0038](docs/adr/0038-export.md))
+  overwriting), RAW versions (converting a RAW to a new HEIF or JPEG beside it, and moving the
+  versions the user chose not to keep to the Trash), Move to Trash, and card Erase on removable
+  volumes and cameras only. The default
+  is that nothing on disk changes. ([ADR 0008](docs/adr/0008-filesystem-source-of-truth-and-overlay-lifecycle.md), [ADR 0022](docs/adr/0022-recoverable-media-deletion.md), [ADR 0038](docs/adr/0038-export.md), [ADR 0089](docs/adr/0089-raw-versions-converted-and-kept-as-chosen.md))
 - Each source's own listing is the single source of truth: a folder's or card's filesystem, a
   camera's ImageCapture listing, an Immich account's sync stream. The catalog and every overlay
   are a subordinate, rebuildable projection; when they disagree, the source wins. Otos never

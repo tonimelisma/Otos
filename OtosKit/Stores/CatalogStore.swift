@@ -293,7 +293,9 @@ nonisolated struct CatalogChangedFacts: OptionSet, Hashable, Sendable {
         (.kindAndFormat, [.update(tableName: "media_asset", columnNames: [
             "kind", "format", "enriched_kind", "enriched_format", "best_kind", "best_format",
         ])]),
-        (.grouping, [.update(tableName: "media_asset", columnNames: ["content_identifier", "burst_identifier", "capture_request_identifier", "parent_path"])]),
+        (.grouping, [.update(tableName: "media_asset", columnNames: [
+            "content_identifier", "burst_identifier", "capture_request_identifier", "is_raw_conversion", "parent_path",
+        ])]),
         // A record inserted or deleted carries its location with it.
         (.location, [
             .insert(tableName: "asset_metadata"), .delete(tableName: "asset_metadata"),
@@ -699,6 +701,7 @@ actor CatalogStore {
         let contentIdentifier: String?
         let burstIdentifier: String?
         let captureRequestIdentifier: String?
+        let isRawConversion: Bool
         let latitude: Double?
         let longitude: Double?
         let parentPath: String?
@@ -717,6 +720,7 @@ actor CatalogStore {
             longitude = row[10]
             parentPath = row[11]
             captureRequestIdentifier = row[12]
+            isRawConversion = row[13]
         }
 
         /// The kinds of fact the write changed besides its detail: the sort date; the kind
@@ -732,7 +736,7 @@ actor CatalogStore {
                 facts.insert(.kindAndFormat)
             }
             if contentIdentifier != new.contentIdentifier || burstIdentifier != new.burstIdentifier
-                || captureRequestIdentifier != new.captureRequestIdentifier
+                || captureRequestIdentifier != new.captureRequestIdentifier || isRawConversion != new.isRawConversion
             {
                 facts.insert(.grouping)
             }
@@ -774,7 +778,9 @@ actor CatalogStore {
             guard let folder = new.parentPath ?? parentPath else {
                 return false
             }
+            // A conversion makes one photo of every file of its name, as a RAW does.
             let isOrWasRaw = bestKind == MediaKind.raw.rawValue || new.bestKind == MediaKind.raw.rawValue
+                || isRawConversion || new.isRawConversion
             return try Bool.fetchOne(
                 db,
                 sql: AssetRowSQL.stackCandidateExistsSQL,
@@ -1428,6 +1434,9 @@ extension CatalogStore {
         let libraryContent = try await reader(for: lane).readFreeingConnection { db in
             try MediaOperationGateway.fetchLibraryContent(libraryRootIDs: libraryRowIDs, db: db)
         }.compactMapValues { pathsByRowID[$0] }
+        let letGo = try await reader(for: lane).readFreeingConnection { db in
+            try RawVersionSQL.letGo(libraryRootID: destinationRowID, db: db)
+        }
         let destinationCapabilities = await Self.probeCapabilities(of: destination)
         return ImportPlanningSnapshot(
             generation: generation,
@@ -1439,6 +1448,7 @@ extension CatalogStore {
             sourceMedia: sourceMedia,
             destinationOccupants: destinationOccupants,
             libraryContent: libraryContent,
+            letGo: letGo,
             policy: policy,
             calendar: calendar,
             timeZone: timeZone,
@@ -1455,6 +1465,15 @@ extension CatalogStore {
             try MediaOperationGateway.fetchLibraryContent(libraryRootIDs: libraryRowIDs, db: db)
         }
         return digests.filter { held[$0] != nil }
+    }
+
+    /// The files imports brought into `destination` and let go for a version it still holds. A
+    /// card Erase asks this just before deleting what the plan skipped for it (ADR 0089).
+    func versionsLetGo(in destination: LibraryRootPath, lane: CatalogReadLane) async throws -> Set<ImportedFileIdentity> {
+        guard let rootID = roots[destination]?.rowID else { return [] }
+        return try await reader(for: lane).readFreeingConnection { db in
+            try RawVersionSQL.letGo(libraryRootID: rootID, db: db)
+        }
     }
 
     /// The kind of a known root, so a caller can dispatch on what a root *is* rather
@@ -3988,11 +4007,185 @@ extension CatalogStore {
         try await setPendingTrash(ids, batch: nil, carrying: [], operation: "clear")
     }
 
+    // MARK: - RAW versions (ADR 0089)
+
+    /// Keeps what `batch` does with its RAWs until its copies have settled. Written before the
+    /// first copy, so an import a crash ends still does it.
+    func beginRawVersionImport(_ batch: ImportBatchID, _ choice: RawVersionChoice) async throws {
+        try await database().write { db in try RawVersionSQL.beginImport(batch, choice, db: db) }
+        OtosLog.catalog.noticeOperation("rawVersions.import", phase: "begin", fields: [
+            "batch": "\(batch.unixMilliseconds)", "converts": choice.converts?.rawValue ?? "none", "keeps": choice.keeps.rawValue,
+        ])
+    }
+
+    /// Asks for the versions of every RAW `batch` brought in; returns how many it asked for.
+    func requestImportedRawVersions(_ batch: ImportBatchID) async throws -> Int {
+        let trashBatch = MediaTrashBatchID()
+        let count = try await database().write { db in
+            try RawVersionSQL.requestImported(batch, trashBatch: trashBatch, db: db)
+        }
+        OtosLog.catalog.noticeOperation("rawVersions.import", phase: "requested", fields: [
+            "batch": "\(batch.unixMilliseconds)", "trashBatch": "\(trashBatch.unixMilliseconds)", "raws": "\(count)",
+        ])
+        return count
+    }
+
+    /// Forgets what `batch` was to do with its RAWs: its files stay as they were copied.
+    func endRawVersionImport(_ batch: ImportBatchID) async throws {
+        try await database().write { db in try RawVersionSQL.endImport(batch, db: db) }
+    }
+
+    /// Asks for the versions of the RAWs whose import an earlier run, before `launch`, did not
+    /// finish: an import of this one still copying is not asked for early.
+    func requestInterruptedRawVersions(before launch: ImportBatchID) async throws -> Int {
+        try await ensureStartedForMutation()
+        let batches = try await database().write { db in try RawVersionSQL.openImports(before: launch, db: db) }
+        var count = 0
+        for batch in batches {
+            count += try await requestImportedRawVersions(batch)
+        }
+        return count
+    }
+
+    /// Asks for `choice` for each of `raws` a library holds, all under `trashBatch`.
+    func requestRawVersions(_ raws: [MediaAssetID], _ choice: RawVersionChoice, trashBatch: MediaTrashBatchID) async throws {
+        let keys = raws.compactMap { id in
+            roots[id.libraryRootPath].flatMap { state in
+                state.root.kind == .library ? AssetKey(rootID: state.rowID, path: id.relativePath) : nil
+            }
+        }
+        try await database().write { db in
+            for key in keys {
+                try RawVersionSQL.request(key, choice, trashBatch: trashBatch, db: db)
+            }
+        }
+        OtosLog.catalog.noticeOperation("rawVersions.request", phase: "finish", fields: [
+            "trashBatch": "\(trashBatch.unixMilliseconds)", "raws": "\(keys.count)",
+            "converts": choice.converts?.rawValue ?? "none", "keeps": choice.keeps.rawValue,
+        ])
+    }
+
+    /// Drops the requests of `importBatch`, or all of them when nil: their photos keep every
+    /// file. Returns the commands whose requests it dropped, each with its import.
+    func withdrawRawVersions(_ importBatch: ImportBatchID?) async throws -> [MediaTrashBatchID: ImportBatchID?] {
+        try await database().write { db in try RawVersionSQL.withdraw(importBatch, db: db) }
+    }
+
+    func rawVersionRequests(lane: CatalogReadLane) async throws -> [RawVersionRequest] {
+        let paths = roots.pathsByRowID
+        return try await reader(for: lane).readFreeingConnection { db in try RawVersionSQL.requests(rootPaths: paths, db: db) }
+    }
+
+    /// The shot `request` is about as the catalog holds it now.
+    func rawShot(for request: RawVersionRequest, lane: CatalogReadLane) async throws -> RequestedRawShot {
+        guard let rootID = roots[request.raw.libraryRootPath]?.rowID else { return .withdrawn }
+        return try await reader(for: lane).readFreeingConnection { db in
+            let key = AssetKey(rootID: rootID, path: request.raw.relativePath)
+            guard try RawVersionSQL.isOpen(key, trashBatch: request.trashBatch, db: db) else { return .withdrawn }
+            let shot = try RawVersionSQL.shot(of: key, root: request.raw.libraryRootPath, importBatch: request.importBatch, db: db)
+            return shot.map(RequestedRawShot.shot) ?? .none
+        }
+    }
+
+    /// The shots with a RAW among `ids`, whichever of their files were named, in the order named.
+    func managedRawShots(among ids: [MediaAssetID], lane: CatalogReadLane) async throws -> [ManagedRawShot] {
+        let libraries = roots.values.filter { $0.root.kind == .library }.reduce(into: [LibraryRootPath: Int64]()) {
+            $0[$1.root.path] = $1.rowID
+        }
+        return try await reader(for: lane).readFreeingConnection { db in
+            var folders: [LibraryRootPath: [String: [MediaRelativePath: RawShot]]] = [:]
+            var seen = Set<MediaAssetID>()
+            var managed: [ManagedRawShot] = []
+            for id in ids {
+                guard let rootID = libraries[id.libraryRootPath] else { continue }
+                let folder = id.relativePath.folder
+                let shots = try folders[id.libraryRootPath]?[folder] ?? RawVersionSQL.shots(
+                    inFolder: folder, rootID: rootID, root: id.libraryRootPath, importBatch: nil, db: db
+                )
+                folders[id.libraryRootPath, default: [:]][folder] = shots
+                let named = shots[id.relativePath] ?? shots.values.first { $0.camera.contains(id) || $0.conversions.contains(id) }
+                guard let shot = named, seen.insert(shot.raw).inserted else { continue }
+                let facts = try RawVersionSQL.rawFacts(AssetKey(rootID: rootID, path: shot.raw.relativePath), db: db)
+                managed.append(ManagedRawShot(shot: shot, hasEdit: facts.hasEdit, byteSize: facts.byteSize))
+            }
+            return managed
+        }
+    }
+
+    /// Writes the row of a conversion just published, whole: its file, its metadata, and what
+    /// it takes from its RAW, so the first publication that shows it shows one photo.
+    func landRawConversion(_ landed: LandedRawConversion, under lease: RootNamespaceMutationLease) async throws {
+        let root = landed.shot.raw.libraryRootPath
+        guard ownsNamespaceMutationLease(lease), let rootID = roots[root]?.rowID else {
+            throw CatalogStoreError.catalogUnavailable
+        }
+        let recipeJSON = try Self.editRecipeJSON(landed.recipe)
+        recordIndependentNamespaceMutation(root: root, scope: .file(landed.file.relativePath), fileAction: .upsert)
+        let upsert = try await database().write { db in
+            let upsert = try Self.upsertScannedFile(
+                landed.file,
+                libraryRootPath: root,
+                libraryRootID: rootID,
+                capabilities: Self.storedCapabilities(rootRowID: rootID, db: db),
+                db: db
+            )
+            try Self.writeConversionMetadata(landed, libraryRootID: rootID, db: db)
+            try RawVersionSQL.adoptConversion(
+                AssetKey(rootID: rootID, path: landed.file.relativePath),
+                of: AssetKey(rootID: rootID, path: landed.shot.raw.relativePath),
+                camera: landed.shot.camera.map { AssetKey(rootID: rootID, path: $0.relativePath) },
+                recipeJSON: recipeJSON,
+                db: db
+            )
+            return upsert
+        }
+        let conversion = MediaAssetID(libraryRootPath: root, relativePath: landed.file.relativePath)
+        localBytesAwaitingProducts.append(conversion)
+        _ = bumpNamespaceRevision(for: root)
+        notifyCatalogChanged(.changed(
+            CatalogChangedFacts.settledImport.union(upsert.facts).union(.faces),
+            rows: upsert == .moved ? .unnamed : .rows([conversion, landed.shot.raw])
+        ))
+        requestReconcile()
+    }
+
+    /// Ends `request`: hides `letGo` behind its Move to Trash, with the person's choice and tags
+    /// carried to `kept`, and drops the request, in one transaction, so a photo is either still
+    /// to be decided or decided whole. Returns the files it hid.
+    func settleRawVersions(
+        _ request: RawVersionRequest, lettingGo letGo: [MediaAssetID], keeping kept: MediaAssetID?
+    ) async throws -> [MediaAssetID] {
+        guard let rootID = roots[request.raw.libraryRootPath]?.rowID else { return [] }
+        let finish: @Sendable (Database) throws -> Void = { db in
+            if let kept {
+                let keptKey = AssetKey(rootID: rootID, path: kept.relativePath)
+                for id in letGo {
+                    let key = AssetKey(rootID: rootID, path: id.relativePath)
+                    try RawVersionSQL.copyPersonTags(from: key, to: keptKey, db: db)
+                    try RawVersionSQL.rememberLetGo(key, keeping: keptKey, db: db)
+                }
+            }
+            try RawVersionSQL.finishRequest(AssetKey(rootID: rootID, path: request.raw.relativePath), db: db)
+        }
+        guard let kept, !letGo.isEmpty else {
+            try await database().write(finish)
+            return []
+        }
+        return try await setPendingTrash(
+            letGo,
+            batch: request.trashBatch,
+            carrying: letGo.map { DuplicateCarry(from: $0, to: kept, work: .choice) },
+            operation: "rawVersions",
+            alongside: finish
+        )
+    }
+
     private func setPendingTrash(
         _ ids: [MediaAssetID],
         batch: MediaTrashBatchID?,
         carrying carries: [DuplicateCarry],
-        operation: String
+        operation: String,
+        alongside: @escaping @Sendable (Database) throws -> Void = { _ in }
     ) async throws -> [MediaAssetID] {
         var seen = Set<MediaAssetID>()
         let requested = ids.filter { seen.insert($0).inserted }
@@ -4027,10 +4220,12 @@ extension CatalogStore {
             let carried = try carries.filter { hidden.contains($0.from) && !hidden.contains($0.to) }.compactMap { carry in
                 try Self.carryWork(carry, rootIDs: rootIDs, db: db)
             }
+            try alongside(db)
             return (changed, carried)
         }
         if let batch, !carried.isEmpty {
-            carriedWorkByBatch[batch] = carried
+            // A batch can hide its files a photo at a time (`settleRawVersions`).
+            carriedWorkByBatch[batch, default: []] += carried
         }
         if !changed.isEmpty {
             // The rows it hid or showed, and the kept copies it carried work onto.
@@ -4380,20 +4575,27 @@ extension CatalogStore {
             return EditRecipeMutationResult(exists: false, previous: nil, saved: nil)
         }
         let json = try Self.editRecipeJSON(recipe)
-        let (result, held) = try await database().write { db -> (EditRecipeMutationResult, Bool) in
+        let (result, alsoChanged) = try await database().write { db -> (EditRecipeMutationResult, CatalogChangedFacts) in
             guard let row = try Row.fetchOne(
                 db,
                 sql: AssetRowSQL.editRecipeRowSQL,
                 arguments: AssetKey(rootID: rootID, path: id.relativePath).arguments
             ) else {
-                return (EditRecipeMutationResult(exists: false, previous: nil, saved: nil), false)
+                return (EditRecipeMutationResult(exists: false, previous: nil, saved: nil), [])
             }
             let previous = try Self.storedEditRecipe(json: row["edit_recipe_json"], revision: row["edit_revision"])
             guard (previous?.recipe ?? .neutral) != recipe else {
-                return (EditRecipeMutationResult(exists: true, previous: previous, saved: nil), false)
+                return (EditRecipeMutationResult(exists: true, previous: previous, saved: nil), [])
             }
+            var alsoChanged: CatalogChangedFacts = []
             // An edit is a copy's work, which the keeper rule weighs (ADR 0042).
-            let held = try DuplicatesHoldSQL.holds(libraryRootID: rootID, relativePath: id.relativePath.rawValue, db: db)
+            if try DuplicatesHoldSQL.holds(libraryRootID: rootID, relativePath: id.relativePath.rawValue, db: db) {
+                alsoChanged.insert(.duplicateFacts)
+            }
+            // An edit of a converted RAW decides which file shows its photo (ADR 0089).
+            if row["is_converted"] {
+                alsoChanged.insert(.stacks)
+            }
             let modified: Double? = row["content_modified_at_unix"]
             let isVideo = (row["best_kind"] as String?) == MediaKind.video.rawValue
             let productsStayCurrent = Self.videoProductsStayCurrent(
@@ -4418,10 +4620,10 @@ extension CatalogStore {
                 sourceSize: row["byte_size"],
                 sourceMTimeSeconds: modified.map { Int($0.rounded(.down)) },
                 isVideo: isVideo
-            ), held)
+            ), alsoChanged)
         }
         if result.saved != nil {
-            notifyCatalogChanged(.changed(held ? [.images, .faceTiles, .detail, .duplicateFacts] : [.images, .faceTiles, .detail], rows: .rows([id])))
+            notifyCatalogChanged(.changed(alsoChanged.union([.images, .faceTiles, .detail]), rows: .rows([id])))
         }
         OtosLog.catalog.noticeOperation("catalog.editRecipe", phase: "finish", fields: [
             "rootPath": id.libraryRootPath.rawValue,
@@ -5875,9 +6077,9 @@ extension CatalogStore {
     /// outcome says which, and names the holder the removal waits for.
     func removeLibrary(path: LibraryRootPath) async throws -> LibraryRemovalOutcome {
         try await ensureStartedForMutation()
-        // An attachment holds a root for a few writes, never for work the user waits on: the
-        // removal waits for it and then removes what the root has become.
-        while namespaceMutationLeases[path]?.owner == .sourceAttachment {
+        // An attachment holds a root for a few writes and a conversion for one file, never for
+        // work the user waits on: the removal waits and then removes what the root has become.
+        while let holder = namespaceMutationLeases[path]?.owner, holder == .sourceAttachment || holder == .rawConversion {
             await untilNamespaceMutationLeaseReleased(at: path)
         }
         guard let rootState = roots[path] else {
@@ -10570,6 +10772,15 @@ extension CatalogStore {
             ])
             return .rootNotRegistered
         }
+        // A conversion holds a root for one file's publication, never for work the user waits
+        // on, and has no user to refuse: whoever asks waits for it, and it waits for them.
+        while let holder = namespaceMutationLeases[rootPath]?.owner, holder == .rawConversion || owner == .rawConversion {
+            guard !Task.isCancelled else { return .busy(owner: holder) }
+            await untilNamespaceMutationLeaseReleased(at: rootPath)
+        }
+        guard roots[rootPath] != nil else {
+            return .rootNotRegistered
+        }
         if let current = namespaceMutationLeases[rootPath] {
             OtosLog.catalog.noticeOperation("namespaceMutation.lease", phase: "denied", fields: [
                 "reason": "busy",
@@ -10618,6 +10829,14 @@ extension CatalogStore {
     private func untilNamespaceMutationLeaseReleased(at rootPath: LibraryRootPath) async {
         guard namespaceMutationLeases[rootPath] != nil else { return }
         await withCheckedContinuation { namespaceLeaseReleaseWaiters[rootPath, default: []].append($0) }
+    }
+
+    /// Wakes every mutation waiting for a lease, so one whose task was cancelled ends its wait;
+    /// the others read the catalog again and go on waiting.
+    func wakeNamespaceLeaseWaiters() {
+        let waiting = namespaceLeaseReleaseWaiters.values.flatMap(\.self)
+        namespaceLeaseReleaseWaiters.removeAll()
+        waiting.forEach { $0.resume() }
     }
 
     func ownsNamespaceMutationLease(_ lease: RootNamespaceMutationLease) -> Bool {

@@ -596,8 +596,8 @@ signature is not handled it is `.unsupported` (definitive); otherwise it is
 | TIFF / RAW | ✅ | ✅ | ✅ | ✅ | — | EXIF date, GPS, camera, lens, exposure, orientation, dimensions, embedded previews; DNG, CR2, ARW, NEF, PEF, SRW recognised from IFD0 |
 | CR3 | ✅ | — | — | — | — | Recognised from its `crx ` brand as a still; metadata not yet parsed |
 | RAF, ORF, RW2 | ✅ | — | — | — | — | Recognised from their signature as stills; reported `.unsupported` |
-| JPEG (EXIF) | ✅ | ✅ | ✅ | ✅ | — | APP1 EXIF segment, exposure included; Apple MakerNote content, burst and capture request identifiers, gravity at capture |
-| HEIF / AVIF | ✅ | ✅ | ✅ | ✅ | — | Embedded EXIF item, exposure included; orientation from `irot`/`imir`; stored size from `ispe`; Apple MakerNote content, burst and capture request identifiers, gravity at capture |
+| JPEG (EXIF) | ✅ | ✅ | ✅ | ✅ | — | APP1 EXIF segment, exposure included; Apple MakerNote content, burst and capture request identifiers, gravity at capture; the mark of a still Otos converted from a RAW (TIFF Software) |
+| HEIF / AVIF | ✅ | ✅ | ✅ | ✅ | — | Embedded EXIF item, exposure included; orientation from `irot`/`imir`; stored size from `ispe`; Apple MakerNote content, burst and capture request identifiers, gravity at capture; the mark of a still Otos converted from a RAW (TIFF Software) |
 | PNG | ✅ | ✅ | ✅ | ✅ | — | Size from `IHDR`; Exif from an `eXIf` chunk before `IDAT` (one after it is not read: the specification forbids it, and reaching it means walking the image data) |
 | WebP | ✅ | ✅ | ✅ | ✅ | — | Size from the `VP8X` canvas or the `VP8 `/`VP8L` bitstream header; Exif from the `EXIF` chunk |
 | GIF | ✅ | — | — | — | — | Logical screen size; GIF has no standard capture date |

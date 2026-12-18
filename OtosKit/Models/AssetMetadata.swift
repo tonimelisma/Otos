@@ -37,6 +37,9 @@ nonisolated struct AssetMetadata: Codable, Equatable {
     /// Apple's capture request identifier, shared by the files one shutter press made: the
     /// original and the copies Photos rendered from it (MediaMetadata, ADR 0052).
     var captureRequestIdentifier: String?
+    /// True for a still that says Otos converted it from a RAW (MediaMetadata, ADR 0089), nil
+    /// for every other: a record stored before the reader looked holds no answer either.
+    var isRawConversion: Bool?
     /// A camera burst frame's number in its continuous-shooting sequence, 1 for the first
     /// (MediaMetadata); nil for a single shot.
     var continuousShootingFrame: Int?
@@ -72,6 +75,7 @@ nonisolated struct AssetMetadata: Codable, Equatable {
         contentIdentifier: String? = nil,
         burstIdentifier: String? = nil,
         captureRequestIdentifier: String? = nil,
+        isRawConversion: Bool? = nil,
         continuousShootingFrame: Int? = nil,
         exposure: ExposureRecord? = nil,
         logEncoding: LogEncodingRecord? = nil,
@@ -96,6 +100,7 @@ nonisolated struct AssetMetadata: Codable, Equatable {
         self.contentIdentifier = contentIdentifier
         self.burstIdentifier = burstIdentifier
         self.captureRequestIdentifier = captureRequestIdentifier
+        self.isRawConversion = isRawConversion
         self.continuousShootingFrame = continuousShootingFrame
         self.exposure = exposure
         self.logEncoding = logEncoding

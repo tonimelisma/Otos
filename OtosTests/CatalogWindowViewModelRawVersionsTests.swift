@@ -1,0 +1,142 @@
+import Foundation
+@testable import OtosKit
+import Testing
+
+/// Photo ▸ Manage RAW Versions… (ADR 0089): what its sheet says it will do, and that what it
+/// did is one undo of the window's. Each test's Trash is a folder it owns (ADR 0020).
+@MainActor
+@Suite(.testScope)
+struct CatalogWindowViewModelRawVersionsTests {
+    private static let root = LibraryRootPath(rawValue: "/lib")
+
+    private static func id(_ path: String) -> MediaAssetID {
+        MediaAssetID(libraryRootPath: root, relativePath: MediaRelativePath(rawValue: path))
+    }
+
+    /// Two shots: one the camera also wrote a JPEG of, whose RAW holds an edit, and a RAW alone.
+    private static func sheet(download: Int64 = 0) -> RawVersionSheet {
+        RawVersionSheet(
+            shots: [
+                ManagedRawShot(shot: RawShot(raw: id("1.ARW"), camera: [id("1.JPG")]), hasEdit: true, byteSize: 10),
+                ManagedRawShot(shot: RawShot(raw: id("2.ARW")), hasEdit: false, byteSize: 10),
+            ],
+            download: PartialByteCount(knownBytes: download, unknownCount: 0),
+            format: .heif
+        )
+    }
+
+    // Validates: APP-117
+    @Test func theSheetSaysWhatItWillDoBeforeItDoesIt() {
+        var sheet = Self.sheet()
+        #expect(sheet.title == "Manage RAW Versions of 2 Photos")
+        #expect(sheet.summary.sentence == "Convert 2 photos.")
+        #expect(sheet.actionTitle == "Convert")
+
+        sheet.keeps = .processed
+        #expect(sheet.summary.sentence == "Convert 2 photos. Move 2 RAWs and 1 camera file to the Trash.")
+        #expect(sheet.warnings.isEmpty, "the conversion shows the edit")
+
+        sheet.converts = false
+        #expect(sheet.summary.sentence == "Move 1 RAW to the Trash.")
+        #expect(sheet.actionTitle == "Move to Trash")
+        #expect(sheet.changed.map(\.raw) == [Self.id("1.ARW")])
+        #expect(sheet.warnings == ["The edits of 1 photo are on its RAW and go to the Trash with it."])
+
+        sheet.keeps = .all
+        #expect(sheet.summary.sentence == "Nothing to change.")
+        #expect(sheet.changed.isEmpty)
+    }
+
+    // Validates: APP-118
+    @Test func theSheetSaysWhenRawsAreDownloadedFirst() {
+        #expect(Self.sheet(download: 2_300_000_000).warnings == ["2.3 GB of RAWs is downloaded first."])
+        #expect(Self.sheet(download: 50_000_000).warnings.isEmpty)
+        var sheet = Self.sheet(download: 2_300_000_000)
+        sheet.converts = false
+        #expect(sheet.warnings.isEmpty, "nothing is asked for, so nothing is downloaded")
+    }
+
+    // Validates: APP-118
+    /// The command reaches the shots behind the photos chosen, moves what is not kept to the
+    /// Trash it was given, and one undo brings it back.
+    @Test func whatTheCommandMovedIsOneUndo() async throws {
+        let folder = try makeTestDirectory(), trash = try makeTestDirectory()
+        for name in ["DSC1.ARW", "DSC1.JPG", "DSC2.ARW", "P.JPG"] {
+            try writeCatalogStoreFile(folder.appending(path: name), contents: name)
+        }
+        let store = makeTestStore(location: .inMemory, scanCadence: .milliseconds(5))
+        try await store.addLibrary(url: folder)
+        _ = try await waitForCatalogStoreState(store) { !$0.isScanning && $0.testAssets.count == 4 }
+        let root = try CatalogPath.normalizedExistingDirectoryPath(for: folder)
+        let ids = ["DSC1.JPG", "DSC1.ARW", "DSC2.ARW", "P.JPG"].map {
+            MediaAssetID(libraryRootPath: root, relativePath: MediaRelativePath(rawValue: $0))
+        }
+        let model = CatalogWindowViewModel(
+            catalogStore: store, startsStallMonitor: false, startsEnrichment: false, startsSourceMonitoring: false,
+            preferencesDomain: .suite(UUID().uuidString), volumeCapacity: ampleVolumeCapacity, trashFiles: .folder(trash)
+        )
+        model.applyState(CatalogWindowState(
+            title: "Library",
+            libraries: [CatalogLibraryState(root: LibraryRoot(path: root), availability: .available, activity: .idle)],
+            removableSources: [],
+            mediaGrid: CatalogMediaGridState(scope: .library(root), orderedAssetIDs: ids),
+            filterOptions: .empty, resolvedSidebarSelection: .library(root), mediaEmptyState: .noMedia, deviceConnectionBanner: nil
+        ))
+        model.startMediaTrash()
+        model.startRawVersions()
+
+        model.selectAssets([ids[3]])
+        #expect(!model.canManageRawVersions, "a photo without a RAW")
+        model.selectAll()
+        #expect(model.canManageRawVersions)
+        model.beginManagingRawVersions()
+        try await waitUntil { model.rawVersionSheet != nil }
+        var sheet = try #require(model.rawVersionSheet)
+        #expect(sheet.shots.map(\.shot.raw.relativePath.rawValue) == ["DSC1.ARW", "DSC2.ARW"])
+        sheet.converts = false
+        sheet.keeps = .processed
+        model.setRawVersionSheet(sheet)
+        model.confirmRawVersions()
+
+        let raw = ids[1].fileURL.path
+        try await waitUntil { !FileManager.default.fileExists(atPath: raw) }
+        try await waitUntil { model.undoMenuState.canUndo }
+        let trashed = try FileManager.default.contentsOfDirectory(atPath: trash.path)
+        #expect(trashed.count == 1 && trashed[0].hasSuffix("DSC1.ARW"))
+        #expect(FileManager.default.fileExists(atPath: ids[2].fileURL.path), "a RAW that is the only version stays")
+        model.undoLastChange()
+        try await waitUntil { FileManager.default.fileExists(atPath: raw) }
+        #expect(model.rawVersionReport == nil)
+        await model.rawVersionCoordinator.shutdown()
+        await store.shutdown()
+    }
+
+    // Validates: APP-118
+    /// Show Photos selects the tiles on screen: a RAW behind its JPEG by the JPEG, and nothing
+    /// for a photo another scope shows.
+    @Test func showPhotosSelectsTheTilesTheScopeShows() {
+        let model = CatalogWindowViewModel(
+            catalogStore: makeTestStore(location: .inMemory), startsStallMonitor: false, startsEnrichment: false,
+            startsSourceMonitoring: false, preferencesDomain: .suite(UUID().uuidString),
+            volumeCapacity: ampleVolumeCapacity, trashFiles: .refusing
+        )
+        let raw = Self.id("1.ARW"), jpeg = Self.id("1.JPG"), alone = Self.id("2.ARW")
+        model.applyState(CatalogWindowState(
+            title: "Library",
+            libraries: [CatalogLibraryState(root: LibraryRoot(path: Self.root), availability: .available, activity: .idle)],
+            removableSources: [],
+            mediaGrid: CatalogMediaGridState(
+                descriptor: CatalogQueryDescriptor(scope: .library(Self.root)), orderedAssetIDs: [jpeg, alone],
+                stacks: CatalogGridStacks(tiles: [:], shownForHiddenMember: [raw: jpeg])
+            ),
+            filterOptions: .empty, resolvedSidebarSelection: .library(Self.root), mediaEmptyState: .noMedia,
+            deviceConnectionBanner: nil
+        ))
+        model.rawVersionReport = RawVersionReport(failures: [raw: .undecodable, Self.id("other/9.ARW"): .undecodable])
+        model.showRawVersionFailures()
+        #expect(model.gridSelection.selection == [jpeg])
+        #expect(model.rawVersionReport == nil)
+        model.rawVersionReport = RawVersionReport(failures: [Self.id("other/9.ARW"): .undecodable])
+        #expect(model.shownRawVersionFailures.isEmpty, "the alert offers OK alone")
+    }
+}

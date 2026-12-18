@@ -711,6 +711,11 @@ extension CatalogStore {
                 try db.execute(sql: statement)
             }
         }
+        register(CatalogSchema.rawConversionMigrationIdentifier) { db in
+            for statement in CatalogSchema.rawConversionStatements {
+                try db.execute(sql: statement)
+            }
+        }
         return migrator
     }
 
@@ -1653,6 +1658,19 @@ extension CatalogStore {
         )
     }
 
+    /// Writes what was read from a conversion's own bytes (ADR 0089), as enrichment would.
+    static func writeConversionMetadata(_ landed: LandedRawConversion, libraryRootID: Int64, db: Database) throws {
+        guard let size = landed.file.byteSize, let modified = landed.file.contentModifiedAt else {
+            throw CatalogStoreError.catalogUnavailable
+        }
+        try writeMetadata(
+            landed.metadata,
+            stamp: (size, Int(modified.timeIntervalSince1970.rounded(.down))),
+            row: (libraryRootID, landed.file.relativePath),
+            db: db
+        )
+    }
+
     /// Writes a metadata record and every column derived from it: the stored record, the
     /// `ts_*` instants, the kind and format, the duration, the capture wall and the content
     /// identifier a Live Photo pairs on (ADR 0041). Enrichment
@@ -1712,6 +1730,7 @@ extension CatalogStore {
                 metadata.contentIdentifier,
                 metadata.burstIdentifier,
                 metadata.captureRequestIdentifier,
+                metadata.isRawConversion ?? false,
             ]
                 + AssetKey(rootID: libraryRootID, path: relativePath).arguments
         )

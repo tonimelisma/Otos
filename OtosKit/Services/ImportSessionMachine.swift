@@ -232,6 +232,16 @@ nonisolated struct ImportSessionMachine {
         /// `false` only by a new attachment, never by an incidental re-plan.
         var isDestinationExplicit: Bool
         var preferences: ImportPreferences
+
+        /// Settings changed while the source is attached: it follows them, but for the two
+        /// choices its own bar offers, which stay as they stand there.
+        mutating func adopt(_ changed: ImportPreferences) {
+            let own = preferences
+            preferences = changed
+            preferences.deleteSourceAfterImport = own.deleteSourceAfterImport
+            preferences.autoEjectAfterImport = own.autoEjectAfterImport
+        }
+
         var phase: SourcePhase
         /// Plan requests ever made for this session, and the count the last build taken
         /// up started from. `planRequested != planCovered` is "a plan is owed". Only
@@ -335,6 +345,7 @@ nonisolated struct ImportSessionMachine {
         let sourceKind: LibraryRootKind
         let sourceDeviceIdentity: DeviceIdentity?
         let deleteSourceRequested: Bool
+        let rawVersions: RawVersionChoice
         let runID: String
     }
 
@@ -369,7 +380,7 @@ nonisolated struct ImportSessionMachine {
         case catalogChanged
         case batchAssetCountRead(ImportBatchID, count: Int?)
         case destinationPicked(LibraryRootPath, source: LibraryRootPath)
-        case preferencesChanged
+        case preferencesChanged(ImportPreferences)
         case sessionPreferencesChanged(ImportPreferences, source: LibraryRootPath)
         case importQueued(source: LibraryRootPath)
         case cancelRequested(source: LibraryRootPath)
@@ -485,8 +496,9 @@ nonisolated struct ImportSessionMachine {
             confirmBatchAssetCount(batch, count: count, into: &effects)
         case let .destinationPicked(destination, source):
             pickDestination(destination, for: source, into: &effects)
-        case .preferencesChanged:
+        case let .preferencesChanged(changed):
             for source in Array(sessions.keys) {
+                sessions[source]?.adopt(changed)
                 sessions[source]?.requestPlan()
                 takeUpBuild(source, into: &effects)
             }
@@ -1501,6 +1513,7 @@ nonisolated struct ImportSessionMachine {
             sourceKind: sourceState.root.kind,
             sourceDeviceIdentity: sourceState.root.deviceIdentity,
             deleteSourceRequested: prefs.deleteSourceAfterImport,
+            rawVersions: prefs.rawVersions,
             runID: runID
         )))
     }

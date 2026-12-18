@@ -67,6 +67,9 @@ public struct MediaMetadataResult: Equatable, Sendable {
     /// from a still's Exif. `nil` when the file records none of it, as a movie, a screenshot
     /// or an exported still without Exif does.
     public let exposure: Exposure?
+    /// Whether the still says it was converted from a RAW by Otos: its TIFF `Software` tag is
+    /// ``RawConversionMark/software``. `false` for every other file, whatever its name.
+    public let isRawConversion: Bool
 
     public init(
         outcome: ReadOutcome,
@@ -83,7 +86,8 @@ public struct MediaMetadataResult: Equatable, Sendable {
         captureRequestIdentifier: String? = nil,
         continuousShootingFrame: Int? = nil,
         levelingTurnDegrees: Double? = nil,
-        exposure: Exposure? = nil
+        exposure: Exposure? = nil,
+        isRawConversion: Bool = false
     ) {
         self.outcome = outcome
         self.format = format
@@ -100,6 +104,7 @@ public struct MediaMetadataResult: Equatable, Sendable {
         self.continuousShootingFrame = continuousShootingFrame
         self.levelingTurnDegrees = levelingTurnDegrees
         self.exposure = exposure
+        self.isRawConversion = isRawConversion
     }
 }
 
@@ -195,7 +200,8 @@ extension MediaMetadataResult {
                 lensModel: parsed.camera?.lensModel,
                 orientation: parsed.camera?.orientation
             ),
-            exposure: ExposureEvidence.exposure(in: parsed.findings)
+            exposure: ExposureEvidence.exposure(in: parsed.findings),
+            isRawConversion: RawConversionMark.isPresent(in: parsed.findings)
         )
     }
 }

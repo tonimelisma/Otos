@@ -1181,6 +1181,9 @@ nonisolated enum PhotoStackSQL {
     /// and presence a candidate read tests (v91).
     static let captureRequestIndexName = "idx_media_asset_capture_request"
 
+    /// The files Otos converted from RAWs, by root and folder (v97, ADR 0089).
+    static let conversionIndexName = "idx_media_asset_raw_conversion"
+
     /// What joins a row's still to a stack beyond its folder (ADR 0052): the burst and the
     /// capture request it carries; a video carries neither. A narrow read's stacks are built
     /// from its rows (`build(rootPaths:holding:pairing:db:)`), so every read of rows that are
@@ -1407,6 +1410,7 @@ nonisolated enum PhotoStackSQL {
     private enum Column: Int {
         case libraryRootID, relativePath, bestKind, nameKey, keyChosenAt
         case burstIdentifier, captureLocal, choice, burstKeyChosenAt, captureRequestIdentifier
+        case isRawConversion, editedSinceConversion
     }
 
     static func fetchCandidates(rootIDs: [Int64], db: Database) throws -> Candidates {
@@ -1441,7 +1445,9 @@ nonisolated enum PhotoStackSQL {
                 // The column's CHECK admits only the three choices.
                 choice: MediaChoice(rawValue: choice) ?? .default,
                 keyChosenAtUnixMs: row[Column.keyChosenAt.rawValue],
-                burstKeyChosenAtUnixMs: row[Column.burstKeyChosenAt.rawValue]
+                burstKeyChosenAtUnixMs: row[Column.burstKeyChosenAt.rawValue],
+                isRawConversion: row[Column.isRawConversion.rawValue],
+                editedSinceConversion: row[Column.editedSinceConversion.rawValue]
             )))
         }
         let count = read.count
@@ -1463,12 +1469,33 @@ nonisolated enum PhotoStackSQL {
         return Candidates(byRoot: byRoot, count: count, readDuration: ContinuousClock.now - start)
     }
 
+    /// The present stills of one folder, or with `importBatch` those of them that import
+    /// brought in, through `idx_media_asset_stack_candidate`. `parent_path` ends in the slash
+    /// that `folder` leaves out.
+    static func folderCandidates(
+        rootID: Int64, folder: String, importBatch: ImportBatchID?, db: Database
+    ) throws -> [PhotoStackCandidate] {
+        let query = SQLQuery(
+            sql: """
+            SELECT \(candidateColumns)
+            FROM media_asset AS still INDEXED BY idx_media_asset_stack_candidate
+            WHERE still.library_root_id = ?1 AND still.best_kind IN ('raw', 'image') AND still.parent_path = ?2
+              AND (?3 IS NULL OR still.import_batch_unix_ms = ?3)
+              AND \(CatalogVisibilitySQL.isPresent("still"))
+            """,
+            arguments: [rootID, folder.isEmpty ? "" : folder + "/", importBatch?.unixMilliseconds]
+        )
+        return try fetchCandidates(query: query, start: .now, db: db).byRoot[rootID] ?? []
+    }
+
     /// The columns every candidate read selects from `still`, in `Column`'s order.
     private static let candidateColumns = """
     still.library_root_id, still.relative_path, still.best_kind, still.relative_path_key,
                still.stack_key_chosen_at_unix_ms, still.burst_identifier,
                still.best_capture_local, still.media_choice, still.burst_key_chosen_at_unix_ms,
-               still.capture_request_identifier
+               still.capture_request_identifier, still.is_raw_conversion,
+               (still.converted_recipe_json IS NOT NULL AND \(EditSQL.isAuthored("still."))
+                AND still.converted_recipe_json <> still.edit_recipe_json)
     """
 
     /// Whether the folder `folder` names (an alias with `library_root_id` and `parent_path`)
@@ -1491,23 +1518,31 @@ nonisolated enum PhotoStackSQL {
         """
     }
 
-    /// Whether `folder` holds a present RAW, one seek of `idx_media_asset_stack_candidate`.
-    private static func holdsRaw(_ folder: String) -> String {
+    /// Whether `folder` holds a present RAW or a present conversion of one, which keeps its
+    /// photo together after the RAW is gone: one seek of `idx_media_asset_stack_candidate`, and
+    /// one of `idx_media_asset_raw_conversion` in a folder without a RAW.
+    private static func holdsRawOrConversion(_ folder: String) -> String {
         """
-        EXISTS (
+        (EXISTS (
                 SELECT 1 FROM media_asset AS raw INDEXED BY idx_media_asset_stack_candidate
                 WHERE raw.library_root_id = \(folder).library_root_id
                   AND raw.best_kind = 'raw'
                   AND raw.parent_path = \(folder).parent_path
                   AND \(CatalogVisibilitySQL.isPresent("raw"))
-            )
+            ) OR EXISTS (
+                SELECT 1 FROM media_asset AS conversion INDEXED BY idx_media_asset_raw_conversion
+                WHERE conversion.library_root_id = \(folder).library_root_id
+                  AND conversion.parent_path = \(folder).parent_path
+                  AND conversion.is_raw_conversion = 1
+                  AND \(CatalogVisibilitySQL.isPresent("conversion"))
+            ))
         """
     }
 
     /// Whether `folder` can hold a pair (ADR 0052): a present RAW and another present still.
     /// The one test of a pairing folder every candidate read applies.
     private static func canHoldPair(_ folder: String) -> String {
-        "\(holdsRaw(folder)) AND \(holdsTwoStills(folder))"
+        "\(holdsRawOrConversion(folder)) AND \(holdsTwoStills(folder))"
     }
 
     /// The present stills carrying the capture request `request` names (an alias with
@@ -1524,7 +1559,7 @@ nonisolated enum PhotoStackSQL {
     }
 
     /// The candidates' read: the folders that can hold a pair (`canHoldPair`) — the distinct
-    /// folders holding a present RAW, each kept when it holds another present still — then
+    /// folders holding a present RAW or a conversion of one, each kept when it holds another present still — then
     /// each such folder's present stills, all through `idx_media_asset_stack_candidate` (root,
     /// kind, folder); every present still carrying a burst identifier in any other folder,
     /// through `idx_media_asset_burst` by name: the planner otherwise picks the primary key
@@ -1543,6 +1578,10 @@ nonisolated enum PhotoStackSQL {
             WITH raw_folder AS MATERIALIZED (
                 SELECT DISTINCT library_root_id, parent_path FROM media_asset INDEXED BY idx_media_asset_stack_candidate
                 WHERE library_root_id IN (\(placeholders)) AND best_kind = 'raw'
+                  AND \(CatalogVisibilitySQL.isPresent("media_asset"))
+                UNION
+                SELECT library_root_id, parent_path FROM media_asset INDEXED BY idx_media_asset_raw_conversion
+                WHERE library_root_id IN (\(placeholders)) AND is_raw_conversion = 1
                   AND \(CatalogVisibilitySQL.isPresent("media_asset"))
             ),
             pairing_folder AS MATERIALIZED (
@@ -1578,7 +1617,7 @@ nonisolated enum PhotoStackSQL {
               AND still.burst_identifier IS NULL
               AND NOT (\(canHoldPair("still")))
             """,
-            arguments: StatementArguments(rootIDs + rootIDs + rootIDs)
+            arguments: StatementArguments(rootIDs + rootIDs + rootIDs + rootIDs)
         )
     }
 

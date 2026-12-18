@@ -365,6 +365,8 @@ nonisolated enum ImportBarPresentation {
             presentation: presentation
         ) {
             .plain(advisory)
+        } else if let versions = rawVersionsLine(summary: summary, choice: preferences.rawVersions) {
+            .plain(versions)
         } else if let already = alreadyInLibraryLine(skipCount: summary.skipCount, destinationName: skippedPlace) {
             .plain(already)
         } else {
@@ -380,6 +382,30 @@ nonisolated enum ImportBarPresentation {
             primaryEnabled: true,
             eraseConfirmationProvenClean: false
         )
+    }
+
+    /// What Settings has the import do with the RAWs it brings, or nil when it does nothing to
+    /// this card's (ADR 0089). It outranks the already-in-library clause because it changes what
+    /// the click will do.
+    private static func rawVersionsLine(summary: MediaOperationPlanTotals, choice: RawVersionChoice) -> String? {
+        let raws = summary.rawCount, pairs = summary.pairedRawCount
+        func photos(_ count: Int) -> String {
+            "\(count) \(count == 1 ? "photo" : "photos")"
+        }
+        guard choice.converts != nil else {
+            switch choice.keeps {
+            case .raw where pairs > 0: return "Keeps only the RAW of \(photos(pairs))"
+            case .processed where pairs > 0: return "Keeps only the JPEG or HEIF of \(photos(pairs))"
+            case .all, .raw, .processed: return nil
+            }
+        }
+        guard raws > 0 else { return nil }
+        let converts = "Converts \(raws) RAW \(raws == 1 ? "photo" : "photos")"
+        switch choice.keeps {
+        case .raw where pairs > 0: return "\(converts), leaves out the camera’s JPEG or HEIF"
+        case .processed: return "\(converts), keeps only the converted \(raws == 1 ? "version" : "versions")"
+        case .all, .raw: return converts
+        }
     }
 
     /// State C's one line about room: shown only when the plan's bytes plus

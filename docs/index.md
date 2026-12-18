@@ -131,6 +131,7 @@ Reversal plan).
 | [0086](adr/0086-a-failed-copy-is-finished-by-its-own-import.md) | A Failed Copy Is Finished By Its Own Import |
 | [0087](adr/0087-hdr-photos-as-an-iphone-makes-them.md) | HDR photos as an iPhone makes them: the SDR picture and a gain map, RAWs in the iPhone's look |
 | [0088](adr/0088-two-autos-for-raw-photos.md) | Two Autos for RAW photos: Normal, and Vivid, learned from a camera's own pictures, in new sliders |
+| [0089](adr/0089-raw-versions-converted-and-kept-as-chosen.md) | RAW versions: converted to HEIF or JPEG on import or on command, and kept as the person chooses |
 
 ## Research
 

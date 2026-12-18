@@ -8,6 +8,10 @@ ALLOWLIST=(
   # User-commanded export: new files into the folder the person chose, written in the
   # system scratch folder and published without overwriting (ADR 0038).
   "OtosKit/Services/MediaExporter.swift"
+  # A RAW's conversion the person asked for: written in a scratch folder and published beside
+  # the RAW without overwriting. Its removeItem takes away only that scratch folder, and a file
+  # it published itself a moment ago that did not read back (ADR 0089).
+  "OtosKit/Services/RawVersionCoordinator.swift"
   # User-commanded Help ▸ Export Diagnostics…: one new folder into the folder the person
   # chose, staged in the system scratch folder and published without replacing (ADR 0060).
   "OtosKit/Services/DiagnosticsExport.swift"

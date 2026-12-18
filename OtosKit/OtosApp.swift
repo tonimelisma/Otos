@@ -434,6 +434,10 @@ public struct OtosApp: App {
                 .keyboardShortcut("-", modifiers: [])
                 .disabled(!catalogViewModel.editSession.canNudgeEditControl)
                 Divider()
+                Button("Manage RAW Versions…") {
+                    catalogViewModel.beginManagingRawVersions()
+                }
+                .disabled(!catalogViewModel.canManageRawVersions)
                 Button("Move to Trash", role: .destructive) {
                     catalogViewModel.moveTargetedMediaToTrash()
                 }

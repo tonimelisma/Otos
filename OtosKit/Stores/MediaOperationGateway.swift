@@ -20,7 +20,7 @@ nonisolated enum MediaOperationGateway {
             sql: """
             SELECT relative_path, kind, content_type_identifier, byte_size,
                    content_modified_at_unix, capture_wall_compact, capture_wall_precision,
-                   metadata_source_size, metadata_source_mtime,
+                   metadata_source_size, metadata_source_mtime, is_raw_conversion,
                    NOT (\(settledPredicate)) AS naming_settled,
                    \(LivePhotoSQL.stillPath(ofMotion: "media_asset")) AS live_photo_still_path,
                    (metadata_source_size IS NOT NULL
@@ -85,7 +85,8 @@ nonisolated enum MediaOperationGateway {
                 companions: companionsByPrimary[relative.rawValue] ?? [],
                 contentTypeIdentifier: row["content_type_identifier"],
                 livePhotoStillPath: (row["live_photo_still_path"] as String?).map(MediaRelativePath.init(rawValue:)),
-                contentHash: (row["current_content_sha1"] as Data?).flatMap(ContentDigest.init(data:))
+                contentHash: (row["current_content_sha1"] as Data?).flatMap(ContentDigest.init(data:)),
+                isRawConversion: (row["is_raw_conversion"] as Bool?) ?? false
             )
         }
     }

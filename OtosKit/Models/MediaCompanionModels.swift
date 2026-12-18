@@ -141,12 +141,26 @@ nonisolated struct ImportPreferences: Equatable, Sendable {
     static let autoEjectAfterImportKey = "import.autoEjectAfterImport"
     static let destinationFolderPolicyKey = "import.destinationFolderPolicy"
     static let destinationNamePolicyKey = "import.destinationNamePolicy"
+    static let convertsRawKey = "import.convertsRaw"
+    static let rawConversionFormatKey = "import.rawConversionFormat"
+    static let keptVersionsKey = "import.keptVersions"
 
     var importSidecarFiles: Bool
     var deleteSourceAfterImport: Bool
     var autoEjectAfterImport: Bool
     var destinationFolderPolicy: DestinationFolderPolicy
     var destinationNamePolicy: DestinationNamePolicy
+    /// Whether an import converts its RAWs (ADR 0089).
+    var convertsRaw = false
+    /// What it converts them to, kept while it converts none.
+    var rawConversionFormat = RAWHandOffFormat.heif
+    /// Which versions of a photo with more than one it keeps.
+    var keptVersions = KeptVersions.all
+
+    /// What an import does with the RAWs it brings in.
+    var rawVersions: RawVersionChoice {
+        RawVersionChoice(converts: convertsRaw ? rawConversionFormat : nil, keeps: keptVersions)
+    }
 
     static let `default` = ImportPreferences(
         importSidecarFiles: true,
@@ -191,7 +205,13 @@ nonisolated enum ImportPreferencesStore {
             destinationNamePolicy: DestinationNamePolicy(
                 rawValue: defaults.string(forKey: ImportPreferences.destinationNamePolicyKey)
                     ?? ImportPreferences.default.destinationNamePolicy.rawValue
-            ) ?? ImportPreferences.default.destinationNamePolicy
+            ) ?? ImportPreferences.default.destinationNamePolicy,
+            convertsRaw: defaults.object(forKey: ImportPreferences.convertsRawKey) as? Bool
+                ?? ImportPreferences.default.convertsRaw,
+            rawConversionFormat: defaults.string(forKey: ImportPreferences.rawConversionFormatKey)
+                .flatMap(RAWHandOffFormat.init) ?? ImportPreferences.default.rawConversionFormat,
+            keptVersions: defaults.string(forKey: ImportPreferences.keptVersionsKey)
+                .flatMap(KeptVersions.init) ?? ImportPreferences.default.keptVersions
         )
     }
 
@@ -201,5 +221,8 @@ nonisolated enum ImportPreferencesStore {
         defaults.set(preferences.autoEjectAfterImport, forKey: ImportPreferences.autoEjectAfterImportKey)
         defaults.set(preferences.destinationFolderPolicy.rawValue, forKey: ImportPreferences.destinationFolderPolicyKey)
         defaults.set(preferences.destinationNamePolicy.rawValue, forKey: ImportPreferences.destinationNamePolicyKey)
+        defaults.set(preferences.convertsRaw, forKey: ImportPreferences.convertsRawKey)
+        defaults.set(preferences.rawConversionFormat.rawValue, forKey: ImportPreferences.rawConversionFormatKey)
+        defaults.set(preferences.keptVersions.rawValue, forKey: ImportPreferences.keptVersionsKey)
     }
 }

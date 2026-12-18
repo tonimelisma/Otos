@@ -62,6 +62,7 @@ extension CatalogWindowViewModel {
             store: store,
             preferencesDomain: preferencesDomain,
             volumeCapacity: volumeCapacity,
+            rawVersions: rawVersionCoordinator,
             cameraImport: cameraImport,
             materializationRequester: materializationCoordinator,
             // One eject, one path: the same intent the sidebar's eject control

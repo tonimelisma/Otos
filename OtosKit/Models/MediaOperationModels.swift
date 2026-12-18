@@ -102,6 +102,8 @@ nonisolated struct PlanningFileFacts: Equatable, Sendable, Identifiable {
     /// The source's digest, present only while it is current for `byteSize` and
     /// `contentModifiedAt` (ADR 0018). The import compares the staged copy's digest with it.
     let contentHash: ContentDigest?
+    /// Whether the file is a photo Otos converted from a RAW: it names with that RAW (ADR 0089).
+    let isRawConversion: Bool
 
     init(
         id: MediaAssetID,
@@ -118,7 +120,8 @@ nonisolated struct PlanningFileFacts: Equatable, Sendable, Identifiable {
         companions: [MediaCompanion],
         contentTypeIdentifier: String? = nil,
         livePhotoStillPath: MediaRelativePath? = nil,
-        contentHash: ContentDigest? = nil
+        contentHash: ContentDigest? = nil,
+        isRawConversion: Bool = false
     ) {
         self.id = id
         self.sourceURL = sourceURL
@@ -135,6 +138,17 @@ nonisolated struct PlanningFileFacts: Equatable, Sendable, Identifiable {
         self.companions = companions
         self.livePhotoStillPath = livePhotoStillPath
         self.contentHash = contentHash
+        self.isRawConversion = isRawConversion
+    }
+
+    /// The file as an import recognizes it again, or nil while its size or date is unknown.
+    var importedIdentity: ImportedFileIdentity? {
+        guard let byteSize, let contentModifiedAt else { return nil }
+        return ImportedFileIdentity(
+            relativePath: relativePath,
+            byteSize: byteSize,
+            modifiedAtSeconds: Int64(contentModifiedAt.timeIntervalSince1970)
+        )
     }
 
     /// Best planning date: embedded capture wall when present, else source mtime.
@@ -179,6 +193,9 @@ nonisolated enum MediaOperationDisposition: Equatable, Sendable {
     /// A library already holds this item's bytes (its current digest matches a library
     /// row's, ADR 0018), wherever and under whatever name, so it is not copied again.
     case skipInLibrary(library: LibraryRootPath)
+    /// An earlier import brought this file in and let it go, because the user keeps another
+    /// version of its photo, which the library still holds (ADR 0089).
+    case skipLetGo
     case excluded(ExclusionReason)
     case blocked(MediaOperationBlockReason)
 }
@@ -345,7 +362,8 @@ final nonisolated class VolumeCapacityHold: Sendable {
         self.refresh = refresh
     }
 
-    /// The figure for `url`'s volume: the held calculation less what the volume's free count
+    /// The figure for `url`'s volume, never less than the bytes free when it was calculated:
+    /// the held calculation less what the volume's free count
     /// has lost since, or a new calculation once the held one is `refresh` old. A volume
     /// `statfs` cannot read is asked directly every time; nil when it does not answer.
     func available(onVolumeOf url: URL) -> Int64? {
@@ -359,9 +377,13 @@ final nonisolated class VolumeCapacityHold: Sendable {
         }) {
             return figure
         }
-        guard let important = readImportant(url) else {
+        guard let counted = readImportant(url) else {
             return nil
         }
+        // CacheDelete answers for the startup disk only: of any other volume it says 0, however
+        // much is free. Important usage is the free bytes and what a purge would add, so it is
+        // never less than the free bytes.
+        let important = max(counted, free.bytes)
         held.withLock { $0[free.volume] = Held(important: important, free: free.bytes, at: instant) }
         return important
     }
@@ -515,7 +537,7 @@ nonisolated struct MediaOperationPlanEntry: Equatable, Sendable {
         switch disposition {
         case let .copy(destination), let .skipPreexisting(destination):
             destination
-        case .skipInLibrary, .blocked, .excluded:
+        case .skipInLibrary, .skipLetGo, .blocked, .excluded:
             nil
         }
     }
@@ -553,11 +575,11 @@ nonisolated struct EraseManifest: Equatable, Sendable {
     ) -> Self {
         var byPath: [MediaRelativePath: EraseManifestEntry] = [:]
         for entry in planEntries {
-            // A content match is eligible here and re-checked against the catalog at erase
+            // A content match, or a version let go for another, is eligible here and re-checked against the catalog at erase
             // time (`MediaImportExecutor.sourceDeletionCandidates`): the library row it
-            // matched may have gone since the plan was built.
+            // matched, or the version kept, may have gone since the plan was built.
             let eligible = switch entry.disposition {
-            case .copy, .skipPreexisting, .skipInLibrary, .excluded: true
+            case .copy, .skipPreexisting, .skipInLibrary, .skipLetGo, .excluded: true
             case .blocked: false
             }
             guard eligible else { continue }
@@ -663,6 +685,9 @@ nonisolated struct MediaOperationPlanTotals: Equatable, Sendable {
     var copyBytes: Int64
     var unknownSizeCopyCount: Int
     var excludedCount: Int
+    /// Of the items to copy, the RAWs, and those of them with a camera's JPEG or HEIF beside them.
+    var rawCount = 0
+    var pairedRawCount = 0
 
     /// What the items to copy weigh, as far as it is known.
     var copyByteCount: PartialByteCount {
@@ -987,6 +1012,8 @@ nonisolated struct ImportPlanningSnapshot: Equatable, Sendable {
     /// Every current digest the fixed libraries hold, and one library holding it — only rows
     /// in an available library, not pending trash, with a digest current for their file.
     let libraryContent: [ContentDigest: LibraryRootPath]
+    /// Files earlier imports brought into the destination and let go for a version it still holds.
+    let letGo: Set<ImportedFileIdentity>
     let policy: ImportPolicy
     let calendar: Calendar
     let timeZone: TimeZone
@@ -1002,6 +1029,7 @@ nonisolated struct ImportPlanningSnapshot: Equatable, Sendable {
         sourceMedia: [PlanningFileFacts],
         destinationOccupants: [MediaRelativePath: DestinationOccupantFacts],
         libraryContent: [ContentDigest: LibraryRootPath] = [:],
+        letGo: Set<ImportedFileIdentity> = [],
         policy: ImportPolicy,
         calendar: Calendar,
         timeZone: TimeZone,
@@ -1019,6 +1047,7 @@ nonisolated struct ImportPlanningSnapshot: Equatable, Sendable {
             (FilesystemNamespaceSemantics.nameKey(relativePath: path, capabilities: destinationCapabilities), facts)
         }, uniquingKeysWith: { first, _ in first })
         self.libraryContent = libraryContent
+        self.letGo = letGo
         self.policy = policy
         self.calendar = calendar
         self.timeZone = timeZone

@@ -215,6 +215,27 @@ struct ImportSessionMachineTests {
         #expect(next.first?.policy.importSidecarFiles == changed.importSidecarFiles)
     }
 
+    // Validates: MED-009
+    /// Settings changed while the card is attached reach its next import; the two choices the
+    /// card's own bar offers stay as they stand there.
+    @Test func anAttachedCardFollowsSettings() throws {
+        var (machine, build) = Self.attachedWithBuildRunning()
+        var own = ImportPreferences.default
+        own.deleteSourceAfterImport = true
+        _ = machine.handle(.sessionPreferencesChanged(own, source: Self.card))
+        var changed = ImportPreferences.default
+        changed.convertsRaw = true
+        changed.keptVersions = .processed
+
+        _ = machine.handle(.preferencesChanged(changed))
+        _ = machine.handle(.importQueued(source: Self.card))
+        let effects = machine.handle(.buildFinished(build.id, Self.builtPlan(for: build)))
+
+        let run = try #require(Self.executions(in: effects).first)
+        #expect(run.rawVersions == RawVersionChoice(converts: .heif, keeps: .processed))
+        #expect(run.deleteSourceRequested)
+    }
+
     // Validates: ARC-047
     @Test func aDestinationPickedDuringABuildDiscardsItsResult() {
         var (machine, build) = Self.attachedWithBuildRunning(

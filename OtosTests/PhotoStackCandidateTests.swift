@@ -20,7 +20,7 @@ struct PhotoStackCandidateTests {
         still.library_root_id, still.relative_path, still.best_kind, still.relative_path_key,
         still.stack_key_chosen_at_unix_ms, still.burst_identifier,
         still.best_capture_local, still.media_choice, still.burst_key_chosen_at_unix_ms,
-        still.capture_request_identifier
+        still.capture_request_identifier, still.is_raw_conversion, 0 AS edited_since_conversion
         """
         return SQLQuery(
             sql: """

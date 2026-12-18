@@ -81,6 +81,36 @@ struct ImportBarPresentationTests {
         )
     }
 
+    // Validates: APP-117
+    /// Before the click, the bar says what Settings has the import do with this card's RAWs, and
+    /// nothing when that is nothing.
+    @Test(arguments: [
+        (nil, KeptVersions.all, "9 already in Summer Photos"),
+        (nil, .raw, "Keeps only the RAW of 298 photos"),
+        (nil, .processed, "Keeps only the JPEG or HEIF of 298 photos"),
+        (RAWHandOffFormat.heif, .all, "Converts 312 RAW photos"),
+        (.heif, .raw, "Converts 312 RAW photos, leaves out the camera’s JPEG or HEIF"),
+        (.jpeg, .processed, "Converts 312 RAW photos, keeps only the converted versions"),
+    ])
+    func readySaysWhatHappensToRaws(converts: RAWHandOffFormat?, keeps: KeptVersions, expected: String) {
+        var totals = Self.totals(copyCount: 610, skipCount: 9, copyBytes: 10)
+        totals.rawCount = 312
+        totals.pairedRawCount = 298
+        var preferences = ImportPreferences.default
+        preferences.convertsRaw = converts != nil
+        preferences.rawConversionFormat = converts ?? .heif
+        preferences.keptVersions = keeps
+        func line(_ totals: MediaOperationPlanTotals) -> ImportBarDrawnState.SecondaryLine {
+            Self.map(
+                Self.presentation(state: .ready(summary: totals, generation: 1, skippedPackageCount: 0)), preferences: preferences
+            ).secondaryLine
+        }
+        #expect(line(totals) == .plain(expected))
+        totals.rawCount = 0
+        totals.pairedRawCount = 0
+        #expect(line(totals) == .plain("9 already in Summer Photos"))
+    }
+
     // MARK: - A · Preparing (row 1, 7)
 
     @Test func preparingWithMetadataTotalIsDeterminateWithHonestCount() {

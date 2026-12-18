@@ -97,6 +97,9 @@ nonisolated enum RootNamespaceMutationOwner: String, Equatable, Sendable {
     case sourceErase
     case reorganization
     case mediaTrash
+    /// A photo converted from a RAW being published beside it (ADR 0089): one file, which
+    /// every other owner waits out.
+    case rawConversion
     case libraryRemoval
     /// A card, camera or phone taking over its root's row as it attaches: a few writes, which
     /// a removal waits out rather than deferring behind (`CatalogStore.attachRemovableRoot`).

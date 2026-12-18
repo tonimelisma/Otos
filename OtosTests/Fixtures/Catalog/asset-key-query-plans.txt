@@ -276,6 +276,8 @@ SEARCH media_asset USING INDEX sqlite_autoindex_media_asset_1 (library_root_id=?
 
 == AssetRowSQL.deleteAssetRowSQL
 SEARCH media_asset USING INDEX sqlite_autoindex_media_asset_1 (library_root_id=? AND relative_path=?)
+SEARCH import_version_let_go USING COVERING INDEX idx_import_version_let_go_kept (library_root_id=? AND kept_relative_path=?)
+SEARCH raw_version_request USING PRIMARY KEY (library_root_id=? AND relative_path=?)
 SEARCH immich_mirror_asked USING INDEX idx_immich_mirror_asked_asset (account_root_id=? AND asset_path=?)
 SEARCH immich_mirror_asked USING PRIMARY KEY (library_root_id=? AND file_path=?)
 SEARCH immich_mirror_pair USING COVERING INDEX sqlite_autoindex_immich_mirror_pair_2 (account_root_id=? AND asset_path=?)
@@ -386,6 +388,8 @@ COMPOUND QUERY
 
 == AssetRowSQL.respellAssetSQL
 SEARCH media_asset USING INDEX sqlite_autoindex_media_asset_1 (library_root_id=? AND relative_path=?)
+SEARCH import_version_let_go USING COVERING INDEX idx_import_version_let_go_kept (library_root_id=? AND kept_relative_path=?)
+SEARCH raw_version_request USING PRIMARY KEY (library_root_id=? AND relative_path=?)
 SEARCH immich_mirror_asked USING INDEX idx_immich_mirror_asked_asset (account_root_id=? AND asset_path=?)
 SEARCH immich_mirror_asked USING PRIMARY KEY (library_root_id=? AND file_path=?)
 SEARCH immich_mirror_pair USING COVERING INDEX sqlite_autoindex_immich_mirror_pair_2 (account_root_id=? AND asset_path=?)
@@ -399,6 +403,8 @@ SEARCH search_embedding USING COVERING INDEX sqlite_autoindex_search_embedding_1
 SEARCH duplicate_kept_pair USING COVERING INDEX idx_duplicate_kept_pair_second (second_root_id=? AND second_path=?)
 SEARCH duplicate_kept_pair USING COVERING INDEX sqlite_autoindex_duplicate_kept_pair_1 (first_root_id=? AND first_path=?)
 SEARCH asset_metadata USING COVERING INDEX sqlite_autoindex_asset_metadata_1 (library_root_id=? AND relative_path=?)
+SEARCH import_version_let_go USING COVERING INDEX idx_import_version_let_go_kept (library_root_id=? AND kept_relative_path=?)
+SEARCH raw_version_request USING PRIMARY KEY (library_root_id=? AND relative_path=?)
 SEARCH immich_mirror_asked USING INDEX idx_immich_mirror_asked_asset (account_root_id=? AND asset_path=?)
 SEARCH immich_mirror_asked USING PRIMARY KEY (library_root_id=? AND file_path=?)
 SEARCH immich_mirror_pair USING COVERING INDEX sqlite_autoindex_immich_mirror_pair_2 (account_root_id=? AND asset_path=?)
@@ -415,6 +421,8 @@ SEARCH asset_metadata USING COVERING INDEX sqlite_autoindex_asset_metadata_1 (li
 
 == AssetRowSQL.moveAssetRowSQL
 SEARCH media_asset USING INDEX sqlite_autoindex_media_asset_1 (library_root_id=? AND relative_path=?)
+SEARCH import_version_let_go USING COVERING INDEX idx_import_version_let_go_kept (library_root_id=? AND kept_relative_path=?)
+SEARCH raw_version_request USING PRIMARY KEY (library_root_id=? AND relative_path=?)
 SEARCH immich_mirror_asked USING INDEX idx_immich_mirror_asked_asset (account_root_id=? AND asset_path=?)
 SEARCH immich_mirror_asked USING PRIMARY KEY (library_root_id=? AND file_path=?)
 SEARCH immich_mirror_pair USING COVERING INDEX sqlite_autoindex_immich_mirror_pair_2 (account_root_id=? AND asset_path=?)
@@ -428,6 +436,8 @@ SEARCH search_embedding USING COVERING INDEX sqlite_autoindex_search_embedding_1
 SEARCH duplicate_kept_pair USING COVERING INDEX idx_duplicate_kept_pair_second (second_root_id=? AND second_path=?)
 SEARCH duplicate_kept_pair USING COVERING INDEX sqlite_autoindex_duplicate_kept_pair_1 (first_root_id=? AND first_path=?)
 SEARCH asset_metadata USING COVERING INDEX sqlite_autoindex_asset_metadata_1 (library_root_id=? AND relative_path=?)
+SEARCH import_version_let_go USING COVERING INDEX idx_import_version_let_go_kept (library_root_id=? AND kept_relative_path=?)
+SEARCH raw_version_request USING PRIMARY KEY (library_root_id=? AND relative_path=?)
 SEARCH immich_mirror_asked USING INDEX idx_immich_mirror_asked_asset (account_root_id=? AND asset_path=?)
 SEARCH immich_mirror_asked USING PRIMARY KEY (library_root_id=? AND file_path=?)
 SEARCH immich_mirror_pair USING COVERING INDEX sqlite_autoindex_immich_mirror_pair_2 (account_root_id=? AND asset_path=?)
@@ -450,6 +460,8 @@ SEARCH media_companion USING INDEX sqlite_autoindex_media_companion_1 (library_r
 
 == AssetRowSQL.remapAssetPathRenamingSQL
 SEARCH media_asset USING INDEX sqlite_autoindex_media_asset_1 (library_root_id=? AND relative_path=?)
+SEARCH import_version_let_go USING COVERING INDEX idx_import_version_let_go_kept (library_root_id=? AND kept_relative_path=?)
+SEARCH raw_version_request USING PRIMARY KEY (library_root_id=? AND relative_path=?)
 SEARCH immich_mirror_asked USING INDEX idx_immich_mirror_asked_asset (account_root_id=? AND asset_path=?)
 SEARCH immich_mirror_asked USING PRIMARY KEY (library_root_id=? AND file_path=?)
 SEARCH immich_mirror_pair USING COVERING INDEX sqlite_autoindex_immich_mirror_pair_2 (account_root_id=? AND asset_path=?)
@@ -463,6 +475,8 @@ SEARCH search_embedding USING COVERING INDEX sqlite_autoindex_search_embedding_1
 SEARCH duplicate_kept_pair USING COVERING INDEX idx_duplicate_kept_pair_second (second_root_id=? AND second_path=?)
 SEARCH duplicate_kept_pair USING COVERING INDEX sqlite_autoindex_duplicate_kept_pair_1 (first_root_id=? AND first_path=?)
 SEARCH asset_metadata USING COVERING INDEX sqlite_autoindex_asset_metadata_1 (library_root_id=? AND relative_path=?)
+SEARCH import_version_let_go USING COVERING INDEX idx_import_version_let_go_kept (library_root_id=? AND kept_relative_path=?)
+SEARCH raw_version_request USING PRIMARY KEY (library_root_id=? AND relative_path=?)
 SEARCH immich_mirror_asked USING INDEX idx_immich_mirror_asked_asset (account_root_id=? AND asset_path=?)
 SEARCH immich_mirror_asked USING PRIMARY KEY (library_root_id=? AND file_path=?)
 SEARCH immich_mirror_pair USING COVERING INDEX sqlite_autoindex_immich_mirror_pair_2 (account_root_id=? AND asset_path=?)
@@ -479,6 +493,8 @@ SEARCH asset_metadata USING COVERING INDEX sqlite_autoindex_asset_metadata_1 (li
 
 == AssetRowSQL.remapAssetPathSQL
 SEARCH media_asset USING INDEX sqlite_autoindex_media_asset_1 (library_root_id=? AND relative_path=?)
+SEARCH import_version_let_go USING COVERING INDEX idx_import_version_let_go_kept (library_root_id=? AND kept_relative_path=?)
+SEARCH raw_version_request USING PRIMARY KEY (library_root_id=? AND relative_path=?)
 SEARCH immich_mirror_asked USING INDEX idx_immich_mirror_asked_asset (account_root_id=? AND asset_path=?)
 SEARCH immich_mirror_asked USING PRIMARY KEY (library_root_id=? AND file_path=?)
 SEARCH immich_mirror_pair USING COVERING INDEX sqlite_autoindex_immich_mirror_pair_2 (account_root_id=? AND asset_path=?)
@@ -492,6 +508,8 @@ SEARCH search_embedding USING COVERING INDEX sqlite_autoindex_search_embedding_1
 SEARCH duplicate_kept_pair USING COVERING INDEX idx_duplicate_kept_pair_second (second_root_id=? AND second_path=?)
 SEARCH duplicate_kept_pair USING COVERING INDEX sqlite_autoindex_duplicate_kept_pair_1 (first_root_id=? AND first_path=?)
 SEARCH asset_metadata USING COVERING INDEX sqlite_autoindex_asset_metadata_1 (library_root_id=? AND relative_path=?)
+SEARCH import_version_let_go USING COVERING INDEX idx_import_version_let_go_kept (library_root_id=? AND kept_relative_path=?)
+SEARCH raw_version_request USING PRIMARY KEY (library_root_id=? AND relative_path=?)
 SEARCH immich_mirror_asked USING INDEX idx_immich_mirror_asked_asset (account_root_id=? AND asset_path=?)
 SEARCH immich_mirror_asked USING PRIMARY KEY (library_root_id=? AND file_path=?)
 SEARCH immich_mirror_pair USING COVERING INDEX sqlite_autoindex_immich_mirror_pair_2 (account_root_id=? AND asset_path=?)

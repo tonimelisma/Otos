@@ -29,6 +29,7 @@ struct SamePhotoTests {
     private static func still(
         _ path: String,
         raw: Bool = false,
+        converted: Bool = false,
         drawnBy: EnrichedRendering.Origin = .otos,
         instant: Double? = 1000,
         subsecond: String? = nil,
@@ -42,6 +43,7 @@ struct SamePhotoTests {
             candidate: SamePhotoCandidate(
                 id: id,
                 isRaw: raw,
+                isRawConversion: converted,
                 drawnBy: drawnBy,
                 captureInstant: instant,
                 cameraModel: instant == nil ? nil : model,
@@ -176,6 +178,27 @@ struct SamePhotoTests {
             Self.still("DSC_1.JPG", subsecond: "123"),
         ]
         #expect(Self.groups(candidates, signatures: ["DSC_1.ARW": Self.gray(90), "DSC_1.JPG": Self.gray(90)]).isEmpty)
+    }
+
+    // Validates: APP-061
+    /// ADR 0089: a converted photo and its camera's JPEG are versions of one shot the user
+    /// chose to keep, never copies to clean up. A copy of the conversion elsewhere is one.
+    @Test func aConvertedPhotoNeverGroupsWithTheOtherVersionsOfItsShot() {
+        let converted = Self.still("a/DSC_1 (Otos).heic", converted: true, subsecond: "123")
+        let gray = Self.gray(90)
+        for other in [
+            Self.still("a/DSC_1.JPG", subsecond: "123"), Self.still("a/dsc_1.jpg", subsecond: "123"),
+            Self.still("a/DSC_1 (Otos 2).jpg", converted: true, subsecond: "123"),
+        ] {
+            let path = other.candidate.id.relativePath.rawValue
+            #expect(Self.groups([converted, other], signatures: ["a/DSC_1 (Otos).heic": gray, path: gray]).isEmpty, "\(path)")
+        }
+        for other in [
+            Self.still("b/DSC_1.JPG", subsecond: "123"), Self.still("a/Copy.JPG", subsecond: "123"),
+        ] {
+            let path = other.candidate.id.relativePath.rawValue
+            #expect(Self.groups([converted, other], signatures: ["a/DSC_1 (Otos).heic": gray, path: gray]).count == 1, "\(path)")
+        }
     }
 
     // Validates: APP-061

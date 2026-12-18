@@ -374,6 +374,16 @@ nonisolated enum SamePhotoSQL {
     extraction_revision
     """
 
+    /// The photos converted from RAWs in these roots, from the index that holds only those.
+    static func conversionsSQL(rootCount: Int) -> String {
+        let placeholders = Array(repeating: "?", count: rootCount).joined(separator: ", ")
+        return """
+        SELECT library_root_id, relative_path
+        FROM media_asset INDEXED BY idx_media_asset_raw_conversion
+        WHERE library_root_id IN (\(placeholders)) AND is_raw_conversion = 1
+        """
+    }
+
     /// The compared stills of `rootCount` roots (bound in order), with their pairing facts and
     /// the stamp their evidence is read at.
     static func candidatesSQL(rootCount: Int) -> String {
@@ -436,6 +446,8 @@ nonisolated struct SamePhotoEvidenceStamp: Hashable, Sendable {
 nonisolated struct SamePhotoCandidate: Equatable, Sendable {
     let id: MediaAssetID
     let isRaw: Bool
+    /// Whether Otos converted the file from a RAW: a version of its shot (ADR 0089).
+    var isRawConversion = false
     /// Who drew the thumbnail the signature was read from. A source's image and Otos's
     /// rendering of the same photo differ by more than the pixel threshold allows, so pairs
     /// never cross pipelines (ADR 0042, ADR 0046 §7).
@@ -481,6 +493,10 @@ nonisolated extension DuplicatesGateway {
         pathsByRowID: [Int64: LibraryRootPath],
         db: Database
     ) throws -> [SamePhotoCandidate] {
+        var conversions: [Int64: Set<String>] = [:]
+        for row in try Row.fetchAll(db, sql: SamePhotoSQL.conversionsSQL(rootCount: rootIDs.count), arguments: StatementArguments(rootIDs)) {
+            conversions[row[0], default: []].insert(row[1])
+        }
         let rows = try Row.fetchCursor(
             db,
             sql: SamePhotoSQL.candidatesSQL(rootCount: rootIDs.count),
@@ -511,9 +527,11 @@ nonisolated extension DuplicatesGateway {
             }
             let kind: String? = row[Column.kind]
             let hash: Int64 = row[Column.renderHash]
+            let path: String = row[Column.relativePath]
             candidates.append(SamePhotoCandidate(
-                id: MediaAssetID(libraryRootPath: root, relativePath: MediaRelativePath(rawValue: row[Column.relativePath])),
+                id: MediaAssetID(libraryRootPath: root, relativePath: MediaRelativePath(rawValue: path)),
                 isRaw: kind == "raw",
+                isRawConversion: conversions[row[Column.rootID]]?.contains(path) ?? false,
                 drawnBy: row[Column.isSourceDrawn] as Bool ? .source : .otos,
                 captureInstant: row[Column.captureInstant],
                 cameraModel: row[Column.cameraModel],

@@ -177,6 +177,19 @@ struct VolumeCapacityHoldTests {
         #expect(volume.calculations == 2)
     }
 
+    // Validates: ENR-008
+    /// CacheDelete answers for the startup disk only and says 0 of every other volume, an
+    /// external drive, a disk image or a file server: its free count is what is free there.
+    @Test func aVolumeCacheDeleteDoesNotCountHasItsFreeBytes() {
+        let volume = Volume()
+        volume.set(important: 0)
+        let hold = volume.hold()
+        let url = URL(fileURLWithPath: "/volume/file")
+        #expect(hold.available(onVolumeOf: url) == 60000)
+        volume.set(free: 50000, advancedBy: .seconds(10))
+        #expect(hold.available(onVolumeOf: url) == 50000)
+    }
+
     /// A volume `statfs` cannot read is calculated every time, as before.
     @Test func aVolumeWithoutAFreeCountIsCalculatedEachTime() {
         let calculations = Mutex(0)

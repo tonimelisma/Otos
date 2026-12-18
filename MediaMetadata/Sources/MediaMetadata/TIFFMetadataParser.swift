@@ -91,6 +91,7 @@ struct TIFFMetadataParser {
         static let make: UInt16 = 0x010F
         static let model: UInt16 = 0x0110
         static let orientation: UInt16 = 0x0112
+        static let software: UInt16 = 0x0131
         static let tiffDateTime: UInt16 = 0x0132
         static let exifIFDPointer: UInt16 = 0x8769
         static let gpsIFDPointer: UInt16 = 0x8825
@@ -184,6 +185,18 @@ struct TIFFMetadataParser {
         self.family = family
     }
 
+    /// The program that wrote the file, which is how a conversion of a RAW says it is one.
+    private mutating func collectSoftware(from ifd0: [UInt16: IFDEntry]) {
+        guard let entry = ifd0[Tag.software], let ascii = asciiValue(from: entry) else { return }
+        _ = appendFinding(
+            namespace: RawConversionMark.namespace,
+            key: RawConversionMark.key,
+            value: ascii.value,
+            sourcePath: "tiff.ifd0.Software",
+            byteRange: ascii.byteRange
+        )
+    }
+
     mutating func parse() -> ParsedMetadata {
         let identity = FormatIdentity(
             family: family,
@@ -227,6 +240,8 @@ struct TIFFMetadataParser {
         {
             collectPreview(from: ifd1, byteOrder: byteOrder, path: "tiff.ifd1")
         }
+
+        collectSoftware(from: ifd0)
 
         var tiffDateTime: RawField?
         if let entry = ifd0[Tag.tiffDateTime],

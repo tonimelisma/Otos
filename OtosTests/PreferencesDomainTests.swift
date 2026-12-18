@@ -32,7 +32,10 @@ struct PreferencesDomainTests {
             deleteSourceAfterImport: true,
             autoEjectAfterImport: true,
             destinationFolderPolicy: .yearMonth,
-            destinationNamePolicy: .original
+            destinationNamePolicy: .original,
+            convertsRaw: true,
+            rawConversionFormat: .jpeg,
+            keptVersions: .processed
         ))
 
         // Control suite remains at defaults.
@@ -54,6 +57,7 @@ struct PreferencesDomainTests {
         #expect(second.stripTileEdge == 150)
         #expect(second.importPreferences.importSidecarFiles == true)
         #expect(second.importPreferences.deleteSourceAfterImport == true)
+        #expect(second.importPreferences.rawVersions == RawVersionChoice(converts: .jpeg, keeps: .processed))
 
         // A direct read of the domain's store proves the suite was written.
         let tempDefaults = temp.makeDefaults()

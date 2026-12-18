@@ -18,6 +18,7 @@ nonisolated protocol ImportExecuting: Sendable {
         sourceKind: LibraryRootKind,
         sourceDeviceIdentity: DeviceIdentity?,
         deleteSourceRequested: Bool,
+        rawVersions: RawVersionChoice,
         runID: String,
         onProgress: @Sendable @escaping (MediaOperationProgress) -> Void
     ) async -> MediaImportExecutionResult

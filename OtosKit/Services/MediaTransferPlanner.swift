@@ -130,6 +130,19 @@ private nonisolated extension MediaTransferPlanner {
                 namespace: namespace
             )
         }
+        // What an earlier import let go stays gone; the rest are planned under the same date.
+        let letGoMembers = bundle.members.filter { $0.importedIdentity.map(snapshot.letGo.contains) ?? false }
+        if !letGoMembers.isEmpty {
+            let gone = Set(letGoMembers.map(\.id))
+            let others = bundle.members.filter { !gone.contains($0.id) }
+            let planned = others.isEmpty
+                ? []
+                : planBundle(bundle.keeping(others), snapshot: snapshot, reserved: &reserved, namespace: namespace)
+            reserveLetGoNames(of: bundle.keeping(letGoMembers), snapshot: snapshot, reserved: &reserved)
+            return letGoMembers.map { member in
+                MediaOperationPlanEntry(source: member, companionDestinations: [:], disposition: .skipLetGo)
+            } + planned
+        }
         // Bytes that cannot be opened cannot be copied, whatever the naming policy.
         // Blocking surfaces the file in state D instead of letting it be silently
         // skipped or silently retried forever (ARC-057).
@@ -259,7 +272,7 @@ private nonisolated extension MediaTransferPlanner {
                         relativePath: relative,
                         capabilities: snapshot.destinationCapabilities
                     ))
-                case .skipInLibrary, .blocked, .excluded:
+                case .skipInLibrary, .skipLetGo, .blocked, .excluded:
                     break
                 }
             }
@@ -273,6 +286,28 @@ private nonisolated extension MediaTransferPlanner {
         }
 
         return blockAll(.noFreeDestinationName(destination: unsuffixed))
+    }
+
+    /// Reserves the names the let-go files had: a photo taken in the same second was named
+    /// after them, and is found again only under that name.
+    static func reserveLetGoNames(
+        of bundle: ImportNaming.Bundle,
+        snapshot: ImportPlanningSnapshot,
+        reserved: inout Set<FilesystemNameKey>
+    ) {
+        let timestamp = ImportNaming.timestamp(of: bundle, calendar: snapshot.calendar, timeZone: snapshot.timeZone)
+        for suffix in 0 ..< 10000 {
+            let keys = bundle.members.compactMap { member in
+                ImportNaming.destination(for: member, timestamp: timestamp, policy: snapshot.policy, suffix: suffix).map {
+                    FilesystemNamespaceSemantics.nameKey(relativePath: $0, capabilities: snapshot.destinationCapabilities)
+                }
+            }
+            guard keys.count == bundle.members.count else { return }
+            if reserved.isDisjoint(with: keys) {
+                reserved.formUnion(keys)
+                return
+            }
+        }
     }
 
     enum CandidateDecision {
@@ -377,9 +412,15 @@ private nonisolated extension MediaTransferPlanner {
             copyBytes: 0,
             excludedCount: 0
         )
+        var photos: [String: (raws: Int, others: Int)] = [:]
         for entry in entries {
             switch entry.disposition {
-            case .copy:
+            case let .copy(destination):
+                if entry.source.mediaKind != .video {
+                    let isRaw = ImageRenderer.isRAW(entry.source.sourceURL)
+                    photos["\(destination.folder)/\(destination.stem)", default: (0, 0)].raws += isRaw ? 1 : 0
+                    photos["\(destination.folder)/\(destination.stem)", default: (0, 0)].others += isRaw ? 0 : 1
+                }
                 totals.copyCount += 1
                 if let size = entry.source.byteSize {
                     totals.copyBytes += size
@@ -387,7 +428,7 @@ private nonisolated extension MediaTransferPlanner {
                     totals.unknownSizeCopyCount += 1
                 }
                 totals.companionCopyCount += entry.companionDestinations.count
-            case .skipPreexisting:
+            case .skipPreexisting, .skipLetGo:
                 totals.skipCount += 1
             case let .skipInLibrary(library):
                 totals.skipCount += 1
@@ -399,6 +440,10 @@ private nonisolated extension MediaTransferPlanner {
             case .excluded:
                 totals.excludedCount += 1
             }
+        }
+        for photo in photos.values {
+            totals.rawCount += photo.raws
+            totals.pairedRawCount += photo.others > 0 ? photo.raws : 0
         }
         return totals
     }
