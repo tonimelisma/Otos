@@ -404,6 +404,9 @@ final class CatalogWindowViewModel {
     /// Settings ▸ General's View Full HDR (ADR 0087): photos that are HDR are shown so. Display
     /// only: what is stored, exported and edited is the same either way.
     var viewsFullHDR: Bool
+    /// Settings ▸ General's file for a RAW photo copied, dragged, shared or opened in another app
+    /// (ADR 0037).
+    var rawHandOffFormat: RAWHandOffFormat
     /// Settings ▸ General's Apply Auto (ADR 0075): whether Auto is applied to every unedited RAW,
     /// and which Auto a RAW gets, then and from the Auto button (ADR 0088).
     /// The catalog holds it, since enrichment applies it and a turn off takes back what it
@@ -898,6 +901,7 @@ final class CatalogWindowViewModel {
         findsDuplicatesAcrossLibraries = preferences.bool(forKey: Self.findsDuplicatesAcrossLibrariesDefaultsKey)
         showsRawPairsAsOne = preferences.object(forKey: Self.showsRawPairsAsOneDefaultsKey) as? Bool ?? true
         viewsFullHDR = preferences.object(forKey: Self.viewsFullHDRDefaultsKey) as? Bool ?? true
+        rawHandOffFormat = preferences.string(forKey: Self.rawHandOffFormatDefaultsKey).flatMap(RAWHandOffFormat.init) ?? .jpeg
         searchLanguages = SearchLanguages.resolved(
             stored: preferences.object(forKey: Self.searchLanguagesDefaultsKey) as? [String],
             systemPreferred: Locale.preferredLanguages
@@ -2339,6 +2343,7 @@ extension CatalogWindowViewModel {
     static let findsDuplicatesAcrossLibrariesDefaultsKey = "duplicates.acrossLibraries"
     static let showsRawPairsAsOneDefaultsKey = "stacks.rawPairsAsOne"
     static let viewsFullHDRDefaultsKey = "photos.viewFullHDR"
+    static let rawHandOffFormatDefaultsKey = "handOff.rawFormat"
     static let dismissedCameraBannersDefaultsKey = "dismissedCameraConnectionBannerIdentities"
     static let foldedInfoSectionsDefaultsKey = "infoPane.foldedSections"
     static let foldedEditSectionsDefaultsKey = "editPanel.foldedSections"
