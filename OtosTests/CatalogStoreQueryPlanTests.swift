@@ -508,10 +508,12 @@ struct CatalogStoreQueryPlanTests {
         #expect(scopedPlan.contains("SEARCH still USING INDEX idx_media_asset_stack_candidate"), "\(scopedPlan)")
         #expect(scopedPlan.contains("SEARCH still USING INDEX idx_media_asset_burst"), "\(scopedPlan)")
         #expect(scopedPlan.contains("SEARCH still USING INDEX idx_media_asset_capture_request"), "\(scopedPlan)")
-        #expect(scopedPlan.contains("SEARCH raw EXISTS USING INDEX idx_media_asset_stack_candidate"), "\(scopedPlan)")
+        // Whether a folder holds a RAW, or a conversion of one (ADR 0089), is a seek of each index.
+        #expect(scopedPlan.contains("SEARCH raw USING INDEX idx_media_asset_stack_candidate"), "\(scopedPlan)")
+        #expect(scopedPlan.contains("SEARCH conversion USING INDEX idx_media_asset_raw_conversion"), "\(scopedPlan)")
         // The CTEs are scanned by design (`SCAN raw_folder`); no table is.
         let scans = scopedPlan.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
-        for table in ["media_asset", "still", "raw"] {
+        for table in ["media_asset", "still", "raw", "conversion"] {
             #expect(!scans.contains { $0 == "SCAN \(table)" || $0.hasPrefix("SCAN \(table) ") }, "\(scopedPlan)")
         }
     }
