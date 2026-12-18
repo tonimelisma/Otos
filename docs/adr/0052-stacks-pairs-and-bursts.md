@@ -151,7 +151,9 @@ How camera bursts stack:
 **What makes a stack.** A stack is derived from facts, never authored:
 
 - **A pair:** in one root and one folder, one file of kind RAW and one processed still whose
-  stem keys match, and no third still with that stem key. Any other count pairs nothing.
+  stem keys match, and no third still with that stem key. Any other count pairs nothing, but for
+  a shot that holds a still Otos converted from its RAW, which holds every still of its stem and
+  shows the conversion first ([ADR 0089](0089-raw-versions-converted-and-kept-as-chosen.md)).
 - **Pairs are the user's choice.** Settings ▸ General ▸ "Show a RAW photo and its JPEG or
   HEIF as one photo" is on by default. Off, the rule makes no pair (`RawPairing.separate`) and
   every file is its own photo, everywhere the stacks are read; bursts still stack. The choice

@@ -48,11 +48,13 @@ public enum MediaMetadataReader {
     /// | isoBMFF | 5 | Video exposure from timed metadata and QuickTime camera keys (0.9.12) |
     /// | jpeg, tiff, png, webp | 4 | Capture request identifier |
     /// | heif | 5 | Capture request identifier |
+    /// | jpeg, tiff, png, webp | 5 | Whether the still is a RAW's conversion |
+    /// | heif | 6 | Whether the still is a RAW's conversion |
     public static func extractionRevision(for family: MediaFormat.Family) -> Int {
         switch family {
         case .isoBMFF: 5
-        case .heif: 5
-        case .jpeg, .tiff, .png, .webp: 4
+        case .heif: 6
+        case .jpeg, .tiff, .png, .webp: 5
         case .unknown: 2
         case .gif, .riffAVI: 0
         }
@@ -924,6 +926,24 @@ enum CaptureRequestEvidence {
 
     static func value(in findings: [MetadataFinding]) -> String? {
         AppleMakerNoteText.value(namespace: namespace, key: key, in: findings)
+    }
+}
+
+/// The mark a still converted from a RAW carries: its TIFF `Software` tag, the program that
+/// made the file, names Otos's conversion. A writer puts ``software`` there; the reader
+/// reports it as ``MediaMetadataResult/isRawConversion``.
+public enum RawConversionMark {
+    /// The whole value of the `Software` tag of a converted still.
+    public static let software = "Otos RAW Conversion"
+
+    static let namespace = "tiff"
+    static let key = "Software"
+
+    static func isPresent(in findings: [MetadataFinding]) -> Bool {
+        findings.contains { finding in
+            finding.namespace == namespace && finding.key == key
+                && finding.rawValue.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\0"))) == software
+        }
     }
 }
 

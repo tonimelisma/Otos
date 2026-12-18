@@ -44,6 +44,17 @@ nonisolated struct PhotoStackCandidate: Equatable, Sendable {
     var choice: MediaChoice = .notRated
     var keyChosenAtUnixMs: Int64?
     var burstKeyChosenAtUnixMs: Int64?
+    /// Whether the file says Otos converted it from a RAW (ADR 0089).
+    var isRawConversion = false
+    /// For a RAW: whether the user edited it after it was converted, so the conversion no
+    /// longer shows its edit.
+    var editedSinceConversion = false
+
+    /// What the file's photo is known by: its stem key, a conversion's cut to its RAW's.
+    var photoKey: FilesystemNameKey {
+        let stem = FilesystemNamespaceSemantics.stemKey(of: nameKey)
+        return isRawConversion ? RawConversionName.rawStemKey(of: stem) : stem
+    }
 
     /// The path's natural order (`MediaSortKey`), what a stack orders its files by. A stack's
     /// files share a root, so the path's own key orders them as the catalog's whole key would;
@@ -68,6 +79,8 @@ nonisolated struct PhotoStack: Equatable, Sendable {
     let keyChoice: MediaChoice
     let rawMembers: Set<MediaAssetID>
     let photos: [MediaAssetID]
+    /// The members Otos converted from the photo's RAW (ADR 0089).
+    var conversions: Set<MediaAssetID> = []
 
     func isRaw(_ member: MediaAssetID) -> Bool {
         rawMembers.contains(member)
@@ -147,7 +160,9 @@ nonisolated enum RawPairing: String, Sendable {
 nonisolated enum PhotoStackRule {
     /// Pairs and the bursts built from them.
     ///
-    /// A pair is exactly two stills sharing a stem key (`FilesystemNamespaceSemantics.stemKey`,
+    /// A conversion (ADR 0089) is in its RAW's photo with every other file of that name.
+    ///
+    /// Without one, a pair is exactly two stills sharing a stem key (`FilesystemNamespaceSemantics.stemKey`,
     /// the volume's own name equality): one RAW and one processed image. Any other count —
     /// a RAW alone, two JPEGs, a RAW with a JPEG and a HEIC — pairs nothing. The processed
     /// file is the default key, as Apple Photos shows it.
@@ -207,31 +222,43 @@ nonisolated enum PhotoStackRule {
         }
     }
 
+    /// The files of one shot that share a folder and a name. A RAW and one processed still are
+    /// a pair; with a conversion among them every file of that name is the photo's, whatever
+    /// is left of it (ADR 0089).
     private static func pairs(_ stills: [PhotoStackCandidate], libraryRootPath: LibraryRootPath) -> [PhotoStack] {
         // The stem key is cut from the stored name key, never normalized again here.
-        let byStem = Dictionary(exactlyGrouping: stills) { FilesystemNamespaceSemantics.stemKey(of: $0.nameKey) }
-        return MappedArrayBuilder.collect(byStem) { stem, group -> PhotoStack? in
-            guard group.count == 2,
-                  let raw = group.first(where: { $0.kind == .raw }),
-                  let processed = group.first(where: { $0.kind == .image })
-            else {
+        let byPhoto = Dictionary(exactlyGrouping: stills, by: \.photoKey)
+        return MappedArrayBuilder.collect(byPhoto) { stem, group -> PhotoStack? in
+            let isExactPair = group.count == 2
+                && group.contains(where: { $0.kind == .raw }) && group.contains(where: { $0.kind == .image })
+            guard isExactPair || group.count >= 2 && group.contains(where: \.isRawConversion) else {
                 return nil
             }
-            let rawID = MediaAssetID(libraryRootPath: libraryRootPath, relativePath: raw.relativePath)
-            let processedID = MediaAssetID(libraryRootPath: libraryRootPath, relativePath: processed.relativePath)
-            // The member the user chose most recently, else the processed file.
-            let chosen = group.filter { $0.keyChosenAtUnixMs != nil }
-                .max { ($0.keyChosenAtUnixMs ?? 0) < ($1.keyChosenAtUnixMs ?? 0) }
-            let keyIsRaw = chosen?.relativePath == raw.relativePath
+            let files = group.sorted { $0.sortKey < $1.sortKey }
+            let members = files.map { MediaAssetID(libraryRootPath: libraryRootPath, relativePath: $0.relativePath) }
+            let key = defaultKey(of: files)
+            let keyID = MediaAssetID(libraryRootPath: libraryRootPath, relativePath: key.relativePath)
             return PhotoStack(
                 id: PhotoStackID(kind: .pair, libraryRootPath: libraryRootPath, key: stem.rawValue),
-                members: raw.sortKey < processed.sortKey ? [rawID, processedID] : [processedID, rawID],
-                key: keyIsRaw ? rawID : processedID,
-                keyChoice: keyIsRaw ? raw.choice : processed.choice,
-                rawMembers: [rawID],
-                photos: [keyIsRaw ? rawID : processedID]
+                members: members,
+                key: keyID,
+                keyChoice: key.choice,
+                rawMembers: Set(zip(files, members).filter { $0.0.kind == .raw }.map(\.1)),
+                photos: [keyID],
+                conversions: Set(zip(files, members).filter(\.0.isRawConversion).map(\.1))
             )
         }
+    }
+
+    /// The file that shows a photo: the one the user chose most recently, else the RAW when it
+    /// was edited after its conversion, else the newest conversion, else the camera's processed
+    /// file, else the RAW.
+    private static func defaultKey(of files: [PhotoStackCandidate]) -> PhotoStackCandidate {
+        let chosen = files.filter { $0.keyChosenAtUnixMs != nil }
+            .max { ($0.keyChosenAtUnixMs ?? 0) < ($1.keyChosenAtUnixMs ?? 0) }
+        let conversion = files.last(where: \.isRawConversion)
+        let edited = conversion == nil ? nil : files.first(where: \.editedSinceConversion)
+        return chosen ?? edited ?? conversion ?? files.first { $0.kind == .image } ?? files[0]
     }
 
     /// Bursts by their identifier.
@@ -340,7 +367,12 @@ nonisolated enum PhotoStackRule {
             key: key.shown,
             keyChoice: key.shownChoice,
             rawMembers: Set(frames.flatMap(\.rawFiles)),
-            photos: frames.map(\.shown)
+            photos: frames.map(\.shown),
+            conversions: Set(frames.flatMap { frame in
+                frame.files.filter(\.isRawConversion).map {
+                    MediaAssetID(libraryRootPath: libraryRootPath, relativePath: $0.relativePath)
+                }
+            })
         )
     }
 }

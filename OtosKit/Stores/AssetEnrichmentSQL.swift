@@ -242,7 +242,8 @@ nonisolated enum AssetEnrichmentSQL {
         capture_wall_precision = ?,
         content_identifier = ?,
         burst_identifier = ?,
-        capture_request_identifier = ?
+        capture_request_identifier = ?,
+        is_raw_conversion = ?
     WHERE \(AssetKey.exactText())
     """
 
@@ -263,7 +264,8 @@ nonisolated enum AssetEnrichmentSQL {
     static let overlayBeforeWriteSQL = """
     SELECT a.best_capture_local, a.best_kind, a.best_format, a.capture_wall_compact, a.thumbnail_path,
         a.preview_path, a.face_frames_path, a.content_identifier, a.burst_identifier,
-        m.primary_latitude, m.primary_longitude, a.parent_path, a.capture_request_identifier
+        m.primary_latitude, m.primary_longitude, a.parent_path, a.capture_request_identifier,
+        a.is_raw_conversion
     FROM media_asset AS a
     LEFT JOIN asset_metadata AS m USING (library_root_id, relative_path)
     WHERE \(AssetKey.exactText("a"))

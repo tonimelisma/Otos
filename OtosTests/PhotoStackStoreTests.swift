@@ -93,6 +93,56 @@ struct PhotoStackStoreTests {
         }
     }
 
+    // Validates: ARC-073
+    /// A RAW, the camera's JPEG and the file Otos converted are read as one photo once
+    /// enrichment reads what the conversion's bytes say, an edit of the RAW moves the photo to
+    /// the RAW and undoing it moves it back, and the photo stays whole without its RAW.
+    @Test func aConversionIsReadAsItsRawsPhoto() async throws {
+        try await withLibrary(["a/DSC1.ARW", "a/DSC1.JPG", "a/DSC1 (Otos).heic"]) { library in
+            let raw = library.id("a/DSC1.ARW"), camera = library.id("a/DSC1.JPG"), converted = library.id("a/DSC1 (Otos).heic")
+            let asset = try #require(try await library.store.windowReads.mediaAssets(for: [converted])[converted])
+            _ = await library.store.applyEnrichmentBatch([EnrichmentResult(
+                id: converted,
+                metadata: AssetMetadata(timestamps: [], isRawConversion: true),
+                enrichedKind: .image,
+                thumbnailPath: nil,
+                sourceSize: asset.byteSize,
+                sourceMTimeSeconds: MediaAsset.mtimeSeconds(asset.contentModifiedAt),
+                contentHash: nil
+            )])
+            let photo = try #require(try await library.ordered().stacks.stack(containing: raw))
+            #expect(Set(photo.members) == [raw, camera, converted])
+            #expect(photo.key == converted)
+
+            let sql = try makeTestDatabaseQueue(path: library.databaseURL.path(percentEncoded: false))
+            try await sql.write { db in
+                try db.execute(
+                    sql: "UPDATE media_asset SET converted_recipe_json = ? WHERE best_kind = 'raw'",
+                    arguments: [CatalogStore.editRecipeJSON(.neutral)]
+                )
+            }
+            #expect(try await library.ordered().stacks.stack(containing: raw)?.key == converted)
+            var recipe = EditRecipe.neutral
+            recipe.exposure = 1
+            _ = try await library.store.setEditRecipe(recipe, for: raw)
+            #expect(try await library.ordered().stacks.stack(containing: raw)?.key == raw)
+            _ = try await library.store.setEditRecipe(.neutral, for: raw)
+            #expect(try await library.ordered().stacks.stack(containing: raw)?.key == converted)
+            _ = try await library.store.setEditRecipe(recipe, for: raw)
+
+            try await sql.write { db in
+                try db.execute(sql: "UPDATE media_asset SET converted_recipe_json = edit_recipe_json WHERE best_kind = 'raw'")
+            }
+            #expect(try await library.ordered().stacks.stack(containing: raw)?.key == converted)
+            try await sql.write { db in
+                try db.execute(sql: "UPDATE media_asset SET pending_trash_batch_unix_ms = 1 WHERE best_kind = 'raw'")
+            }
+            try sql.close()
+            let left = try #require(try await library.ordered().stacks.stack(containing: camera))
+            #expect(left.members.count == 2 && left.key == converted)
+        }
+    }
+
     // Validates: ARC-062
     /// The files one shutter press made, each in its own folder as an account stages them, are
     /// read as one photo once enrichment reads the capture request they share: in the

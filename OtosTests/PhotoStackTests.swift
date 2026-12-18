@@ -118,6 +118,71 @@ struct PhotoStackTests {
         #expect(jpeg.badgeLabel == "JPG" && jpeg.onBand && jpeg.isKey)
     }
 
+    // MARK: Conversions
+
+    private func conversion(_ path: String, chosenAt: Int64? = nil) -> PhotoStackCandidate {
+        var still = candidate(path, .image, chosenAt: chosenAt)
+        still.isRawConversion = true
+        return still
+    }
+
+    // Validates: ARC-073
+    @Test func aRawItsCameraFilesAndItsConversionAreOnePhotoShownByTheConversion() throws {
+        let camera = candidate("a/DSC1.HIF", .image)
+        let found = stacks([candidate("a/DSC1.ARW", .raw), camera, candidate("a/DSC1.JPG", .image), conversion("a/dsc1 (Otos).heic")])
+        let photo = try #require(found.first)
+        #expect(found.count == 1)
+        #expect(photo.id.kind == .pair)
+        #expect(photo.members.count == 4)
+        #expect(photo.key == id("a/dsc1 (Otos).heic"))
+        #expect(photo.conversions == [id("a/dsc1 (Otos).heic")])
+        #expect(photo.photos == [photo.key])
+        #expect(photo.label(of: photo.key) == "HEIC (Otos)")
+        #expect(photo.label(of: id("a/DSC1.HIF")) == "HIF")
+    }
+
+    // Validates: ARC-073
+    @Test func aConversionStaysWithWhateverVersionsAreLeft() throws {
+        let raw = candidate("DSC1.ARW", .raw)
+        let camera = candidate("DSC1.JPG", .image)
+        let converted = conversion("DSC1 (Otos 2).jpeg")
+        #expect(try #require(stacks([raw, converted]).first).key == id("DSC1 (Otos 2).jpeg"))
+        let withoutRaw = try #require(stacks([camera, converted]).first)
+        #expect(withoutRaw.key == id("DSC1 (Otos 2).jpeg"))
+        #expect(withoutRaw.rawMembers.isEmpty)
+        #expect(stacks([converted]).isEmpty)
+    }
+
+    // Validates: ARC-073
+    @Test func aRawEditedSinceItsConversionIsShownUnlessTheUserChose() throws {
+        var raw = candidate("DSC1.ARW", .raw)
+        raw.editedSinceConversion = true
+        let camera = candidate("DSC1.JPG", .image)
+        #expect(try #require(stacks([raw, camera, conversion("DSC1 (Otos).heic")]).first).key == id("DSC1.ARW"))
+        let chosen = try #require(stacks([raw, candidate("DSC1.JPG", .image, chosenAt: 5), conversion("DSC1 (Otos).heic")]).first)
+        #expect(chosen.key == id("DSC1.JPG"))
+    }
+
+    // Validates: ARC-073
+    /// The name alone makes nothing a conversion, and one in another folder is another photo's.
+    @Test func aFileThatOnlyLooksLikeAConversionPairsNothing() {
+        #expect(stacks([candidate("DSC1.ARW", .raw), candidate("DSC1 (Otos).heic", .image)]).isEmpty)
+        #expect(stacks([candidate("a/DSC1.ARW", .raw), conversion("b/DSC1 (Otos).heic")]).isEmpty)
+        let separate = PhotoStackRule.stacks(
+            candidates: [candidate("DSC1.ARW", .raw), conversion("DSC1 (Otos).heic")], libraryRootPath: root, pairing: .separate
+        )
+        #expect(separate.isEmpty)
+    }
+
+    // Validates: ARC-073
+    @Test(arguments: [
+        ("DSC1 (Otos)", "DSC1"), ("DSC1 (otos 12)", "DSC1"), ("DSC1", "DSC1"), ("(Otos)", "(Otos)"),
+        ("DSC1 (Otos) (Otos)", "DSC1 (Otos)"), ("DSC1 (Otos x)", "DSC1 (Otos x)"),
+    ])
+    func aConversionsNameGivesItsRawsStem(stem: String, raw: String) {
+        #expect(RawConversionName.rawStem(of: stem) == raw)
+    }
+
     // MARK: Shutter presses
 
     private func press(

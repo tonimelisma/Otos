@@ -33,7 +33,8 @@ struct ReorganizationPlannerTests {
         compact: Int64? = 20_260_710_120_000,
         modified: Date? = Date(timeIntervalSince1970: 1000),
         companions: [MediaCompanion] = [],
-        contentTypeIdentifier: String? = nil
+        contentTypeIdentifier: String? = nil,
+        isRawConversion: Bool = false
     ) -> PlanningFileFacts {
         let relative = MediaRelativePath(rawValue: path)
         return PlanningFileFacts(
@@ -46,7 +47,8 @@ struct ReorganizationPlannerTests {
             mediaKind: .image,
             fileExtension: relative.fileExtension,
             companions: companions,
-            contentTypeIdentifier: contentTypeIdentifier
+            contentTypeIdentifier: contentTypeIdentifier,
+            isRawConversion: isRawConversion
         )
     }
 
@@ -68,6 +70,25 @@ struct ReorganizationPlannerTests {
             timeZone: .current,
             media: media
         )
+    }
+
+    // Validates: MED-007
+    /// A photo Otos converted takes its RAW's new name and keeps the part that says so.
+    @Test(arguments: [
+        ("old/DSC1 (Otos).heic", "2026/07/20260710_120000 (Otos).heic"),
+        ("old/DSC1 (Otos 2).heic", "2026/07/20260710_120000 (Otos 2).heic"),
+    ])
+    func aConversionIsNamedWithItsRaw(path: String, expected: String) throws {
+        let snapshot = snapshot(media: [media(path: "old/DSC1.ARW"), media(path: path, isRawConversion: true)])
+        let bundle = try #require(ImportNaming.bundles(
+            from: snapshot.media, policy: snapshot.policy, capabilities: snapshot.capabilities
+        ).first)
+        #expect(bundle.members.count == 2)
+        let timestamp = ImportNaming.timestamp(of: bundle, calendar: snapshot.calendar, timeZone: snapshot.timeZone)
+        let names = bundle.members.compactMap {
+            ImportNaming.destination(for: $0, timestamp: timestamp, policy: snapshot.policy, suffix: 0)?.rawValue
+        }
+        #expect(Set(names) == [expected, "2026/07/20260710_120000.ARW"])
     }
 
     /// Plans against a namespace in which every destination folder was read and holds

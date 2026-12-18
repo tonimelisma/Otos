@@ -60,6 +60,8 @@ nonisolated enum ReorganizationOutcomePresentation {
                 "This library is busy with an import. Try again when it finishes."
             case .mediaTrash:
                 "This library is busy moving items to the Trash. Try again when it finishes."
+            case .rawConversion:
+                "This library is busy converting a RAW photo. Try again in a moment."
             case .reorganization:
                 "This library is already being reorganized."
             case .libraryRemoval:

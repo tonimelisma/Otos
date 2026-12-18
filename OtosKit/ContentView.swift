@@ -178,6 +178,7 @@ private struct ContentWindowPrompts: ViewModifier {
                     cancel: viewModel.cancelExportSheet
                 )
             }
+            .modifier(RawVersionNotices(viewModel: viewModel))
             .alert(
                 viewModel.exportReport?.title ?? "",
                 isPresented: Binding(
@@ -199,6 +200,58 @@ private struct ContentWindowPrompts: ViewModifier {
                 }
             } message: {
                 if let report = viewModel.exportReport {
+                    Text(report.message)
+                }
+            }
+    }
+}
+
+/// Manage RAW Versions…'s sheet, and the alert for the photos it or an import left as they are.
+private struct RawVersionNotices: ViewModifier {
+    @Bindable var viewModel: CatalogWindowViewModel
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(
+                isPresented: Binding(
+                    get: { viewModel.rawVersionSheet != nil },
+                    set: { isPresented in
+                        if !isPresented {
+                            viewModel.cancelRawVersionSheet()
+                        }
+                    }
+                )
+            ) {
+                if let sheet = viewModel.rawVersionSheet {
+                    RawVersionSheetView(
+                        sheet: sheet,
+                        setSheet: viewModel.setRawVersionSheet,
+                        confirm: viewModel.confirmRawVersions,
+                        cancel: viewModel.cancelRawVersionSheet
+                    )
+                }
+            }
+            .alert(
+                viewModel.rawVersionReport?.title ?? "",
+                isPresented: Binding(
+                    get: { viewModel.rawVersionReport != nil },
+                    set: { isPresented in
+                        if !isPresented {
+                            viewModel.dismissRawVersionReport()
+                        }
+                    }
+                )
+            ) {
+                if !viewModel.shownRawVersionFailures.isEmpty {
+                    Button("Show Photos") {
+                        viewModel.showRawVersionFailures()
+                    }
+                }
+                Button("OK", role: .cancel) {
+                    viewModel.dismissRawVersionReport()
+                }
+            } message: {
+                if let report = viewModel.rawVersionReport {
                     Text(report.message)
                 }
             }
@@ -425,6 +478,16 @@ struct DetailColumn: View {
             }
             if let trashStatus = TrashStatusPresentation.map(viewModel.trashQueueState) {
                 TrashStatusBar(presentation: trashStatus, cancel: viewModel.cancelPendingTrash)
+            }
+            if let progress = viewModel.rawVersionProgress {
+                ProgressStatusBar(
+                    title: "Converting \(progress.total == 1 ? "1 RAW photo" : "\(progress.total.formatted()) RAW photos")",
+                    detail: nil,
+                    completed: progress.finished,
+                    total: progress.total,
+                    value: Double(progress.finished),
+                    cancel: viewModel.cancelRawVersions
+                )
             }
             if let handOff = viewModel.handOffProgress {
                 ProgressStatusBar(

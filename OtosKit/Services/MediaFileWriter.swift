@@ -2,6 +2,7 @@ import AVFoundation
 import CoreGraphics
 import Foundation
 import ImageIO
+import MediaMetadata
 import OSLog
 import UniformTypeIdentifiers
 
@@ -33,6 +34,7 @@ nonisolated enum MediaFileWriter {
         quality: Double,
         metadataOf original: URL,
         removingLocation: Bool,
+        isRawConversion: Bool = false,
         to url: URL
     ) async throws {
         guard type == .jpeg || type == .heic else {
@@ -51,10 +53,18 @@ nonisolated enum MediaFileWriter {
             }
         }
         properties[kCGImagePropertyOrientation] = 1
-        if var tiff = properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any] {
+        var tiff = properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any] ?? [:]
+        if !tiff.isEmpty {
             tiff[kCGImagePropertyTIFFOrientation] = 1
-            properties[kCGImagePropertyTIFFDictionary] = tiff
         }
+        // Only a conversion kept in the library says it is one (ADR 0089): a copy made from it
+        // for elsewhere is a photo of its own.
+        if isRawConversion {
+            tiff[kCGImagePropertyTIFFSoftware] = RawConversionMark.software
+        } else if tiff[kCGImagePropertyTIFFSoftware] as? String == RawConversionMark.software {
+            tiff[kCGImagePropertyTIFFSoftware] = nil
+        }
+        properties[kCGImagePropertyTIFFDictionary] = tiff.isEmpty ? nil : tiff
         if var exif = properties[kCGImagePropertyExifDictionary] as? [CFString: Any] {
             exif.removeValue(forKey: kCGImagePropertyExifPixelXDimension)
             exif.removeValue(forKey: kCGImagePropertyExifPixelYDimension)

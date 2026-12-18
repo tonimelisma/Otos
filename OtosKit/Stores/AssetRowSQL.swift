@@ -117,7 +117,9 @@ nonisolated enum AssetRowSQL {
     """
 
     static let editRecipeRowSQL = """
-    SELECT edit_recipe_json, edit_revision, byte_size, content_modified_at_unix, best_kind FROM media_asset
+    SELECT edit_recipe_json, edit_revision, byte_size, content_modified_at_unix, best_kind,
+           converted_recipe_json IS NOT NULL AS is_converted
+    FROM media_asset
     WHERE \(AssetKey.exactText())
     """
 
@@ -232,7 +234,7 @@ nonisolated enum AssetRowSQL {
         SELECT 1 FROM media_asset INDEXED BY idx_media_asset_stack_candidate
         WHERE library_root_id = ? AND best_kind IN ('raw', 'image') AND parent_path = ?
           AND relative_path <> ?
-          AND (best_kind = 'raw' OR ?)
+          AND (best_kind = 'raw' OR is_raw_conversion = 1 OR ?)
           AND \(CatalogVisibilitySQL.isPresent("media_asset"))
     )
     """

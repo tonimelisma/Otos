@@ -263,6 +263,12 @@ what the click will do (DES-034: one clause). "Available" is the metric's name a
 macOS (Get Info, Storage, Software Update); Finder's "free space" belongs to a blocking
 error, which this is not.
 
+**When Settings has the import do something with RAWs** (ADR 0089), and this card brings some,
+L3 is that, below only the space line, because it too changes what the click will do:
+`Converts 312 RAW photos`, `Converts 312 RAW photos, leaves out the camera’s JPEG or HEIF`,
+`Converts 312 RAW photos, keeps only the converted versions`, `Keeps only the RAW of 298 photos`
+or `Keeps only the JPEG or HEIF of 298 photos`. The choice is made in Settings ▸ Import, never here.
+
 - **Nothing new:** L1 `Nothing new on this card` · L3 `All 181 items are already in
   Summer Photos` (`… in your libraries` under the rule above) · action `Eject Card`. The
   Erase alert's second sentence is stated only when every item is in the destination;

@@ -78,6 +78,21 @@ struct DuplicatesBuildTests {
         #expect(try await resigned.state == build(library).state)
         #expect(resigned.state.groups.map(\.id) == liked.state.groups.map(\.id))
 
+        // A record that says the still was converted from a RAW is read as such.
+        #expect(try await store.backgroundReads.samePhotoCandidates(availableLibraryPaths: [member.libraryRootPath])
+            .allSatisfy { !$0.isRawConversion })
+        _ = await store.applyEnrichmentBatch([EnrichmentResult(
+            id: member,
+            metadata: AssetMetadata(timestamps: [], isRawConversion: true),
+            enrichedKind: .image,
+            thumbnailPath: "redrawn.jpg",
+            sourceSize: asset.byteSize,
+            sourceMTimeSeconds: MediaAsset.mtimeSeconds(asset.contentModifiedAt),
+            contentHash: nil
+        )])
+        #expect(try await store.backgroundReads.samePhotoCandidates(availableLibraryPaths: [member.libraryRootPath])
+            .filter(\.isRawConversion).map(\.id) == [member])
+
         // A record whose camera changed is another capture's: the still is compared by its
         // new facts.
         _ = await store.applyEnrichmentBatch([EnrichmentResult(
@@ -112,5 +127,10 @@ struct DuplicatesBuildTests {
             "SEARCH media_asset USING COVERING INDEX \(SamePhotoSQL.candidateIndexName) (library_root_id=?)",
             "SEARCH m USING COVERING INDEX \(SamePhotoSQL.metadataIndexName) (library_root_id=? AND relative_path=?) LEFT-JOIN",
         ], "\(plan)")
+        let conversions = try await dbQueue.read { db in
+            try Row.fetchAll(db, sql: "EXPLAIN QUERY PLAN \(SamePhotoSQL.conversionsSQL(rootCount: 3))", arguments: [6, 7, 15])
+                .map { $0["detail"] as String }
+        }
+        #expect(conversions == ["SEARCH media_asset USING INDEX idx_media_asset_raw_conversion (library_root_id=?)"], "\(conversions)")
     }
 }

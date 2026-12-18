@@ -1003,7 +1003,8 @@ nonisolated struct DuplicateCarry: Hashable, Sendable {
 /// 3. A file without capture metadata joins only the one original clearly closer than every
 ///    other; two about equally close mean it could be either frame, and it joins none.
 ///
-/// A RAW is never grouped with a processed file, and copies already in an identical group
+/// A RAW is never grouped with a processed file, nor a photo converted from one with the
+/// other versions of its shot, and copies already in an identical group
 /// are left to that group.
 nonisolated enum SamePhotoPolicy {
     /// Pairs worth reading details for: same kind, same pipeline, same display aspect, a near
@@ -1183,7 +1184,8 @@ nonisolated enum SamePhotoPolicy {
               left.isRaw == right.isRaw,
               left.drawnBy == right.drawnBy,
               let leftAspect = left.aspectRatio, let rightAspect = right.aspectRatio,
-              abs(log(leftAspect / rightAspect)) < 0.01
+              abs(log(leftAspect / rightAspect)) < 0.01,
+              !areVersionsOfOneShot(left, right)
         else {
             return false
         }
@@ -1193,6 +1195,22 @@ nonisolated enum SamePhotoPolicy {
         return left.cameraModel == right.cameraModel
             && left.captureInstant == right.captureInstant
             && agree(left.serialNumber, right.serialNumber)
+    }
+
+    /// Whether two files are versions of one shot kept side by side: a photo converted from a
+    /// RAW and the file beside it that carries that RAW's name, the camera's JPEG or HEIF or
+    /// another conversion (ADR 0089). The user chose to keep them, and they are one photo in
+    /// the grid, so neither is a copy to clean up.
+    private static func areVersionsOfOneShot(_ left: SamePhotoCandidate, _ right: SamePhotoCandidate) -> Bool {
+        guard left.isRawConversion || right.isRawConversion, left.id.libraryRootPath == right.id.libraryRootPath else {
+            return false
+        }
+        func shot(_ still: SamePhotoCandidate) -> String {
+            let stem = still.id.relativePath.stem
+            return still.isRawConversion ? RawConversionName.rawStem(of: stem) : stem
+        }
+        return left.id.relativePath.folder == right.id.relativePath.folder
+            && shot(left).caseInsensitiveCompare(shot(right)) == .orderedSame
     }
 
     /// The record half of gate 1: both records carry sub-seconds, and they are the same.

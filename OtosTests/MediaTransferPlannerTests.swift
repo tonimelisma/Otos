@@ -38,6 +38,7 @@ struct MediaTransferPlannerTests {
         destinationRoot: LibraryRootPath = destination,
         destinationOccupants: [MediaRelativePath: DestinationOccupantFacts] = [:],
         libraryContent: [ContentDigest: LibraryRootPath] = [:],
+        letGo: Set<ImportedFileIdentity> = [],
         policy: ImportPolicy
     ) -> ImportPlanningSnapshot {
         ImportPlanningSnapshot(
@@ -50,11 +51,38 @@ struct MediaTransferPlannerTests {
             sourceMedia: sourceMedia,
             destinationOccupants: destinationOccupants,
             libraryContent: libraryContent,
+            letGo: letGo,
             policy: policy,
             calendar: Calendar(identifier: .gregorian),
             timeZone: TimeZone(secondsFromGMT: 0) ?? .current,
             destinationCapabilities: .unknown
         )
+    }
+
+    // Validates: MED-009
+    /// A version an earlier import let go is not brought back, and leaves its name taken, so the next photo of the same second is found under its own.
+    @Test func aVersionLetGoIsNotImportedAgain() throws {
+        let gone = Self.facts(name: "IMG_1.JPG", captureWallCompact: 20_260_710_120_000)
+        let new = Self.facts(name: "IMG_2.JPG", captureWallCompact: 20_260_710_120_000)
+        let changed = Self.facts(name: "IMG_3.JPG", byteSize: 11, captureWallCompact: 20_260_710_130_000)
+        let plan = try MediaTransferPlanner.planImport(
+            snapshot: Self.snapshot(
+                sourceMedia: [gone, new, changed],
+                letGo: [
+                    #require(gone.importedIdentity),
+                    ImportedFileIdentity(relativePath: changed.relativePath, byteSize: 10, modifiedAtSeconds: 100),
+                ],
+                policy: .from(.default)
+            ),
+            namespace: Self.namespace(folders: ["2026/07"])
+        )
+        #expect(plan.entries.map(\.disposition) == [
+            .skipLetGo,
+            .copy(destination: MediaRelativePath(rawValue: "2026/07/20260710_120000_001.jpeg")),
+            .copy(destination: MediaRelativePath(rawValue: "2026/07/20260710_130000.jpeg")),
+        ])
+        #expect(plan.totals.skipCount == 1)
+        #expect(plan.eraseManifest.entries.map(\.relativePath).contains(gone.relativePath))
     }
 
     /// Namespace whose enumerated folders are derived from the entries themselves

@@ -80,8 +80,8 @@ nonisolated struct TileStackPresentation: Equatable {
 
 extension PhotoStack {
     /// A member's own badge, and its segment in the shown-file switch (DES-116, DES-117):
-    /// `RAW` for a RAW file, else the file's own extension (`JPG`, `HEIC`), so the user can
-    /// tell the files apart; where members share a type, each also carries its place among
+    /// `RAW` for a RAW file, else the file's own extension (`JPG`, `HEIC`), marked `(Otos)`
+    /// for a conversion (ADR 0089), so the user can tell the files apart; where members share a type, each also carries its place among
     /// them in member order (`HEIC 1`, `HEIC 2`).
     nonisolated func label(of member: MediaAssetID) -> String {
         let type = typeLabel(of: member)
@@ -91,7 +91,11 @@ extension PhotoStack {
     }
 
     private nonisolated func typeLabel(of member: MediaAssetID) -> String {
-        isRaw(member) ? "RAW" : member.relativePath.fileExtension.uppercased()
+        if isRaw(member) {
+            return "RAW"
+        }
+        let type = member.relativePath.fileExtension.uppercased()
+        return conversions.contains(member) ? "\(type) (Otos)" : type
     }
 
     /// A collapsed burst's badge (DES-116): the number of photos.

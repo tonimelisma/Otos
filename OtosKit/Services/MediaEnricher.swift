@@ -954,6 +954,16 @@ nonisolated struct MediaEnricher {
         return ("read", fields)
     }
 
+    /// What a local file's own bytes say, as enrichment stores it; nil when they could not be read.
+    @concurrent
+    static func localMetadata(_ url: URL) async -> EnrichedMetadata? {
+        let parsed = MediaMetadataReader.read(url: url)
+        guard !parsed.outcome.shouldRetry else { return nil }
+        return EnrichedMetadata(
+            metadata: map(parsed), kind: normalizedKind(parsed.format), format: MediaFormatToken.normalize(parsed.format)
+        )
+    }
+
     /// Maps the full library result into Otos's owned metadata record — every field, as the
     /// library reports it (ADR 0039): Otos re-derives nothing the library already says.
     static func map(_ result: MediaMetadataResult) -> AssetMetadata {
@@ -983,6 +993,7 @@ nonisolated struct MediaEnricher {
             contentIdentifier: result.contentIdentifier,
             burstIdentifier: result.burstIdentifier,
             captureRequestIdentifier: result.captureRequestIdentifier,
+            isRawConversion: result.isRawConversion ? true : nil,
             continuousShootingFrame: result.continuousShootingFrame,
             exposure: result.exposure.map(ExposureRecord.init),
             logEncoding: result.video?.logEncoding.map(LogEncodingRecord.init),

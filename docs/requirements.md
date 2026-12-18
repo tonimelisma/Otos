@@ -624,11 +624,18 @@ Validates tag sits on a test that can fail.
   Example: Given another connection holds the catalog file's exclusive lock, as the last connection to a WAL file does while it closes, when the Store's pool opens on it, the writer reports that it waits and opens once the lock is let go, rather than failing the open with `SQLITE_BUSY` at its first pragma.
   Implemented in: `OtosKit/Stores/CatalogStorePersistence.swift`, `OtosKit/Stores/CatalogStore.swift`
 
+- **ARC-073** Otos shall show a RAW, the camera's processed stills of the same shot and the still Otos converted from the RAW as one photo (ADR 0089), derived from the files and never stored. [verified]
+  - A conversion shall be known by what its own bytes say (MM-057; `media_asset.is_raw_conversion`, schema v97, written with each metadata record), never by its name alone, and shall belong to the shot whose stem its name carries before ` (Otos)` in the same root and folder.
+  - A shot that holds a conversion shall hold every still of its stem, and shall stay one photo once its RAW is gone; a shot without one shall pair as ARC-062 says.
+  - The photo's key shall be the member the user made it most recently, else the conversion, else the camera's still, else the RAW; while the RAW's edit differs from the one its conversion was made with (`media_asset.converted_recipe_json`), it shall be the RAW in the conversion's place.
+  Example: Given a RAW, its JPEG and a conversion of the RAW, one photo of three files keyed by the conversion; given the RAW is then edited, the RAW is the key, and the conversion again once it is made with that edit; given the RAW goes to the Trash, the JPEG and the conversion are still one photo; given a file named as a conversion whose bytes do not say so, it is a photo of its own.
+  Implemented in: `OtosKit/Models/PhotoStackModels.swift`, `OtosKit/Models/RawConversionName.swift`, `OtosKit/Stores/CatalogQueryGateway.swift`, `OtosKit/Stores/CatalogSchema.swift`
+
 
 ## Media And Originals
 
 - **MED-001** Otos shall keep user originals read-only by default. [verified]
-  - The sole current filesystem exception shall be explicit user-initiated Move to Trash, which uses recoverable system Trash.
+  - The current exceptions shall be explicit user-initiated Move to Trash, which uses recoverable system Trash, and the RAW versions the person chose not to keep (MED-007), which go the same way.
   - No sidecar write shall be permitted.
   - The exception's only byte access shall be the deliberate `MaterializationCoordinator` download of a dataless member that system Trash cannot otherwise accept.
   - Permanent deletion (`FileManager.removeItem`) shall happen only when the user answers `Delete` to an explicit per-occurrence `Delete … immediately?` prompt for items that cannot reach the Trash (APP-027), never automatically.
@@ -668,6 +675,24 @@ Validates tag sits on a test that can fail.
   Example: Given a generated 320×180 30 fps HLG MP4 with sound, a per-frame timed-metadata track, a camera's `uuid` and XML `meta`, and Exposure +1, the export is an MP4 whose `ftyp`, `uuid` and `meta` boxes, sound samples and metadata samples equal the original's, whose video is HEVC 10-bit HLG BT.2020 with `dvvC` level 1 and 30 frames each carrying an RPU, and whose middle frame is brighter; given the same in 4:2:2, the export stays 4:2:2 with Dolby Vision; given SDR QuickTime, an SDR 8-bit HEVC QuickTime with no Dolby Vision; given a trim of 0.2–0.6 s, the movie and every track last 0.4 s and the metadata kept is a run of the original's samples; given a trim of 0.21–0.59 s, the video is frames 7 to 17, each a frame long; given a trim alone of a 2 s HLG clip, the video is a run of the original's samples from a sync sample, each followed by an RPU; given Remove location, only the video and sound tracks and the `ftyp`, `moov` and `mdat` boxes remain, a `camm` track dropped too; given a fragmented movie, AVFoundation writes the HLG video and the sound.
   Implemented in: `OtosKit/Services/MediaFileWriter.swift`, `OtosKit/Services/VideoEncoder.swift`, `OtosKit/Services/MovieContainerWriter.swift`, `OtosKit/Services/MovieContainer.swift`, `OtosKit/Services/DolbyVisionExport.swift`, `OtosKit/Services/MediaExporter.swift`, `OtosKit/Services/HandOffPreparer.swift`, `OtosKit/ViewModels/CatalogWindowViewModelExport.swift`, `OtosKit/ViewModels/CatalogWindowViewModelHandOff.swift`
   Not covered by tests: a camera's own files (4K 4:2:2 HLG with `rtmd`, a phone's Dolby Vision clips with seven `mebx` tracks) are checked by running the export on real clips (`docs/research/2026-11-29-edited-video-bitrate.md`), not in CI; the 4 GB layouts (64-bit `mdat` and chunk offsets) are reasoned, not exercised
+- **MED-007** When a RAW's versions are chosen, Otos shall convert the RAW when a conversion was asked for and the photo has none that shows its current edit, and shall move to the Trash only the versions not kept, and only while a version that is kept is in the library (ADR 0089). [verified]
+  - Only a photo with a RAW has versions to choose; one whose conversion was due and was not made keeps every file, and a photo's only version is always kept.
+  - Keeping the RAW lets the camera's stills go; keeping the JPEG or HEIF lets the RAW go, and with a conversion the camera's stills too. A new conversion replaces one that shows an earlier edit.
+  Example: Given a RAW and its JPEG, converted with only the JPEG or HEIF kept, the RAW and the JPEG go to the Trash once the conversion is in the library; given the conversion fails, both stay; given a RAW alone and no conversion, it stays.
+  Implemented in: `OtosKit/Models/RawVersions.swift`, `OtosKit/Stores/RawVersionSQL.swift`, `OtosKit/Services/RawVersionCoordinator.swift`
+
+- **MED-008** Otos shall keep each request to convert a RAW or let its versions go until it is decided, through a quit or a crash, one undo for everything one import or command moved to the Trash (ADR 0089). [verified]
+  - A conversion shall be written beside its RAW under a name no file has, read back and cataloged before any version is let go, and shall carry the photo's choice, people and dates.
+  - Cancel shall withdraw what is not decided, and those photos keep every version.
+  Example: Given Otos quits with 40 of 312 RAWs converted, the next launch converts the other 272; given Cancel at 40, the 272 keep their files and nothing of theirs goes to the Trash.
+  Implemented in: `OtosKit/Services/RawVersionCoordinator.swift`, `OtosKit/Stores/RawVersionSQL.swift`
+
+- **MED-009** An import that deletes from its card shall delete a photo's files there only once its versions are decided, and a version let go shall not be imported again (ADR 0089). [verified]
+  - A photo whose conversion was due and was not made, or was not reached when the import was cancelled, shall keep its files on the card.
+  - A version let go shall be known by its card path, size and modification date, only while a version kept is in the library, and its photo's new files shall keep the name it held.
+  - Settings changed while a card is attached shall reach its next import.
+  Example: Given a card of two RAWs, one of which cannot be converted, with Erase on, the other's file is deleted from the card and that one's stays; given a card put back after its JPEGs were let go, nothing on it is new; given the kept RAWs then leave the library, the card's files are new again.
+  Implemented in: `OtosKit/Services/MediaImportExecutor.swift`, `OtosKit/Services/MediaTransferPlanner.swift`, `OtosKit/Services/ImportNaming.swift`, `OtosKit/Services/ImportSessionMachine.swift`
 
 
 ## Product Surface
@@ -1334,6 +1359,16 @@ Validates tag sits on a test that can fail.
   - When a catalog from before the two opens (schema v96), a RAW recipe Auto wrote that nobody saved over shall be named Normal's, nothing drawn again.
   Example: Given white, Vivid draws it at 1.22 times white; given three RAWs with Normal, one edited and one reverted, choosing Vivid in Settings switches only the first; given a RAW turned right with Contrast +40, Vivid Auto keeps the turn and sets Contrast to 0.
   Implemented in: `OtosKit/Models/AutoKind.swift`, `OtosKit/Models/DefaultAuto.swift`, `OtosKit/Services/MediaEnricher.swift`, `OtosKit/Services/ImageRenderer.swift`, `OtosKit/Services/LiveEditRenderer.swift`, `OtosKit/Stores/CatalogStore.swift`, `OtosKit/Stores/CatalogSchema.swift`, `OtosKit/Stores/AssetRowSQL.swift`, `OtosKit/ViewModels/EditSession.swift`, `OtosKit/Views/EditPanelView.swift`, `OtosKit/Views/SettingsView.swift`, `OtosKit/OtosApp.swift`
+- **APP-117** Before Otos converts RAWs or lets versions of their photos go, it shall say how many photos it converts and how many RAWs, camera files and earlier conversions it moves to the Trash (ADR 0089). [verified]
+  Example: Given 312 RAWs, 298 with a camera JPEG, converted with only the JPEG or HEIF kept, "Convert 312 photos. Move 312 RAWs and 298 camera files to the Trash."
+  Implemented in: `OtosKit/Models/RawVersions.swift`, `OtosKit/Views/ImportBarPresentation.swift`, `OtosKit/Views/RawVersionSheetView.swift`
+
+- **APP-118** Settings ▸ Import ▸ RAW Photos shall say whether imports convert RAWs, to HEIF or JPEG, and which versions of a photo they keep, off and all until changed; Photo ▸ Manage RAW Versions… shall do the same for the selected photos of a library, asking in a sheet (ADR 0089). [verified]
+  - The command shall act on the selected photos that have a RAW, and be disabled when there is none, on a card or camera, and in an Immich account.
+  - The sheet shall say how much is downloaded first when it is more than 100 MB, and how many photos' edits go to the Trash with their RAWs and show in nothing kept.
+  - Edit ▸ Undo shall bring back what the command moved to the Trash; photos left as they are because something failed shall be reported once, with Show Photos when the shown scope holds any.
+  Example: Given two photos with a RAW and one without selected, the sheet is titled "Manage RAW Versions of 2 Photos"; given the JPEG or HEIF only and no conversion, a RAW beside a JPEG goes to the Trash, a RAW alone stays, and one undo brings the first back.
+  Implemented in: `OtosKit/ViewModels/CatalogWindowViewModelRawVersions.swift`, `OtosKit/Views/RawVersionSheetView.swift`, `OtosKit/Views/SettingsView.swift`, `OtosKit/Models/MediaCompanionModels.swift`
 
 - **APP-114** A photo that is HDR shall be shown, edited and exported in HDR as an iPhone does it: the SDR picture unchanged, and a gain map beside it that says how much brighter each part is (ADR 0087, `HDRLook`). [verified]
   - A RAW, unless its values are Vivid's (APP-116), shall take the look of an iPhone photo: every tone lifted by one fixed curve, a quarter stop in the shadows and a stop at white, and a highlight the decoder holds above white shown where that is brighter, up to 4.6 times white.
@@ -1573,7 +1608,7 @@ Validates tag sits on a test that can fail.
 - **APP-061** Duplicates shall also list versions of the same photo — different files of one capture, keeping the camera original with the most pixels by default — when their stored-thumbnail render signatures nearly match (difference hash within 10 bits, 32 × 32 grayscale mean difference below 4) and no capture fact sets them apart (ADR 0042). [verified]
   - Two files that both name a camera and an instant shall group only when the model and the whole-second instant agree, the body serial agrees where both carry one, and both records carry the same sub-seconds — a record without sub-seconds proves nothing, so the pair does not group.
   - A file without capture metadata shall join only the one original clearly closer than any other.
-  - A RAW shall never group with a processed file.
+  - A RAW shall never group with a processed file, nor a photo Otos converted from a RAW with a file beside it that carries that RAW's name (ADR 0089).
   - A thumbnail an Immich account drew shall never pair with one Otos rendered.
   - Copies in an identical group shall be left to it.
   - An Immich external library's asset shall never be compared, since it names a file a library holds.
@@ -1582,7 +1617,7 @@ Validates tag sits on a test that can fail.
   - A build shall pair again only when the stills, the identical copies or the reach moved, read a still's evidence (render and sub-seconds) only when its stamp moved, and read the copies a group lists for its members every build, so what it publishes is what a build from nothing publishes.
   - A build shall be asked for by rows shown, Live Photo grouping, copies, choices, and a write of the date, kind, record, image or edit of a row Duplicates compares or lists (`DuplicatesHoldSQL`); the same write to a row it cannot see asks for none.
   - Each file shall show as its own photo, tagged Keep or Trash, and Return shall open two side by side in Compare with the group as the filmstrip (DES-107).
-  Example: Given two burst frames with identical pixels but different sub-seconds, no group; given same-second frames with identical pixels whose records carry no sub-seconds, or only one of a pair carrying them, no group; given a stripped, resized copy and its source, one group; given a stripped copy equally close to two frames, none; given a RAW and its JPEG, none; given an account's Immich-drawn thumbnail and a library's Otos rendering of one capture, none, while two Immich-drawn ones pair; given an original and an upscaled stripped copy, the original is kept; given a version in each of two libraries, no pair until Duplicates compares across libraries; given an uploaded and an external-library asset, signed, only the uploaded one is compared, and a record arriving for the external one asks Duplicates for no build while one for the uploaded one does; given 400 random stills across two roots, the proposed pairs are each pair of one bucket that passes the column checks, each once, compared within each library and across them; given a build with nothing changed, nothing is paired and no evidence read; given a choice on a member, its copy changes and the pairing is held; given a member's thumbnail redrawn, then signed again, or its camera changed, each build equals one from nothing; given an owner-shaped catalog, the candidate read is two covering-index searches.
+  Example: Given two burst frames with identical pixels but different sub-seconds, no group; given same-second frames with identical pixels whose records carry no sub-seconds, or only one of a pair carrying them, no group; given a stripped, resized copy and its source, one group; given a stripped copy equally close to two frames, none; given a RAW and its JPEG, none; given a converted photo and its camera's JPEG or a second conversion beside it, none, while one in another folder or under another name groups; given an account's Immich-drawn thumbnail and a library's Otos rendering of one capture, none, while two Immich-drawn ones pair; given an original and an upscaled stripped copy, the original is kept; given a version in each of two libraries, no pair until Duplicates compares across libraries; given an uploaded and an external-library asset, signed, only the uploaded one is compared, and a record arriving for the external one asks Duplicates for no build while one for the uploaded one does; given 400 random stills across two roots, the proposed pairs are each pair of one bucket that passes the column checks, each once, compared within each library and across them; given a build with nothing changed, nothing is paired and no evidence read; given a choice on a member, its copy changes and the pairing is held; given a member's thumbnail redrawn, then signed again, or its camera changed, each build equals one from nothing; given an owner-shaped catalog, the candidate read is two covering-index searches.
   Implemented in: `OtosKit/Models/DuplicateModels.swift`, `OtosKit/Models/RenderSignature.swift`, `OtosKit/Stores/CatalogStoreDuplicates.swift`, `OtosKit/Services/DuplicatesProjection.swift`, `OtosKit/Views/DuplicatesView.swift`, `OtosKit/ViewModels/CatalogWindowViewModelDuplicates.swift`
 
 - **APP-062** An Immich account shall be a library root of kind `immichAccount` (ADR 0046 §2, §3), named by `immich:<normalized server>#<user id>`. [verified]
@@ -2074,7 +2109,7 @@ Validates tag sits on a test that can fail.
   Implemented in: `OtosKit/Models/CatalogModels.swift`, `OtosKit/Models/AssetMetadata.swift`, `OtosKit/Stores/EnrichmentClaimGateway.swift`
 
 - **ENR-008** Otos shall eagerly request every dataless media file that owes any product, its digest alone included (ENR-034), for background enrichment through `MaterializationCoordinator`, accepting the disk growth macOS has not yet evicted. [verified]
-  - If a background- or device-priority download would leave its volume below `FreeSpaceFloor` (5 GB, checked against its volume's `FreeSpaceLedger`, which counts the downloads already committed there without counting twice the ones the figure shows, and the figure the app's `VolumeCapacityHold` gives: one CacheDelete calculation per volume per 60 s, lowered at once by every byte the volume's free count loses), then it shall not be started and shall finish `insufficientLocalSpace`.
+  - If a background- or device-priority download would leave its volume below `FreeSpaceFloor` (5 GB, checked against its volume's `FreeSpaceLedger`, which counts the downloads already committed there without counting twice the ones the figure shows, and the figure the app's `VolumeCapacityHold` gives: one CacheDelete calculation per volume per 60 s, never less than the volume's free bytes (CacheDelete reports 0 of every volume but the startup disk), lowered at once by every byte the volume's free count loses), then it shall not be started and shall finish `insufficientLocalSpace`.
   - A cloud row shall then keep its claim, held by the enrichment scheduler (not outstanding, so it holds back no other row), and be offered again after the 60 s space recheck, and interactive and command downloads shall never wait for the floor.
   - Interactive work shall outrank command work (user-commanded, off-screen: Move to Trash downloads), which outranks device work, which outranks background work.
   - Command work shall run under the bounded background persistence (120 s, fail-fast on provider refusal), be exempt from the background per-root cap, and like interactive stop its transfer when its last waiter leaves.
@@ -2732,6 +2767,11 @@ and, through `script/test.sh`, on macOS.
 - **MM-056** The reader shall report Apple's capture request identifier, the shutter press a
   still came from, from its MakerNote, and none for a still without one. [verified]
   Example: Given an Apple MakerNote with ASCII tag `0x0020`, the identifier is reported trimmed; given a MakerNote without it, none.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/TIFFMetadataParser.swift`, `MediaMetadata/Sources/MediaMetadata/MediaMetadataResult.swift`
+
+- **MM-057** The reader shall report whether a still says Otos converted it from a RAW, from its
+  TIFF Software field, in every container Otos writes a conversion in. [verified]
+  Example: Given a JPEG and a HEIC whose Software is `Otos RAW Conversion`, both are reported as conversions; given a still with another Software or none, it is not.
   Implemented in: `MediaMetadata/Sources/MediaMetadata/TIFFMetadataParser.swift`, `MediaMetadata/Sources/MediaMetadata/MediaMetadataResult.swift`
 
 - **MM-043** The reader shall report the levelling turn of an iPhone back-camera picture from its

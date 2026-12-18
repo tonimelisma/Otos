@@ -257,6 +257,21 @@ extension CatalogReads {
     }
 }
 
+/// What a photo's RAW versions are, and what is owed on them (ADR 0089).
+extension CatalogReads {
+    func rawVersionRequests() async throws -> [RawVersionRequest] {
+        try await store.rawVersionRequests(lane: lane)
+    }
+
+    func rawShot(for request: RawVersionRequest) async throws -> RequestedRawShot {
+        try await store.rawShot(for: request, lane: lane)
+    }
+
+    func managedRawShots(among ids: [MediaAssetID]) async throws -> [ManagedRawShot] {
+        try await store.managedRawShots(among: ids, lane: lane)
+    }
+}
+
 /// Reads only the window asks for.
 extension CatalogReads where Lane == WindowLane {
     /// The owed rows among those on screen: their images are what the window paints next.
@@ -464,6 +479,10 @@ extension CatalogReads where Lane == BackgroundLane {
 
     func librariesHoldContent(_ digests: Set<ContentDigest>) async throws -> Set<ContentDigest> {
         try await store.librariesHoldContent(digests, lane: lane)
+    }
+
+    func versionsLetGo(in destination: LibraryRootPath) async throws -> Set<ImportedFileIdentity> {
+        try await store.versionsLetGo(in: destination, lane: lane)
     }
 
     func uncheckedForFaces(availableLibraryPaths: Set<LibraryRootPath>) async throws -> MediaCount {

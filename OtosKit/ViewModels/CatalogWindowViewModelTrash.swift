@@ -47,6 +47,9 @@ nonisolated enum TrashIntent: Sendable {
     case keepWaitingForSpace([MediaAssetID])
     /// The trash bar's Cancel: every item still waiting to move stays where it is.
     case cancelPending
+    /// Files the RAW version queue already hid behind `batch` (ADR 0089): its undo is this
+    /// window's, as a Move to Trash's is.
+    case adopt(batch: MediaTrashBatchID, ids: [MediaAssetID])
 }
 
 /// What a mark hides: the items a Move to Trash targeted, or — for its redo — exactly the
@@ -378,6 +381,18 @@ extension CatalogWindowViewModel {
         publishUndoState()
     }
 
+    /// Files a conversion or a kept version made unneeded, hidden in the Store already: known to
+    /// the one consumer that undoes them, in order before the undo itself.
+    func adoptLetGo(_ ids: [MediaAssetID], behind batch: MediaTrashBatchID) {
+        submitTrashIntent(.adopt(batch: batch, ids: ids))
+    }
+
+    /// One undo for everything an import or Manage RAW Versions… moved to the Trash.
+    func registerLetGoUndo(batch: MediaTrashBatchID, ids: [MediaAssetID], carries: [DuplicateCarry]) {
+        guard !ids.isEmpty else { return }
+        registerTrashUndo(batch: batch, ids: ids, carries: carries)
+    }
+
     /// Takes the command's entries, undo or redo, back off the stack: its mark failed or hid
     /// nothing, so there is nothing to undo.
     private func removeTrashUndo(batch: MediaTrashBatchID) {
@@ -532,6 +547,8 @@ extension CatalogWindowViewModel {
                     await coordinator.restore(ids)
                 case let .keepWaitingForSpace(ids):
                     await coordinator.keepWaitingForSpace(ids)
+                case let .adopt(batch, ids):
+                    hiddenByBatch[batch, default: []] += ids
                 case .cancelPending:
                     let withdrawn = await coordinator.withdrawAllPending()
                     self?.selectAssets(withdrawn)

@@ -209,7 +209,8 @@ subordinate, rebuildable overlay.
    authors lives only in the Application Support catalog. If portability is needed,
    export the catalog.
 2. Otos mutates the user's files only through explicit, opt-in, user-initiated
-   actions. Absent such an action, nothing on disk changes.
+   actions. Absent such an action, nothing on disk changes. One of them writes a new file
+   into a library: a RAW's conversion, beside it ([ADR 0089](0089-raw-versions-converted-and-kept-as-chosen.md)).
 3. Every overlay for an item shares one lifecycle. It is held for as long as the
    item exists inside a tracked library root and is purged in full, including the
    catalog row, the thumbnail, and any derived values, only when the item is proven

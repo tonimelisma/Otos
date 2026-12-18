@@ -19,12 +19,17 @@
     @Suite(.testScope, .serialized)
     struct CatalogMigrationCostTests {
         /// The newest migration, and the statements that put a catalog it migrated back to the
-        /// schema before it: v96 adds a column, so it goes, and its record.
-        static let newest = CatalogSchema.autoKindMigrationIdentifier
+        /// schema before it: v97 adds two columns, two indexes and three tables, so they go, and its record.
+        static let newest = CatalogSchema.rawConversionMigrationIdentifier
 
         static func schemaBeforeNewest() throws -> [String] {
             [
-                "ALTER TABLE default_auto DROP COLUMN raw_auto",
+                "DROP TABLE import_version_let_go",
+                "DROP TABLE raw_version_request",
+                "DROP TABLE raw_version_import",
+                "DROP INDEX idx_media_asset_raw_conversion",
+                "ALTER TABLE media_asset DROP COLUMN converted_recipe_json",
+                "ALTER TABLE media_asset DROP COLUMN is_raw_conversion",
                 "DELETE FROM grdb_migrations WHERE identifier = '\(newest)'",
             ]
         }

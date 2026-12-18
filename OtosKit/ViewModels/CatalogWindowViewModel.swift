@@ -327,6 +327,18 @@ final class CatalogWindowViewModel {
     @ObservationIgnored let exportStream: AsyncStream<ExportRequest>
     @ObservationIgnored let exportContinuation: AsyncStream<ExportRequest>.Continuation
     @ObservationIgnored var exportTask: Task<Void, Never>?
+    /// Converts RAWs and lets go of versions, for imports and Manage RAW Versions… (ADR 0089).
+    @ObservationIgnored let rawVersionCoordinator: RawVersionCoordinator
+    /// Photo ▸ Manage RAW Versions…'s sheet, while it is shown.
+    var rawVersionSheet: RawVersionSheet?
+    /// RAWs being converted, for the status bar; nil when none is.
+    var rawVersionProgress: RawVersionCoordinator.Progress?
+    /// Photos the queue left as they are, for the alert.
+    var rawVersionReport: RawVersionReport?
+    @ObservationIgnored let rawVersionStream: AsyncStream<RawVersionIntent>
+    @ObservationIgnored let rawVersionContinuation: AsyncStream<RawVersionIntent>.Continuation
+    @ObservationIgnored var rawVersionIntentTask: Task<Void, Never>?
+    @ObservationIgnored var rawVersionEventTask: Task<Void, Never>?
     /// Reads the languages Settings offers for search, once per session.
     @ObservationIgnored var searchLanguageChoicesTask: Task<Void, Never>?
     /// Immich accounts (ADR 0046): the one owner of their sessions and syncs. Nil for a
@@ -981,6 +993,12 @@ final class CatalogWindowViewModel {
             status: trashFileStatus,
             volumeCapacity: volumeCapacity
         )
+        rawVersionCoordinator = RawVersionCoordinator(
+            store: catalogStore,
+            materialization: materializationCoordinator,
+            volumeCapacity: volumeCapacity,
+            trashKick: { [mediaTrashCoordinator] in mediaTrashCoordinator.kick() }
+        )
         // One analyzer reads every face, a still's preview and a video's frames, so the
         // model loads once.
         let faceAnalysis = FaceAnalyzer.bundledAnalysis()
@@ -1094,6 +1112,7 @@ final class CatalogWindowViewModel {
         self.handOffContinuation = handOffContinuation
         self.exportStream = exportStream
         self.exportContinuation = exportContinuation
+        (rawVersionStream, rawVersionContinuation) = AsyncStream<RawVersionIntent>.makeStream(bufferingPolicy: .unbounded)
         let (immichIntentStream, immichIntentContinuation) = AsyncStream<ImmichAccountIntent>.makeStream(
             bufferingPolicy: .unbounded
         )
@@ -1150,6 +1169,8 @@ final class CatalogWindowViewModel {
         handOffTask?.cancel()
         dragDetailsTask?.cancel()
         exportTask?.cancel()
+        rawVersionIntentTask?.cancel()
+        rawVersionEventTask?.cancel()
         defaultAutoReadTask?.cancel()
         exportWork?.task.cancel()
         immichIntentTask?.cancel()
@@ -1208,6 +1229,7 @@ final class CatalogWindowViewModel {
         stackKeyContinuation.finish()
         handOffContinuation.finish()
         exportContinuation.finish()
+        rawVersionContinuation.finish()
         immichIntentContinuation.finish()
         viewportContinuation.finish()
         // The owners below must be told to stop or their own loops would keep them, and
@@ -1219,6 +1241,7 @@ final class CatalogWindowViewModel {
         // it for as long as a text reading takes, and its shutdown ends that reading's child.
         let mediaOps = mediaOperationCoordinator
         let mediaTrash = mediaTrashCoordinator
+        let rawVersions = rawVersionCoordinator
         let enrichment = enrichmentCoordinator
         let materialization = materializationCoordinator
         let refresher = metadataRefresher
@@ -1238,6 +1261,7 @@ final class CatalogWindowViewModel {
                 group.addTask { await searchIndex?.shutdown() }
                 group.addTask { await mediaOps?.shutdown() }
                 group.addTask { await mediaTrash.shutdown() }
+                group.addTask { await rawVersions.shutdown() }
                 group.addTask { await refresher?.shutdown() }
                 group.addTask { await previewHDR?.shutdown() }
                 group.addTask {
@@ -1320,6 +1344,8 @@ extension CatalogWindowViewModel {
         startCatalogOpening(store: store)
         startCatalog(store: store)
         startMediaTrash()
+        // Before imports, which hand it the photos they brought.
+        startRawVersions()
         startDuplicatesIntentConsumer()
         startPeopleIntentConsumer()
         if startsSourceMonitoring {

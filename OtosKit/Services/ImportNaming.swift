@@ -27,7 +27,8 @@ nonisolated struct CaptureWallComponents: Equatable, Sendable {
 nonisolated enum ImportNaming {
     /// Files that name together: one stem key (`FilesystemNamespaceSemantics.stemKey`,
     /// one folder and one stem as the volume compares names) — a RAW and its JPEG, say —
-    /// and a Live Photo's movie with its still, whatever its stem (ADR 0041). They share
+    /// and a Live Photo's movie with its still, whatever its stem (ADR 0041), and a photo Otos
+    /// converted with the RAW it came from (ADR 0089). They share
     /// one name date and one collision suffix.
     struct Bundle: Equatable, Sendable {
         let members: [PlanningFileFacts]
@@ -41,6 +42,18 @@ nonisolated enum ImportNaming {
             self.members = members
             wallCompact = members.compactMap(\.captureWallCompact).max()
             fallbackModifiedAt = members.compactMap(\.contentModifiedAt).min()
+        }
+
+        private init(members: [PlanningFileFacts], datedAs whole: Bundle) {
+            self.members = members
+            wallCompact = whole.wallCompact
+            fallbackModifiedAt = whole.fallbackModifiedAt
+        }
+
+        /// Some of the bundle's files under the date of all of them, so what an earlier import
+        /// named with the others is looked for under the same name.
+        func keeping(_ kept: [PlanningFileFacts]) -> Bundle {
+            Bundle(members: kept, datedAs: self)
         }
 
         /// Whether the policy can name this bundle: a policy that needs a date names a
@@ -81,7 +94,8 @@ nonisolated enum ImportNaming {
         var order: [FilesystemNameKey] = []
         for item in sorted {
             let namedPath = item.livePhotoStillPath ?? item.relativePath
-            let key = FilesystemNamespaceSemantics.stemKey(relativePath: namedPath, capabilities: capabilities)
+            let stemKey = FilesystemNamespaceSemantics.stemKey(relativePath: namedPath, capabilities: capabilities)
+            let key = item.isRawConversion ? RawConversionName.rawStemKey(of: stemKey) : stemKey
             if groups[key] == nil {
                 order.append(key)
             }
@@ -127,13 +141,14 @@ nonisolated enum ImportNaming {
         let baseName: String
         switch policy.destinationNamePolicy {
         case .original:
-            baseName = member.relativePath.stem
+            baseName = member.isRawConversion ? RawConversionName.rawStem(of: member.relativePath.stem) : member.relativePath.stem
         case .captureDateTime:
             guard let timestamp else { return nil }
             baseName = timestamp.dateTimeFileName
         }
         let ext = destinationExtension(for: member, policy: policy)
-        let fileName = baseName + suffixToken(suffix) + (ext.isEmpty ? "" : ".\(ext)")
+        let conversion = member.isRawConversion ? RawConversionName.suffix(of: member.relativePath.stem) ?? "" : ""
+        let fileName = baseName + suffixToken(suffix) + conversion + (ext.isEmpty ? "" : ".\(ext)")
         return MediaRelativePath(folder: folder, fileName: fileName)
     }
 

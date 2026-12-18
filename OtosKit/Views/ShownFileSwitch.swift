@@ -24,7 +24,7 @@ struct ShownFileSwitch: View {
         .pickerStyle(.segmented)
         .labelsHidden()
         .fixedSize()
-        .help(photo.id.kind == .pair
+        .help(photo.id.kind == .pair && photo.conversions.isEmpty
             ? "Choose which file of this RAW+JPEG pair is shown and edited"
             : "Choose which of this photo’s files is shown and edited")
         .accessibilityLabel("Shown file")

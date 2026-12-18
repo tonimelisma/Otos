@@ -100,6 +100,7 @@ actor MediaOperationCoordinator {
         unreadableRetryDelays: [Duration] = [.seconds(1), .seconds(4), .seconds(16), .seconds(60)],
         volumeCapacity: @escaping VolumeCapacityReader,
         makeExecutor: (@Sendable (LibraryRootPath) -> any ImportExecuting)? = nil,
+        rawVersions: RawVersionCoordinator? = nil,
         cameraImport: CameraImportAccess? = nil,
         materializationRequester: MaterializationRequesting? = nil,
         autoEjectHandler: (@Sendable (LibraryRoot) async -> Void)? = nil
@@ -129,7 +130,8 @@ actor MediaOperationCoordinator {
                     store: capturedStore,
                     cameraImport: capturedCamera,
                     materializationRequester: capturedMaterialization,
-                    volumeCapacity: volumeCapacity
+                    volumeCapacity: volumeCapacity,
+                    rawVersions: rawVersions
                 )
             }
         }
@@ -235,7 +237,7 @@ actor MediaOperationCoordinator {
     }
 
     func preferencesDidChange() async {
-        send(.preferencesChanged)
+        send(.preferencesChanged(ImportPreferencesStore.load(defaults: preferences)))
     }
 
     func setSessionPreferences(_ prefs: ImportPreferences, for source: LibraryRootPath) async {
@@ -615,6 +617,7 @@ actor MediaOperationCoordinator {
                 sourceKind: request.sourceKind,
                 sourceDeviceIdentity: request.sourceDeviceIdentity,
                 deleteSourceRequested: request.deleteSourceRequested,
+                rawVersions: request.rawVersions,
                 runID: request.runID
             ) { progress in
                 sampleSink.yield(progress)

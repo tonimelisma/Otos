@@ -206,13 +206,13 @@ final class RawAndFileTypeTests: XCTestCase {
 
     // Validates: MM-046
     func testRevisionsMoveOnlyForTheFamiliesThatChanged() {
-        XCTAssertEqual(MediaMetadataReader.extractionRevision(for: .tiff), 4, "Capture request identifier")
-        XCTAssertEqual(MediaMetadataReader.extractionRevision(for: .jpeg), 4, "Capture request identifier")
-        XCTAssertEqual(MediaMetadataReader.extractionRevision(for: .heif), 5, "Capture request identifier")
+        XCTAssertEqual(MediaMetadataReader.extractionRevision(for: .tiff), 5, "Whether the still is a RAW's conversion")
+        XCTAssertEqual(MediaMetadataReader.extractionRevision(for: .jpeg), 5, "Whether the still is a RAW's conversion")
+        XCTAssertEqual(MediaMetadataReader.extractionRevision(for: .heif), 6, "Whether the still is a RAW's conversion")
         XCTAssertEqual(MediaMetadataReader.extractionRevision(for: .isoBMFF), 5, "Video exposure (0.9.12)")
         XCTAssertEqual(MediaMetadataReader.extractionRevision(for: .unknown), 2, "PNG, WebP and GIF left it (0.8.0)")
-        XCTAssertEqual(MediaMetadataReader.extractionRevision(for: .png), 4, "Capture request identifier")
-        XCTAssertEqual(MediaMetadataReader.extractionRevision(for: .webp), 4, "Capture request identifier")
+        XCTAssertEqual(MediaMetadataReader.extractionRevision(for: .png), 5, "Whether the still is a RAW's conversion")
+        XCTAssertEqual(MediaMetadataReader.extractionRevision(for: .webp), 5, "Whether the still is a RAW's conversion")
         XCTAssertEqual(MediaMetadataReader.extractionRevision(for: .gif), 0)
         XCTAssertEqual(MediaMetadataReader.extractionRevision(for: .riffAVI), 0)
         XCTAssertEqual(

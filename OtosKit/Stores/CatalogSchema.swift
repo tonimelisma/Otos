@@ -3975,6 +3975,69 @@ nonisolated enum CatalogSchema {
         """,
     ]
 
+    /// v97 (ADR 0089): photos converted from RAWs, and which versions of a photo are kept.
+    /// - `media_asset.is_raw_conversion`: whether the file says Otos converted it from a RAW, as
+    ///   MediaMetadata reads it, written with each metadata record. No stored record holds it:
+    ///   MediaMetadata's still revisions rose with it, so `MetadataRefresher` re-reads them.
+    /// - `idx_media_asset_raw_conversion`: the folders holding one, which the stack candidates'
+    ///   read adds to the folders holding a RAW.
+    /// - `media_asset.converted_recipe_json`: on a RAW, the recipe its conversion was drawn with,
+    ///   Auto's or a neutral one included; null when no conversion is known here.
+    /// - `raw_version_import`: what an import that is still copying does with its RAWs once
+    ///   every file is in the library.
+    /// - `raw_version_request`: the RAWs whose versions are still to be made or let go.
+    /// - `import_version_let_go`: what an import copied and then let go, by the card file it
+    ///   came from, while the version kept in its place is in the catalog.
+    static let rawConversionMigrationIdentifier = "v97_raw_conversions"
+
+    static let rawConversionStatements = [
+        "ALTER TABLE media_asset ADD COLUMN is_raw_conversion INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE media_asset ADD COLUMN converted_recipe_json TEXT",
+        """
+        CREATE INDEX idx_media_asset_raw_conversion ON media_asset(library_root_id, parent_path)
+        WHERE is_raw_conversion = 1
+        """,
+        """
+        CREATE TABLE raw_version_import (
+            import_batch_unix_ms INTEGER PRIMARY KEY,
+            converts_to TEXT CHECK (converts_to IN ('heif', 'jpeg')),
+            keeps TEXT NOT NULL CHECK (keeps IN ('all', 'raw', 'processed'))
+        )
+        """,
+        """
+        CREATE TABLE raw_version_request (
+            library_root_id INTEGER NOT NULL,
+            relative_path TEXT NOT NULL,
+            converts_to TEXT CHECK (converts_to IN ('heif', 'jpeg')),
+            keeps TEXT NOT NULL CHECK (keeps IN ('all', 'raw', 'processed')),
+            import_batch_unix_ms INTEGER,
+            trash_batch_unix_ms INTEGER NOT NULL,
+            PRIMARY KEY (library_root_id, relative_path),
+            FOREIGN KEY (library_root_id, relative_path)
+                REFERENCES media_asset(library_root_id, relative_path)
+                ON DELETE CASCADE ON UPDATE CASCADE
+        ) WITHOUT ROWID
+        """,
+        """
+        CREATE TABLE import_version_let_go (
+            library_root_id INTEGER NOT NULL,
+            kept_relative_path TEXT NOT NULL,
+            source_relative_path TEXT NOT NULL,
+            source_byte_size INTEGER NOT NULL,
+            source_modified_at_epoch INTEGER NOT NULL,
+            PRIMARY KEY (library_root_id, source_relative_path, source_byte_size, source_modified_at_epoch, kept_relative_path),
+            FOREIGN KEY (library_root_id, kept_relative_path)
+                REFERENCES media_asset(library_root_id, relative_path)
+                ON DELETE CASCADE ON UPDATE CASCADE
+        ) WITHOUT ROWID
+        """,
+        // Without it every deleted or moved row would walk the table for its children.
+        """
+        CREATE INDEX idx_import_version_let_go_kept
+        ON import_version_let_go(library_root_id, kept_relative_path)
+        """,
+    ]
+
     /// v90, and how many recipes it took back (`op=catalog.migration.exposureRange`).
     static func migrateToExposureRange(_ db: Database) throws {
         try db.execute(sql: exposureRangeStatement)

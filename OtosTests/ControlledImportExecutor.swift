@@ -178,6 +178,7 @@ actor ControlledImportExecutor: ImportExecuting {
         sourceKind: LibraryRootKind,
         sourceDeviceIdentity: DeviceIdentity?,
         deleteSourceRequested: Bool,
+        rawVersions: RawVersionChoice,
         runID: String,
         onProgress: @Sendable @escaping (MediaOperationProgress) -> Void
     ) async -> MediaImportExecutionResult {
@@ -198,6 +199,7 @@ actor ControlledImportExecutor: ImportExecuting {
                 sourceKind: sourceKind,
                 sourceDeviceIdentity: sourceDeviceIdentity,
                 deleteSourceRequested: deleteSourceRequested,
+                rawVersions: rawVersions,
                 runID: runID,
                 onProgress: onProgress
             )

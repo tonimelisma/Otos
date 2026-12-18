@@ -112,7 +112,9 @@ volume to keep at least the free-space floor after that entry lands:
   lowers it at once by every byte the volume's own free count (`statfs`, microseconds) has
   lost since. Every write that reaches the disk still shows in the next decision; space freed
   shows at the next calculation, so the held figure can only be low, which the floor
-  tolerates (Consequences);
+  tolerates (Consequences). CacheDelete answers for the startup disk only and reports 0 of
+  every other volume (research 2026-12-17), so a calculation is never taken as less than the
+  volume's free count, which on those volumes is the figure;
 - the run's first reading less every byte the run has committed since: entries in
   flight and the bytes entries landed, with a refused, failed or cancelled entry's
   bytes, and a download's whose file was already local, returned (a write settles with

@@ -147,7 +147,7 @@ struct SettingsView: View {
                 preferences: importPreferences,
                 setPreferences: setImportPreferences
             )
-            .frame(width: 520, height: 330)
+            .frame(width: 520, height: 550)
             .tabItem {
                 Label("Import", systemImage: "square.and.arrow.down")
             }
@@ -188,6 +188,8 @@ enum LibraryRemovalNoticePresentation {
             "It will be removed from Otos when its import finishes."
         case .mediaTrash:
             "It will be removed from Otos when its items finish moving to the Trash."
+        case .rawConversion:
+            "It will be removed from Otos when a RAW photo finishes converting."
         case .reorganization:
             "It will be removed from Otos when its reorganization finishes."
         case .libraryRemoval:
@@ -230,6 +232,18 @@ private struct ImportSettingsView: View {
                     Text("Keep original name").tag(DestinationNamePolicy.original)
                     Text("Capture date and time").tag(DestinationNamePolicy.captureDateTime)
                 }
+            }
+
+            Section {
+                RawVersionControls(
+                    converts: binding(\.convertsRaw),
+                    format: binding(\.rawConversionFormat),
+                    keeps: binding(\.keptVersions)
+                )
+            } header: {
+                Text("RAW Photos")
+            } footer: {
+                Text("Versions you don’t keep are moved to the Trash. A photo’s only version is always kept.")
             }
         }
         .formStyle(.grouped)
