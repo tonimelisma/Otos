@@ -134,6 +134,9 @@ final class CatalogWindowViewModel {
     /// given (ADR 0020).
     private(set) var foldedInfoSections: Set<PhotoInfo.SectionID>
     private(set) var foldedEditSections: Set<EditSection>
+    /// The pane Settings shows, remembered across launches like `gridColumnCount`: SwiftUI
+    /// remembers it only while nothing else can choose it, and the Import pane opens RAW Photos.
+    private(set) var settingsTab: SettingsTab
     /// Ephemeral mouse-selection truth (selection, ⇧-range anchor, base islands). Owned
     /// here so grid and filmstrip renderers share one model across mode switches; mutated
     /// only through the intents in `CatalogWindowViewModelSelection.swift`. Not
@@ -416,11 +419,11 @@ final class CatalogWindowViewModel {
     /// Settings ▸ General's View Full HDR (ADR 0087): photos that are HDR are shown so. Display
     /// only: what is stored, exported and edited is the same either way.
     var viewsFullHDR: Bool
-    /// Settings ▸ General's file for a RAW photo copied, dragged, shared or opened in another app
+    /// Settings ▸ RAW Photos' file for a RAW photo copied, dragged, shared or opened in another app
     /// (ADR 0037).
     var rawHandOffFormat: RAWHandOffFormat
-    /// Settings ▸ General's Apply Auto (ADR 0075): whether Auto is applied to every unedited RAW,
-    /// and which Auto a RAW gets, then and from the Auto button (ADR 0088).
+    /// What Auto is applied to by default: the Auto an unedited RAW gets, if any, and whether
+    /// camera videos get theirs (ADR 0075, ADR 0090).
     /// The catalog holds it, since enrichment applies it and a turn off takes back what it
     /// applied; the window reads it once at start and is its one editor.
     var defaultAuto = DefaultAutoSetting()
@@ -913,6 +916,7 @@ final class CatalogWindowViewModel {
         findsDuplicatesAcrossLibraries = preferences.bool(forKey: Self.findsDuplicatesAcrossLibrariesDefaultsKey)
         showsRawPairsAsOne = preferences.object(forKey: Self.showsRawPairsAsOneDefaultsKey) as? Bool ?? true
         viewsFullHDR = preferences.object(forKey: Self.viewsFullHDRDefaultsKey) as? Bool ?? true
+        settingsTab = preferences.string(forKey: Self.settingsTabDefaultsKey).flatMap(SettingsTab.init) ?? .general
         rawHandOffFormat = preferences.string(forKey: Self.rawHandOffFormatDefaultsKey).flatMap(RAWHandOffFormat.init) ?? .jpeg
         searchLanguages = SearchLanguages.resolved(
             stored: preferences.object(forKey: Self.searchLanguagesDefaultsKey) as? [String],
@@ -2368,6 +2372,7 @@ extension CatalogWindowViewModel {
     static let searchLanguagesDefaultsKey = "search.languages"
     static let findsDuplicatesAcrossLibrariesDefaultsKey = "duplicates.acrossLibraries"
     static let showsRawPairsAsOneDefaultsKey = "stacks.rawPairsAsOne"
+    static let settingsTabDefaultsKey = "settings.tab"
     static let viewsFullHDRDefaultsKey = "photos.viewFullHDR"
     static let rawHandOffFormatDefaultsKey = "handOff.rawFormat"
     static let dismissedCameraBannersDefaultsKey = "dismissedCameraConnectionBannerIdentities"
@@ -2400,6 +2405,12 @@ extension CatalogWindowViewModel {
         }
         stripTileEdge = clamped
         preferences.set(Double(clamped), forKey: Self.stripTileEdgeDefaultsKey)
+    }
+
+    func setSettingsTab(_ tab: SettingsTab) {
+        guard tab != settingsTab else { return }
+        settingsTab = tab
+        preferences.set(tab.rawValue, forKey: Self.settingsTabDefaultsKey)
     }
 
     static func clampedStripTileEdge(_ requested: CGFloat?) -> CGFloat {

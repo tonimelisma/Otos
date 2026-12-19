@@ -224,8 +224,7 @@ struct ImportSessionMachineTests {
         own.deleteSourceAfterImport = true
         _ = machine.handle(.sessionPreferencesChanged(own, source: Self.card))
         var changed = ImportPreferences.default
-        changed.convertsRaw = true
-        changed.keptVersions = .processed
+        changed.rawVersions = RawVersionChoice(converts: .heif, keeps: .processed)
 
         _ = machine.handle(.preferencesChanged(changed))
         _ = machine.handle(.importQueued(source: Self.card))

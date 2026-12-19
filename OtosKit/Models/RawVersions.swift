@@ -4,9 +4,9 @@ import Foundation
 ///
 /// A photo shot as RAW can have three kinds of file: the RAW, what the camera wrote beside it
 /// (a JPEG, a HEIF, or both), and what Otos converted from the RAW. Two independent choices say
-/// which there are to be: whether Otos converts RAWs, and which versions a photo with more than
-/// one keeps. Settings ▸ Import holds them for imports, and Photo ▸ Manage RAW Versions… asks
-/// for them for photos already in a library.
+/// which there are to be: whether Otos converts RAWs, and which versions of a photo with more than
+/// one go to the Trash. Settings ▸ RAW Photos holds them for imports, and Photo ▸ Manage RAW
+/// Versions… asks for them for photos already in a library.
 ///
 /// `RawVersionPolicy` is the only place that turns the choices into files, so the sheet's
 /// sentence, the import bar and the queue (`RawVersionCoordinator`) cannot disagree. Its one
@@ -18,14 +18,6 @@ nonisolated enum KeptVersions: String, CaseIterable, Equatable, Sendable {
     /// A JPEG or HEIF without the RAW: Otos's conversion when RAWs are converted, else what
     /// there is. A RAW that is the photo's only version stays.
     case processed
-
-    var title: String {
-        switch self {
-        case .all: "All versions"
-        case .raw: "RAW, without the camera’s JPEG or HEIF"
-        case .processed: "JPEG or HEIF only"
-        }
-    }
 }
 
 nonisolated struct RawVersionChoice: Equatable, Sendable {
@@ -38,6 +30,30 @@ nonisolated struct RawVersionChoice: Equatable, Sendable {
     /// Whether the choice asks for anything: with neither, every file stays as it is.
     var changesNothing: Bool {
         converts == nil && keeps == .all
+    }
+
+    /// What the choices are shown as names the files that go to the Trash, never the ones kept:
+    /// the same `keeps` lets different files go with a conversion and without one, so the words
+    /// follow `converts`.
+    var trashQuestion: String {
+        converts == nil ? "For RAW + JPEG or HEIF pairs, move to Trash:" : "After converting, move to Trash:"
+    }
+
+    func trashTitle(_ keeps: KeptVersions) -> String {
+        switch (keeps, converts) {
+        case (.all, _): "Nothing"
+        case (.raw, nil): "JPEG or HEIF"
+        case (.raw, _): "Camera’s JPEG or HEIF"
+        case (.processed, nil): "RAW"
+        case (.processed, _): "RAW and camera’s JPEG or HEIF"
+        }
+    }
+
+    /// When a photo keeps files the choice would have let go.
+    var exception: String {
+        converts == nil
+            ? "A RAW without a JPEG or HEIF is always kept."
+            : "If a photo can’t be converted, all its files are kept."
     }
 }
 

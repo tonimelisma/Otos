@@ -21,7 +21,7 @@ struct CatalogWindowViewModelRawVersionsTests {
                 ManagedRawShot(shot: RawShot(raw: id("2.ARW")), hasEdit: false, byteSize: 10),
             ],
             download: PartialByteCount(knownBytes: download, unknownCount: 0),
-            format: .heif
+            choice: RawVersionChoice(converts: .heif, keeps: .all)
         )
     }
 
@@ -32,28 +32,31 @@ struct CatalogWindowViewModelRawVersionsTests {
         #expect(sheet.summary.sentence == "Convert 2 photos.")
         #expect(sheet.actionTitle == "Convert")
 
-        sheet.keeps = .processed
+        sheet.choice.keeps = .processed
         #expect(sheet.summary.sentence == "Convert 2 photos. Move 2 RAWs and 1 camera file to the Trash.")
-        #expect(sheet.warnings.isEmpty, "the conversion shows the edit")
+        #expect(sheet.notes(look: .vivid) == ["Unedited photos are converted with Vivid Auto."], "the conversion shows the edit")
+        #expect(sheet.notes(look: nil) == ["Unedited photos are converted without Auto."])
 
-        sheet.converts = false
+        sheet.choice.converts = nil
         #expect(sheet.summary.sentence == "Move 1 RAW to the Trash.")
         #expect(sheet.actionTitle == "Move to Trash")
         #expect(sheet.changed.map(\.raw) == [Self.id("1.ARW")])
-        #expect(sheet.warnings == ["The edits of 1 photo are on its RAW and go to the Trash with it."])
+        #expect(sheet.notes(look: .vivid) == ["The edits of 1 photo are on its RAW and go to the Trash with it."])
 
-        sheet.keeps = .all
+        sheet.choice.keeps = .all
         #expect(sheet.summary.sentence == "Nothing to change.")
         #expect(sheet.changed.isEmpty)
     }
 
     // Validates: APP-118
     @Test func theSheetSaysWhenRawsAreDownloadedFirst() {
-        #expect(Self.sheet(download: 2_300_000_000).warnings == ["2.3 GB of RAWs is downloaded first."])
-        #expect(Self.sheet(download: 50_000_000).warnings.isEmpty)
+        #expect(Self.sheet(download: 2_300_000_000).notes(look: .normal) == [
+            "Unedited photos are converted with Normal Auto.", "2.3 GB of RAWs is downloaded first.",
+        ])
+        #expect(Self.sheet(download: 50_000_000).notes(look: .normal).count == 1)
         var sheet = Self.sheet(download: 2_300_000_000)
-        sheet.converts = false
-        #expect(sheet.warnings.isEmpty, "nothing is asked for, so nothing is downloaded")
+        sheet.choice.converts = nil
+        #expect(sheet.notes(look: .normal).isEmpty, "nothing is asked for, so nothing is downloaded")
     }
 
     // Validates: APP-118
@@ -93,8 +96,8 @@ struct CatalogWindowViewModelRawVersionsTests {
         try await waitUntil { model.rawVersionSheet != nil }
         var sheet = try #require(model.rawVersionSheet)
         #expect(sheet.shots.map(\.shot.raw.relativePath.rawValue) == ["DSC1.ARW", "DSC2.ARW"])
-        sheet.converts = false
-        sheet.keeps = .processed
+        sheet.choice.converts = nil
+        sheet.choice.keeps = .processed
         model.setRawVersionSheet(sheet)
         model.confirmRawVersions()
 

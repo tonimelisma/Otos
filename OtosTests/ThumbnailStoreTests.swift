@@ -39,7 +39,7 @@ struct ThumbnailStoreTests {
             relativePath: MediaRelativePath(rawValue: "clip.mov")
         )
         let size = try #require(try FileManager.default.attributesOfItem(atPath: video.path)[.size] as? Int64)
-        let edited = RenderingEdit(saved: EditRecipe(exposure: 0.5), revision: 1, defaultAuto: DefaultAutoSetting(applies: false))
+        let edited = RenderingEdit(saved: EditRecipe(exposure: 0.5), revision: 1, defaultAuto: DefaultAutoSetting.off)
         let enricher = MediaEnricher.live(
             thumbnailDirectory: thumbnails, readinessChecker: TestEnrichmentReadinessChecker(result: .materialized)
         )

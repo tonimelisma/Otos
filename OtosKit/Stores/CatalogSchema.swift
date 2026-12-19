@@ -4038,6 +4038,23 @@ nonisolated enum CatalogSchema {
         """,
     ]
 
+    /// v98 (ADR 0090): RAWs and camera videos each have their own choice of Auto by default.
+    /// `raw_auto` names the RAWs' or is null for none, and `videos` says whether videos get
+    /// theirs. The one switch both had becomes both, so no item is drawn again.
+    static let defaultAutoByKindMigrationIdentifier = "v98_default_auto_by_kind"
+
+    static let defaultAutoByKindStatements = [
+        "ALTER TABLE default_auto RENAME TO default_auto_v96",
+        """
+        CREATE TABLE default_auto (
+            raw_auto TEXT CHECK (raw_auto IN ('normal', 'vivid')),
+            videos INTEGER NOT NULL CHECK (videos IN (0, 1))
+        )
+        """,
+        "INSERT INTO default_auto (raw_auto, videos) SELECT CASE WHEN applies THEN raw_auto END, applies FROM default_auto_v96",
+        "DROP TABLE default_auto_v96",
+    ]
+
     /// v90, and how many recipes it took back (`op=catalog.migration.exposureRange`).
     static func migrateToExposureRange(_ db: Database) throws {
         try db.execute(sql: exposureRangeStatement)

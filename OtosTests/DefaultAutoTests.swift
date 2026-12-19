@@ -5,7 +5,7 @@ import GRDB
 import Synchronization
 import Testing
 
-/// One Auto, Lightroom's kind (ADR 0075, ADR 0076): while Settings ▸ General's Apply Auto is on,
+/// One Auto, Lightroom's kind (ADR 0075, ADR 0076): while Settings applies Auto by default,
 /// enrichment writes Auto's slider values into every unedited RAW's and camera HDR video's recipe
 /// and draws the item with them;
 /// Revert to Original keeps a photo from getting it again; turning the setting off takes back
@@ -72,8 +72,8 @@ struct DefaultAutoTests {
             return result
         }
 
-        let off = try await enriched(raw, RenderingEdit(saved: nil, revision: 0, defaultAuto: DefaultAutoSetting(applies: false)))
-        #expect(off.defaultAuto == DefaultAutoSetting(applies: false) && off.defaultAutoRecipe == nil)
+        let off = try await enriched(raw, RenderingEdit(saved: nil, revision: 0, defaultAuto: DefaultAutoSetting.off))
+        #expect(off.defaultAuto == DefaultAutoSetting.off && off.defaultAutoRecipe == nil)
         let reverted = try await enriched(raw, RenderingEdit(saved: .neutral, revision: 2, defaultAuto: DefaultAutoSetting()))
         #expect(reverted.defaultAuto == nil && reverted.defaultAutoRecipe == nil && reverted.editRevision == 2)
         let jpeg = try await enriched(still, RenderingEdit(saved: nil, revision: 0, defaultAuto: DefaultAutoSetting()))
@@ -94,11 +94,11 @@ struct DefaultAutoTests {
         try await withEditableLibrary(fileCount: 2, fileExtension: "dng", write: RAWFixtures.writeDarkScene) { library in
             let (auto, plain) = (library.ids[0], library.ids[1])
             let values = EditRecipe(exposure: 0.8, shadows: 30)
-            try await library.store.setDefaultAuto(DefaultAutoSetting(applies: false))
+            try await library.store.setDefaultAuto(DefaultAutoSetting.off)
             #expect(try await library.store.applyEnrichmentBatch([Self.result(auto, recipe: values, library)]) == .applied(count: 0))
             #expect(try await library.store.applyEnrichmentBatch([Self.result(plain, decidedUnder: DefaultAutoSetting(), library)]) == .applied(count: 0))
             #expect(try await library.store.applyEnrichmentBatch([
-                Self.result(plain, decidedUnder: DefaultAutoSetting(applies: false), library),
+                Self.result(plain, decidedUnder: DefaultAutoSetting.off, library),
             ]) == .applied(count: 1))
 
             try await library.store.setDefaultAuto(DefaultAutoSetting())
@@ -126,9 +126,9 @@ struct DefaultAutoTests {
             let editedDetail = try #require(try await library.store.windowReads.mediaTileDetails(for: [edited])[edited])
             #expect(MediaAssetTilePresentation.isEdited(editedDetail))
 
-            try await library.store.setDefaultAuto(DefaultAutoSetting(applies: false))
-            try await library.store.setDefaultAuto(DefaultAutoSetting(applies: false))
-            #expect(try await library.store.windowReads.defaultAuto() == DefaultAutoSetting(applies: false))
+            try await library.store.setDefaultAuto(DefaultAutoSetting.off)
+            try await library.store.setDefaultAuto(DefaultAutoSetting.off)
+            #expect(try await library.store.windowReads.defaultAuto() == DefaultAutoSetting.off)
             let takenBack = try await library.store.backgroundReads.renderingEdit(for: kept)
             #expect(takenBack.saved == nil && takenBack.revision == 2 && !takenBack.appliesAuto(to: kept.fileURL))
             #expect(try await library.store.windowReads.editRecipe(for: edited)?.recipe == EditRecipe(exposure: 1.1, shadows: 30))
@@ -137,7 +137,7 @@ struct DefaultAutoTests {
 
             // The photo taken back is drawn again as shot, at its new revision.
             #expect(try await library.store.applyEnrichmentBatch([
-                Self.result(kept, decidedUnder: DefaultAutoSetting(applies: false), revision: takenBack.revision, library),
+                Self.result(kept, decidedUnder: DefaultAutoSetting.off, revision: takenBack.revision, library),
             ]) == .applied(count: 1))
             try await library.store.setDefaultAuto(DefaultAutoSetting())
             #expect(try await Self.rendered(library) == [kept: false, edited: true, reverted: true])
@@ -179,7 +179,7 @@ struct DefaultAutoTests {
             catalogChanged()
             try await waitUntil { model.editSession.editDraft == values }
 
-            try await library.store.setDefaultAuto(DefaultAutoSetting(applies: false))
+            try await library.store.setDefaultAuto(DefaultAutoSetting.off)
             catalogChanged()
             try await waitUntil { model.editSession.editDraft == .neutral }
 
@@ -206,7 +206,7 @@ struct DefaultAutoTests {
     @Test func anUneditedRAWGetsVividWhenSettingsSaySo() async throws {
         try await withEditableLibrary(fileCount: 1, fileExtension: "dng", write: RAWFixtures.writeDarkScene) { library in
             let id = library.ids[0]
-            let vivid = DefaultAutoSetting(applies: true, raw: .vivid)
+            let vivid = DefaultAutoSetting(raw: .vivid)
             try await library.store.setDefaultAuto(vivid)
             let edit = try await library.store.backgroundReads.renderingEdit(for: id)
             let enricher = MediaEnricher.live(
@@ -250,7 +250,7 @@ struct DefaultAutoTests {
             _ = try await library.store.setEditRecipe(EditRecipe(exposure: 1.1), for: edited)
             _ = try await library.store.setEditRecipe(.neutral, for: reverted)
 
-            let vivid = DefaultAutoSetting(applies: true, raw: .vivid)
+            let vivid = DefaultAutoSetting(raw: .vivid)
             try await library.store.setDefaultAuto(vivid)
             #expect(try await library.store.windowReads.defaultAuto() == vivid)
             #expect(try await Self.rendered(library) == [kept: false, edited: true, reverted: true, unread: false])
@@ -263,12 +263,51 @@ struct DefaultAutoTests {
             let drawn = try Self.result(kept, decidedUnder: vivid, revision: 2, autoRecipe: EditRecipe.neutral.vivid, library)
             #expect(await library.store.applyEnrichmentBatch([drawn]) == .applied(count: 1))
 
-            let off = DefaultAutoSetting(applies: false, raw: .vivid)
+            let off = DefaultAutoSetting.off
             try await library.store.setDefaultAuto(off)
             let shot = try Self.result(kept, decidedUnder: off, revision: 4, library)
             #expect(await library.store.applyEnrichmentBatch([shot]) == .applied(count: 1))
-            try await library.store.setDefaultAuto(DefaultAutoSetting(applies: false, raw: .normal))
+            try await library.store.setDefaultAuto(DefaultAutoSetting(raw: nil, videos: true))
             #expect(try await Self.rendered(library)[kept] == true)
+        }
+    }
+
+    // Validates: APP-109
+    /// RAWs and videos each have their own choice (ADR 0090): giving up one takes Auto back from
+    /// that kind alone, and neither choice decides whether the other kind gets Auto.
+    @Test(arguments: [("dng", DefaultAutoSetting(videos: false), DefaultAutoSetting(raw: nil)),
+                      ("mov", DefaultAutoSetting(raw: nil), DefaultAutoSetting(videos: false))])
+    func eachKindFollowsItsOwnChoice(fileExtension: String, others: DefaultAutoSetting, own: DefaultAutoSetting) async throws {
+        try await withEditableLibrary(fileCount: 1, fileExtension: fileExtension, write: { try Data("v".utf8).write(to: $0) }) { library in
+            let id = library.ids[0]
+            let values = EditRecipe(exposure: 0.8)
+            #expect(try await library.store.applyEnrichmentBatch([Self.result(id, recipe: values, library)]) == .applied(count: 1))
+            try await library.store.setDefaultAuto(others)
+            #expect(try await library.store.windowReads.defaultAuto() == others)
+            #expect(try await library.store.windowReads.editRecipe(for: id)?.recipe == values)
+            #expect(RenderingEdit(saved: nil, revision: 0, defaultAuto: others).appliesAuto(to: id.fileURL))
+
+            try await library.store.setDefaultAuto(own)
+            let edit = try await library.store.backgroundReads.renderingEdit(for: id)
+            #expect(edit.saved == nil && !edit.appliesAuto(to: id.fileURL))
+            #expect(own.rawButton == .normal)
+        }
+    }
+
+    // Validates: APP-109
+    /// A file named as a RAW whose bytes are a picture's is given a RAW's Auto by its name, so
+    /// giving the RAWs' Auto up takes it back too.
+    @Test func aPictureNamedAsARAWGivesItsAutoBackWithTheRAWs() async throws {
+        try await withEditableLibrary(fileCount: 1, fileExtension: "dng", write: { try Data("v".utf8).write(to: $0) }) { library in
+            let id = library.ids[0]
+            #expect(try await library.store.applyEnrichmentBatch([
+                Self.result(id, recipe: EditRecipe(exposure: 0.8), library),
+            ]) == .applied(count: 1))
+            try await makeTestDatabaseQueue(path: library.databaseURL.path(percentEncoded: false)).write { db in
+                try db.execute(sql: "UPDATE media_asset SET enriched_kind = 'image'")
+            }
+            try await library.store.setDefaultAuto(DefaultAutoSetting(raw: nil))
+            #expect(try await library.store.backgroundReads.renderingEdit(for: id).saved == nil)
         }
     }
 
@@ -278,7 +317,7 @@ struct DefaultAutoTests {
         try await withEditableLibrary(fileCount: 1, fileExtension: "mov", write: { try Data("v".utf8).write(to: $0) }) { library in
             let values = EditRecipe(exposure: 0.8)
             #expect(try await library.store.applyEnrichmentBatch([Self.result(library.ids[0], recipe: values, library)]) == .applied(count: 1))
-            try await library.store.setDefaultAuto(DefaultAutoSetting(applies: true, raw: .vivid))
+            try await library.store.setDefaultAuto(DefaultAutoSetting(raw: .vivid))
             #expect(try await Self.rendered(library) == [library.ids[0]: true])
             #expect(try await library.store.windowReads.editRecipe(for: library.ids[0])?.recipe == values)
         }
@@ -310,7 +349,7 @@ struct DefaultAutoTests {
             model.editSession.applyAuto()
             try await waitUntil { model.editSession.readingAuto == nil && model.editSession.hasSettledEdits }
             #expect(model.editSession.editDraft.auto == .normal && model.editSession.editDraft.exposure > 0)
-            model.setDefaultAuto(DefaultAutoSetting(applies: true, raw: .vivid))
+            model.setDefaultAuto(DefaultAutoSetting(raw: .vivid))
             model.editSession.applyAuto()
             try await waitUntil { model.editSession.hasSettledEdits }
             #expect(model.editSession.editDraft == vivid)
@@ -380,7 +419,7 @@ struct DefaultAutoTests {
     @Test func turningTheSettingOnReleasesCameraVideos() async throws {
         try await withEditableLibrary(fileCount: 3, fileExtension: "mov", write: { try Data("v".utf8).write(to: $0) }) { library in
             let (camera, phone, edited) = (library.ids[0], library.ids[1], library.ids[2])
-            try await library.store.setDefaultAuto(DefaultAutoSetting(applies: false))
+            try await library.store.setDefaultAuto(DefaultAutoSetting.off)
             _ = try await library.store.setEditRecipe(EditRecipe(exposure: 1), for: edited)
             let queue = try makeTestDatabaseQueue(path: library.databaseURL.path(percentEncoded: false))
             try await queue.write { db in

@@ -4512,7 +4512,7 @@ extension CatalogStore {
         }
     }
 
-    /// Settings ▸ General's Apply Auto (ADR 0075), and the Auto a RAW gets (ADR 0088).
+    /// What Settings applies Auto to by default (ADR 0075, ADR 0088).
     func defaultAuto(lane: CatalogReadLane) async throws -> DefaultAutoSetting {
         try await reader(for: lane).readFreeingConnection(Self.defaultAuto)
     }
@@ -4521,47 +4521,49 @@ extension CatalogStore {
         guard let row = try Row.fetchOne(db, sql: AssetRowSQL.defaultAutoSQL) else {
             throw CatalogStoreError.defaultAutoMissing
         }
-        return try defaultAuto(row)
+        return defaultAuto(row)
     }
 
-    private nonisolated static func defaultAuto(_ row: Row) throws -> DefaultAutoSetting {
-        guard let raw = AutoKind(rawValue: row["raw_auto"]) else {
-            throw CatalogStoreError.defaultAutoMissing
-        }
-        return DefaultAutoSetting(applies: row["applies"], raw: raw)
+    private nonisolated static func defaultAuto(_ row: Row) -> DefaultAutoSetting {
+        DefaultAutoSetting(raw: (row["raw_auto"] as String?).flatMap(AutoKind.init), videos: row["videos"])
     }
 
-    /// Changes Settings' Apply Auto or the Auto a RAW gets (ADR 0075, ADR 0088), and in the same
-    /// write does what the change asks of the photos: turned on, every rendered item Auto covers
-    /// with no recipe saved is released, so enrichment applies Auto and draws it again; turned
-    /// off, every recipe Auto wrote by default that nobody saved over is taken back and its
-    /// rendering released; the other kind chosen while it is on, both for RAWs alone. Current
-    /// images stay until the new rendering lands, and one already in flight under the old setting
-    /// is refused when it lands (`EnrichmentResultEdit`). Setting the value it already holds
-    /// changes nothing.
+    /// Changes what Auto is applied to by default (ADR 0075, ADR 0088), and in the same write does
+    /// what the change asks of the items of each kind it names: one that had an Auto and has
+    /// another or none gives back every recipe Auto wrote by default that nobody saved over, its
+    /// rendering released; one that gets an Auto has every rendered item with no recipe saved
+    /// released, so enrichment applies it and draws the item again. Current images stay until the
+    /// new rendering lands, and one already in flight under the old setting is refused when it
+    /// lands (`EnrichmentResultEdit`). Setting the value it already holds changes nothing.
     func setDefaultAuto(_ setting: DefaultAutoSetting) async throws {
         let changed: Int? = try await database().write { db in
             let held = try Self.defaultAuto(db)
             guard held != setting else {
                 return nil
             }
-            try db.execute(sql: AssetRowSQL.writeDefaultAutoSQL, arguments: [setting.applies, setting.raw.rawValue])
-            let statements = switch (held.applies, setting.applies) {
-            case (false, true): [AssetRowSQL.releaseUnautomatedRenderingsSQL]
-            case (true, false): [AssetRowSQL.takeBackDefaultAutoSQL]
-            case (true, true): [AssetRowSQL.releaseUnautomatedRAWRenderingsSQL, AssetRowSQL.takeBackDefaultAutoRAWsSQL]
-            case (false, false): [String]()
+            try db.execute(sql: AssetRowSQL.writeDefaultAutoSQL, arguments: [setting.raw?.rawValue, setting.videos])
+            var changed = 0
+            func change(_ kind: MediaKind, takesBack: Bool, applies: Bool) throws {
+                if applies {
+                    try db.execute(sql: AssetRowSQL.releaseUnautomatedRenderingsSQL, arguments: [kind.rawValue])
+                    changed += db.changesCount
+                }
+                if takesBack {
+                    try db.execute(sql: AssetRowSQL.takeBackDefaultAutoSQL, arguments: [kind == .video])
+                    changed += db.changesCount
+                }
             }
-            return try statements.reduce(0) { total, statement in
-                try db.execute(sql: statement)
-                return total + db.changesCount
+            if held.raw != setting.raw {
+                try change(.raw, takesBack: held.raw != nil, applies: setting.raw != nil)
             }
+            if held.videos != setting.videos {
+                try change(.video, takesBack: held.videos, applies: setting.videos)
+            }
+            return changed
         }
-        OtosLog.catalog.noticeOperation("catalog.defaultAuto", phase: "finish", fields: [
-            "applies": "\(setting.applies)",
-            "raw": setting.raw.rawValue,
-            "photos": changed.map { "\($0)" } ?? "unchanged",
-        ])
+        OtosLog.catalog.noticeOperation("catalog.defaultAuto", phase: "finish", fields: setting.logFields.merging([
+            "items": changed.map { "\($0)" } ?? "unchanged",
+        ]) { _, new in new })
         if changed != nil {
             notifyCatalogChanged(.changed([.images, .detail, .duplicateFacts], rows: .unnamed))
         }

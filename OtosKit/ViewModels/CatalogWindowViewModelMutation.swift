@@ -136,9 +136,9 @@ extension CatalogWindowViewModel {
             do {
                 try await store.setDefaultAuto(setting)
             } catch {
-                OtosLog.catalog.errorOperation("catalog.defaultAuto", phase: "failed", fields: [
-                    "applies": "\(setting.applies)", "raw": setting.raw.rawValue, "error": String(describing: error),
-                ])
+                OtosLog.catalog.errorOperation("catalog.defaultAuto", phase: "failed", fields: setting.logFields.merging([
+                    "error": String(describing: error),
+                ]) { _, new in new })
             }
             return nil
         }

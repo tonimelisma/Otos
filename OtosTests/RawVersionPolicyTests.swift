@@ -120,4 +120,25 @@ struct RawVersionPolicyTests {
         #expect(RawVersionPolicy.summary(of: shots, .init(converts: nil, keeps: .processed)).sentence == "Move 1 RAW to the Trash.")
         #expect(RawVersionPolicy.summary(of: shots, .none).sentence == "Nothing to change.")
     }
+
+    // Validates: APP-118
+    /// The controls name the files that go to the Trash. Each name is checked against what the
+    /// policy lets go of a RAW with a camera JPEG, so the words and the act cannot drift apart.
+    @Test(arguments: [
+        (nil, KeptVersions.all, "Nothing"),
+        (nil, .raw, "JPEG or HEIF"),
+        (nil, .processed, "RAW"),
+        (RAWHandOffFormat.heif, .all, "Nothing"),
+        (.heif, .raw, "Camera’s JPEG or HEIF"),
+        (.heif, .processed, "RAW and camera’s JPEG or HEIF"),
+    ])
+    func theChoicesNameWhatGoesToTheTrash(converts: RAWHandOffFormat?, keeps: KeptVersions, title: String) {
+        let choice = RawVersionChoice(converts: converts, keeps: keeps)
+        #expect(choice.trashTitle(keeps) == title)
+        let gone = RawVersionPolicy.letGo(RawShot(raw: raw, camera: [jpeg]), choice, converted: converts == nil ? nil : converted)
+        #expect(gone.contains(raw) == title.contains("RAW"))
+        #expect(gone.contains(jpeg) == title.contains("JPEG"))
+        #expect(choice.trashQuestion == (converts == nil
+                ? "For RAW + JPEG or HEIF pairs, move to Trash:" : "After converting, move to Trash:"))
+    }
 }
