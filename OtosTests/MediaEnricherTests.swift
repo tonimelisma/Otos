@@ -130,7 +130,7 @@ struct MediaEnricherTests {
             MediaAssetID(libraryRootPath: LibraryRootPath(rawValue: "/Volumes/CARD"), relativePath: MediaRelativePath(rawValue: "a.jpg")),
             .localFile(fixtureDirectory.appending(path: "jpeg-exif-offset-date.jpg")), 100, 1000,
             [.metadata, .provisionalThumbnail],
-            RenderingEdit(saved: edited, revision: 1, defaultAuto: DefaultAutoSetting(applies: false))
+            RenderingEdit(saved: edited, revision: 1, defaultAuto: DefaultAutoSetting.off)
         )
         guard case let .complete(result) = outcome else {
             Issue.record("expected .complete, got \(outcome)")

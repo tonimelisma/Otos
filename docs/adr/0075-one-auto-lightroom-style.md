@@ -1,7 +1,8 @@
 # 0075. One Auto, Lightroom style
 
 - Status: accepted; extended to camera HDR and log video by [0076](0076-camera-video-auto-sets-the-sliders.md),
-  and with a second Auto for RAWs, Vivid, by [0088](0088-two-autos-for-raw-photos.md)
+  and with a second Auto for RAWs, Vivid, by [0088](0088-two-autos-for-raw-photos.md);
+  RAWs and videos have a setting each by [0090](0090-raw-settings-in-one-tab.md)
 - Date: 2026-12-01
 
 ## Context and problem

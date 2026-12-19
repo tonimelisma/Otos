@@ -1,6 +1,11 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// Settings' panes, named so one can open another; the raw value is what the preferences hold.
+nonisolated enum SettingsTab: String {
+    case general, libraries, removableMedia, importing, rawPhotos
+}
+
 /// Settings renders a narrow library-management surface from projected library
 /// rows. It can show availability without owning catalog orchestration.
 struct SettingsView: View {
@@ -34,8 +39,11 @@ struct SettingsView: View {
     let setSearchLanguages: ([String]) -> Void
     let immichAccounts: ImmichAccountControls
 
+    let tab: SettingsTab
+    let setTab: (SettingsTab) -> Void
+
     var body: some View {
-        TabView {
+        TabView(selection: Binding(get: { tab }, set: setTab)) {
             Form {
                 Toggle(
                     "Advance after choosing Liked, Not Rated, or Disliked",
@@ -51,36 +59,16 @@ struct SettingsView: View {
                         set: { value in setAsksBeforeLargeTrashDownload(value) }
                     )
                 )
+                // ADR 0076, ADR 0090: a camera's flat footage with its Auto. RAWs have their own
+                // choice in the RAW Photos tab.
                 Toggle(
-                    "Show a RAW photo and its JPEG or HEIF as one photo",
+                    "Apply Auto to camera HDR and log videos",
                     isOn: Binding(
-                        get: { showsRawPairsAsOne },
-                        set: { value in setShowsRawPairsAsOne(value) }
+                        get: { defaultAuto.videos },
+                        set: { value in setDefaultAuto(DefaultAutoSetting(raw: defaultAuto.raw, videos: value)) }
                     )
                 )
-                // ADR 0075, ADR 0076: Lightroom Classic's Raw Defaults with Auto Settings. Revert to
-                // Original turns it off for one item.
-                Toggle(
-                    "Apply Auto to unedited RAW photos and camera videos",
-                    isOn: Binding(
-                        get: { defaultAuto.applies },
-                        set: { value in setDefaultAuto(DefaultAutoSetting(applies: value, raw: defaultAuto.raw)) }
-                    )
-                )
-                .help("Set the sliders of each unedited RAW photo and camera HDR or log video with Auto")
-                // ADR 0088. It stays available with the switch above off: the Auto button uses it.
-                Picker(
-                    "Auto for RAW photos",
-                    selection: Binding(
-                        get: { defaultAuto.raw },
-                        set: { value in setDefaultAuto(DefaultAutoSetting(applies: defaultAuto.applies, raw: value)) }
-                    )
-                ) {
-                    ForEach(AutoKind.allCases) { kind in
-                        Text(kind.title).tag(kind)
-                    }
-                }
-                .help("Normal reads each photo; Vivid gives every RAW photo a camera’s vivid contrast and color")
+                .help("Set the sliders of each unedited camera HDR or log video with Auto")
                 // The name and the act of iPhone's Settings ▸ Photos ▸ View Full HDR (ADR 0087).
                 Toggle(
                     "View full HDR",
@@ -90,18 +78,6 @@ struct SettingsView: View {
                     )
                 )
                 .help("Show HDR and RAW photos at the display’s full brightness")
-                Picker(
-                    "Copy and share RAW photos as",
-                    selection: Binding(
-                        get: { rawHandOffFormat },
-                        set: { value in setRawHandOffFormat(value) }
-                    )
-                ) {
-                    ForEach(RAWHandOffFormat.allCases, id: \.self) { format in
-                        Text(format.title).tag(format)
-                    }
-                }
-                .help("The file made when a RAW photo is copied, dragged, shared or opened in another app")
                 Toggle(
                     "Find duplicates across libraries and accounts",
                     isOn: Binding(
@@ -116,10 +92,11 @@ struct SettingsView: View {
                 )
             }
             .formStyle(.grouped)
-            .frame(width: 520, height: 415)
+            .frame(width: 520, height: 290)
             .tabItem {
                 Label("General", systemImage: "gearshape")
             }
+            .tag(SettingsTab.general)
 
             LibrariesSettingsView(
                 libraries: libraries,
@@ -132,6 +109,7 @@ struct SettingsView: View {
             .tabItem {
                 Label("Libraries", systemImage: "folder")
             }
+            .tag(SettingsTab.libraries)
 
             RemovableMediaSettingsView(
                 sources: removableSources,
@@ -142,15 +120,34 @@ struct SettingsView: View {
             .tabItem {
                 Label("Removable Media", systemImage: "sdcard")
             }
+            .tag(SettingsTab.removableMedia)
 
             ImportSettingsView(
                 preferences: importPreferences,
-                setPreferences: setImportPreferences
+                setPreferences: setImportPreferences,
+                showRawPhotos: { setTab(.rawPhotos) }
             )
-            .frame(width: 520, height: 550)
+            .frame(width: 520, height: 336)
             .tabItem {
                 Label("Import", systemImage: "square.and.arrow.down")
             }
+            .tag(SettingsTab.importing)
+
+            RawPhotosSettingsView(
+                defaultAuto: defaultAuto,
+                setDefaultAuto: setDefaultAuto,
+                importPreferences: importPreferences,
+                setImportPreferences: setImportPreferences,
+                handOffFormat: rawHandOffFormat,
+                setHandOffFormat: setRawHandOffFormat,
+                showsPairsAsOne: showsRawPairsAsOne,
+                setShowsPairsAsOne: setShowsRawPairsAsOne
+            )
+            .frame(width: 520, height: 430)
+            .tabItem {
+                Label("RAW Photos", systemImage: "camera.aperture")
+            }
+            .tag(SettingsTab.rawPhotos)
         }
         // Each tab sizes the window to itself (Settings: resize per pane), so a short
         // pane is not left mostly empty.
@@ -203,6 +200,7 @@ enum LibraryRemovalNoticePresentation {
 private struct ImportSettingsView: View {
     let preferences: ImportPreferences
     let setPreferences: (ImportPreferences) -> Void
+    let showRawPhotos: () -> Void
 
     var body: some View {
         Form {
@@ -235,15 +233,9 @@ private struct ImportSettingsView: View {
             }
 
             Section {
-                RawVersionControls(
-                    converts: binding(\.convertsRaw),
-                    format: binding(\.rawConversionFormat),
-                    keeps: binding(\.keptVersions)
-                )
-            } header: {
-                Text("RAW Photos")
-            } footer: {
-                Text("Versions you don’t keep are moved to the Trash. A photo’s only version is always kept.")
+                LabeledContent("Converting RAW photos") {
+                    Button("RAW Photo Settings…", action: showRawPhotos)
+                }
             }
         }
         .formStyle(.grouped)
@@ -260,6 +252,74 @@ private struct ImportSettingsView: View {
                 setPreferences(next)
             }
         )
+    }
+}
+
+/// Everything Settings says about RAWs, in the order it happens to one (ADR 0090): how it looks,
+/// what an import makes of it and lets go, and what other apps get. The look is one choice for
+/// what Otos shows and for what it converts, so a conversion looks as its photo did.
+private struct RawPhotosSettingsView: View {
+    let defaultAuto: DefaultAutoSetting
+    let setDefaultAuto: (DefaultAutoSetting) -> Void
+    let importPreferences: ImportPreferences
+    let setImportPreferences: (ImportPreferences) -> Void
+    let handOffFormat: RAWHandOffFormat
+    let setHandOffFormat: (RAWHandOffFormat) -> Void
+    let showsPairsAsOne: Bool
+    let setShowsPairsAsOne: (Bool) -> Void
+
+    var body: some View {
+        Form {
+            Section {
+                // ADR 0075, ADR 0088: Lightroom Classic's Raw Defaults with Auto Settings. Revert
+                // to Original turns it off for one photo.
+                Picker(
+                    "Look for unedited photos",
+                    selection: Binding(
+                        get: { defaultAuto.raw },
+                        set: { value in setDefaultAuto(DefaultAutoSetting(raw: value, videos: defaultAuto.videos)) }
+                    )
+                ) {
+                    Text("None").tag(AutoKind?.none)
+                    Divider()
+                    ForEach(AutoKind.allCases) { kind in
+                        Text("\(kind.title) Auto").tag(AutoKind?.some(kind))
+                    }
+                }
+                .help("Normal reads each photo; Vivid gives every RAW photo a camera’s vivid contrast and color")
+            } footer: {
+                Text("Used in Otos and for conversions. Your own edits are always kept.")
+            }
+
+            Section {
+                RawVersionControls(choice: Binding(
+                    get: { importPreferences.rawVersions },
+                    set: { value in
+                        var changed = importPreferences
+                        changed.rawVersions = value
+                        setImportPreferences(changed)
+                    }
+                ))
+            } header: {
+                Text("On Import")
+            } footer: {
+                Text(importPreferences.rawVersions.exception)
+            }
+
+            Section {
+                Picker("Copy and share as", selection: Binding(get: { handOffFormat }, set: setHandOffFormat)) {
+                    ForEach(RAWHandOffFormat.allCases, id: \.self) { format in
+                        Text(format.title).tag(format)
+                    }
+                }
+                .help("The file made when a RAW photo is copied, dragged, shared or opened in another app")
+                Toggle(
+                    "Show a RAW photo and its JPEG or HEIF as one photo",
+                    isOn: Binding(get: { showsPairsAsOne }, set: setShowsPairsAsOne)
+                )
+            }
+        }
+        .formStyle(.grouped)
     }
 }
 
@@ -588,7 +648,9 @@ private struct LibrariesSettingsView: View {
         setSearchLanguages: { _ in },
         immichAccounts: ImmichAccountControls(
             isAvailable: true, statuses: [:], sheet: nil, begin: { _ in }, add: { _, _, _ in }, cancel: {}
-        )
+        ),
+        tab: .rawPhotos,
+        setTab: { _ in }
     )
 }
 

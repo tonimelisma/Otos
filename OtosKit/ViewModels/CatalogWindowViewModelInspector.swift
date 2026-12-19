@@ -111,7 +111,7 @@ extension CatalogWindowViewModel {
             loupeVideoState: { [unowned self] in loupeVideoState },
             showsSelectedScope: { [unowned self] in showsSelectedScope },
             isEditPanelPresented: { [unowned self] in isEditPanelPresented },
-            rawAuto: { [unowned self] in defaultAuto.raw },
+            rawAuto: { [unowned self] in defaultAuto.rawButton },
             panePreview: { [unowned self] slot in panePreviews[slot] },
             expectedAsset: { [unowned self] slot in expectedAsset(for: slot) },
             setInspectorPane: { [unowned self] pane in setInspectorPane(pane) },

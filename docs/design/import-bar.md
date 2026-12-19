@@ -265,9 +265,11 @@ error, which this is not.
 
 **When Settings has the import do something with RAWs** (ADR 0089), and this card brings some,
 L3 is that, below only the space line, because it too changes what the click will do:
-`Converts 312 RAW photos`, `Converts 312 RAW photos, leaves out the camera’s JPEG or HEIF`,
-`Converts 312 RAW photos, keeps only the converted versions`, `Keeps only the RAW of 298 photos`
-or `Keeps only the JPEG or HEIF of 298 photos`. The choice is made in Settings ▸ Import, never here.
+`Converts 312 RAW photos`, `Converts 312 RAW photos, then moves the camera files to the Trash`,
+`Converts 312 RAW photos, then moves the RAWs and camera files to the Trash` (`the RAWs` when no
+camera file came with them), `Moves the JPEG or HEIF of 298 photos to the Trash` or `Moves the RAW of
+298 photos to the Trash`. It names what goes, never what is kept (DES-128). The choice is made in
+Settings ▸ RAW Photos, never here.
 
 - **Nothing new:** L1 `Nothing new on this card` · L3 `All 181 items are already in
   Summer Photos` (`… in your libraries` under the rule above) · action `Eject Card`. The

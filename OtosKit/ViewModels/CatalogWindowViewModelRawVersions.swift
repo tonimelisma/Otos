@@ -23,13 +23,7 @@ nonisolated struct RawVersionSheet: Equatable, Sendable {
     let shots: [ManagedRawShot]
     /// What the RAWs weigh that are not on this Mac; nil when that could not be read.
     let download: PartialByteCount?
-    var converts = true
-    var format: RAWHandOffFormat
-    var keeps = KeptVersions.all
-
-    var choice: RawVersionChoice {
-        RawVersionChoice(converts: converts ? format : nil, keeps: keeps)
-    }
+    var choice: RawVersionChoice
 
     var title: String {
         "Manage RAW Versions of \(shots.count == 1 ? "1 Photo" : "\(shots.count.formatted()) Photos")"
@@ -45,7 +39,7 @@ nonisolated struct RawVersionSheet: Equatable, Sendable {
     }
 
     var actionTitle: String {
-        converts && summary.converted > 0 || summary.trashed == 0 ? "Convert" : "Move to Trash"
+        summary.converted > 0 || summary.trashed == 0 ? "Convert" : "Move to Trash"
     }
 
     /// Edits that go to the Trash with their RAW, since no conversion shows them.
@@ -55,9 +49,14 @@ nonisolated struct RawVersionSheet: Equatable, Sendable {
         }
     }
 
-    /// What the choices cost beyond the sentence, one line each.
-    var warnings: [String] {
+    /// What there is to know beyond the sentence, one line each, at most two: `look` is the Auto
+    /// unedited RAWs get, which their conversions show, and a conversion loses no edit.
+    func notes(look: AutoKind?) -> [String] {
         var lines: [String] = []
+        if shots.contains(where: { !$0.hasEdit && RawVersionPolicy.converts($0.shot, choice) }) {
+            lines.append(look.map { "Unedited photos are converted with \($0.title) Auto." }
+                ?? "Unedited photos are converted without Auto.")
+        }
         if lostEdits > 0 {
             lines.append(lostEdits == 1
                 ? "The edits of 1 photo are on its RAW and go to the Trash with it."
@@ -207,7 +206,10 @@ extension CatalogWindowViewModel {
 
     private func openRawVersionSheet(_ shots: [ManagedRawShot], download: PartialByteCount?) {
         guard !shots.isEmpty, rawVersionSheet == nil else { return }
-        rawVersionSheet = RawVersionSheet(shots: shots, download: download, format: importPreferences.rawConversionFormat)
+        rawVersionSheet = RawVersionSheet(
+            shots: shots, download: download,
+            choice: RawVersionChoice(converts: importPreferences.rawVersions.converts ?? .heif, keeps: .all)
+        )
     }
 
     private func apply(_ event: RawVersionCoordinator.Event) {

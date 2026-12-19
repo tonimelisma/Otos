@@ -75,37 +75,34 @@ nonisolated enum AssetRowSQL {
     /// An item's saved edit and Settings' Apply Auto, read together (`RenderingEdit`): one row
     /// whether or not the item exists, its recipe columns NULL when it does not.
     static let renderingEditSQL = """
-    SELECT d.applies, d.raw_auto, m.edit_recipe_json, m.edit_revision
+    SELECT d.raw_auto, d.videos, m.edit_recipe_json, m.edit_revision
     FROM default_auto AS d LEFT JOIN media_asset AS m ON \(AssetKey.exactText("m"))
     """
 
-    static let defaultAutoSQL = "SELECT applies, raw_auto FROM default_auto"
+    static let defaultAutoSQL = "SELECT raw_auto, videos FROM default_auto"
 
-    static let writeDefaultAutoSQL = "UPDATE default_auto SET applies = ?, raw_auto = ?"
+    static let writeDefaultAutoSQL = "UPDATE default_auto SET raw_auto = ?, videos = ?"
 
-    /// Turning Apply Auto on (ADR 0075): every item it covers with no recipe saved that Otos has
-    /// rendered is released, so enrichment applies Auto and draws it again; its current images
-    /// stay until that rendering lands. One Otos has not rendered gets Auto when it renders it.
+    /// Applying Auto to a kind (`raw` or `video`, ADR 0075): every item of it Auto covers with no
+    /// recipe saved that Otos has rendered is released, so enrichment applies Auto and draws it
+    /// again; its current images stay until that rendering lands. One Otos has not rendered gets Auto when it renders it.
     static let releaseUnautomatedRenderingsSQL = """
     UPDATE media_asset SET rendered_source_size = NULL, rendered_source_mtime = NULL
     WHERE \(DefaultAuto.coveredSQL()) AND edit_recipe_json IS NULL AND rendered_source_size IS NOT NULL
+        AND best_kind = ?
     """
 
-    /// Turning Apply Auto off (ADR 0075): every recipe Auto wrote by default that nobody has
+    /// Taking Auto back from a kind (ADR 0075): every recipe Auto wrote by default that nobody has
     /// saved over since is taken back — the photo has no recipe again, under its next revision —
     /// and its rendering released, so enrichment draws it as shot; its current images stay until
-    /// then. A photo anyone edited, reverted included, keeps its recipe.
+    /// then. A photo anyone edited, reverted included, keeps its recipe. Auto writes recipes only
+    /// to videos and to what is named as a RAW, whatever its bytes are, so all but videos are the
+    /// RAWs' choice.
     static let takeBackDefaultAutoSQL = """
     UPDATE media_asset SET edit_recipe_json = NULL, edit_revision = edit_revision + 1,
         default_auto_revision = NULL, rendered_source_size = NULL, rendered_source_mtime = NULL
-    WHERE default_auto_revision = edit_revision
+    WHERE default_auto_revision = edit_revision AND (best_kind IS 'video') = ?
     """
-
-    /// Choosing the other Auto for RAWs while Apply Auto is on (ADR 0088): the two statements
-    /// above for RAWs alone. Each RAW Auto applied to that nobody has changed, and each rendered
-    /// with no recipe, is left for enrichment to apply the new one to. A video's Auto is its own.
-    static let takeBackDefaultAutoRAWsSQL = takeBackDefaultAutoSQL + " AND best_kind = 'raw'"
-    static let releaseUnautomatedRAWRenderingsSQL = releaseUnautomatedRenderingsSQL + " AND best_kind = 'raw'"
 
     /// Auto's values written by default into an item with no recipe, under its next revision,
     /// which `default_auto_revision` names (ADR 0075). Run only after the rendering drawn with

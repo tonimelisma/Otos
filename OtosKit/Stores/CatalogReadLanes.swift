@@ -247,7 +247,7 @@ extension CatalogReads {
         try await store.renderingEdit(for: id, lane: lane)
     }
 
-    /// Settings ▸ General's Apply Auto (ADR 0075).
+    /// What Settings applies Auto to by default (ADR 0075, ADR 0090).
     func defaultAuto() async throws -> DefaultAutoSetting {
         try await store.defaultAuto(lane: lane)
     }

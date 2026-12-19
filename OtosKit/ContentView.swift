@@ -225,6 +225,7 @@ private struct RawVersionNotices: ViewModifier {
                 if let sheet = viewModel.rawVersionSheet {
                     RawVersionSheetView(
                         sheet: sheet,
+                        look: viewModel.defaultAuto.raw,
                         setSheet: viewModel.setRawVersionSheet,
                         confirm: viewModel.confirmRawVersions,
                         cancel: viewModel.cancelRawVersionSheet

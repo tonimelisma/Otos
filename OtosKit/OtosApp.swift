@@ -629,7 +629,9 @@ public struct OtosApp: App {
                     begin: { catalogViewModel.beginAddingImmichAccount(server: $0) },
                     add: { catalogViewModel.addImmichAccount(server: $0, email: $1, password: $2) },
                     cancel: { catalogViewModel.cancelImmichAccountSheet() }
-                )
+                ),
+                tab: catalogViewModel.settingsTab,
+                setTab: catalogViewModel.setSettingsTab
             )
         }
     }

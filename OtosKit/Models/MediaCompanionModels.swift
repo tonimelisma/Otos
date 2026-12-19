@@ -150,17 +150,8 @@ nonisolated struct ImportPreferences: Equatable, Sendable {
     var autoEjectAfterImport: Bool
     var destinationFolderPolicy: DestinationFolderPolicy
     var destinationNamePolicy: DestinationNamePolicy
-    /// Whether an import converts its RAWs (ADR 0089).
-    var convertsRaw = false
-    /// What it converts them to, kept while it converts none.
-    var rawConversionFormat = RAWHandOffFormat.heif
-    /// Which versions of a photo with more than one it keeps.
-    var keptVersions = KeptVersions.all
-
-    /// What an import does with the RAWs it brings in.
-    var rawVersions: RawVersionChoice {
-        RawVersionChoice(converts: convertsRaw ? rawConversionFormat : nil, keeps: keptVersions)
-    }
+    /// What an import does with the RAWs it brings in (ADR 0089).
+    var rawVersions = RawVersionChoice.none
 
     static let `default` = ImportPreferences(
         importSidecarFiles: true,
@@ -188,7 +179,7 @@ nonisolated enum DestinationNamePolicy: String, Equatable, Sendable, CaseIterabl
 // with a scoped comment.
 
 /// Typed read/write owner for import preferences. Keys are stable for the
-/// Settings Import tab.
+/// Settings Import and RAW Photos tabs.
 nonisolated enum ImportPreferencesStore {
     static func load(defaults: any PreferenceStore) -> ImportPreferences {
         ImportPreferences(
@@ -206,12 +197,12 @@ nonisolated enum ImportPreferencesStore {
                 rawValue: defaults.string(forKey: ImportPreferences.destinationNamePolicyKey)
                     ?? ImportPreferences.default.destinationNamePolicy.rawValue
             ) ?? ImportPreferences.default.destinationNamePolicy,
-            convertsRaw: defaults.object(forKey: ImportPreferences.convertsRawKey) as? Bool
-                ?? ImportPreferences.default.convertsRaw,
-            rawConversionFormat: defaults.string(forKey: ImportPreferences.rawConversionFormatKey)
-                .flatMap(RAWHandOffFormat.init) ?? ImportPreferences.default.rawConversionFormat,
-            keptVersions: defaults.string(forKey: ImportPreferences.keptVersionsKey)
-                .flatMap(KeptVersions.init) ?? ImportPreferences.default.keptVersions
+            rawVersions: RawVersionChoice(
+                converts: defaults.object(forKey: ImportPreferences.convertsRawKey) as? Bool == true
+                    ? defaults.string(forKey: ImportPreferences.rawConversionFormatKey).flatMap(RAWHandOffFormat.init) ?? .heif
+                    : nil,
+                keeps: defaults.string(forKey: ImportPreferences.keptVersionsKey).flatMap(KeptVersions.init) ?? .all
+            )
         )
     }
 
@@ -221,8 +212,10 @@ nonisolated enum ImportPreferencesStore {
         defaults.set(preferences.autoEjectAfterImport, forKey: ImportPreferences.autoEjectAfterImportKey)
         defaults.set(preferences.destinationFolderPolicy.rawValue, forKey: ImportPreferences.destinationFolderPolicyKey)
         defaults.set(preferences.destinationNamePolicy.rawValue, forKey: ImportPreferences.destinationNamePolicyKey)
-        defaults.set(preferences.convertsRaw, forKey: ImportPreferences.convertsRawKey)
-        defaults.set(preferences.rawConversionFormat.rawValue, forKey: ImportPreferences.rawConversionFormatKey)
-        defaults.set(preferences.keptVersions.rawValue, forKey: ImportPreferences.keptVersionsKey)
+        defaults.set(preferences.rawVersions.converts != nil, forKey: ImportPreferences.convertsRawKey)
+        if let format = preferences.rawVersions.converts {
+            defaults.set(format.rawValue, forKey: ImportPreferences.rawConversionFormatKey)
+        }
+        defaults.set(preferences.rawVersions.keeps.rawValue, forKey: ImportPreferences.keptVersionsKey)
     }
 }

@@ -116,8 +116,8 @@ struct CatalogStoreSchemaMigrationTests {
         let run = try CatalogStore.applyPendingMigrations(queue) { step, total in
             steps.record("\(step)/\(total)")
         }
-        #expect(steps.recorded == (1 ... 35).map { "\($0)/35" })
-        #expect(run.applied == 35)
+        #expect(steps.recorded == (1 ... 36).map { "\($0)/36" })
+        #expect(run.applied == 36)
         let applied = try await queue.read { db in try CatalogStore.migrator.appliedIdentifiers(db) }
         #expect(applied == Set(CatalogStore.knownMigrationIdentifiers))
 
@@ -151,8 +151,8 @@ struct CatalogStoreSchemaMigrationTests {
         let run = try CatalogStore.applyPendingMigrations(queue) { step, total in
             steps.record("\(step)/\(total)")
         }
-        #expect(steps.recorded == (1 ... 35).map { "\($0)/35" })
-        #expect(run.applied == 35)
+        #expect(steps.recorded == (1 ... 36).map { "\($0)/36" })
+        #expect(run.applied == 36)
     }
 
     private final class StepLog: Sendable {
@@ -383,6 +383,7 @@ struct CatalogStoreSchemaMigrationTests {
             CatalogSchema.previewHDRMigrationIdentifier,
             CatalogSchema.autoKindMigrationIdentifier,
             CatalogSchema.rawConversionMigrationIdentifier,
+            CatalogSchema.defaultAutoByKindMigrationIdentifier,
         ])
         #expect(columns.contains("file_identifier"))
         #expect(rows == 1)
@@ -1034,7 +1035,7 @@ struct CatalogStoreSchemaMigrationTests {
 
         let (applies, autoWritten, rows) = try await queue.read { db in
             try (
-                Bool.fetchOne(db, sql: "SELECT applies FROM default_auto"),
+                Bool.fetchOne(db, sql: "SELECT videos FROM default_auto"),
                 Int.fetchOne(db, sql: "SELECT COUNT(*) FROM media_asset WHERE default_auto_revision IS NOT NULL"),
                 Row.fetchAll(db, sql: """
                 SELECT relative_path, edit_recipe_json, edit_revision, rendered_source_size FROM media_asset
@@ -1169,6 +1170,25 @@ struct CatalogStoreSchemaMigrationTests {
         }
         let kind = try await queue.read { try String.fetchOne($0, sql: "SELECT raw_auto FROM default_auto") }
         #expect(kind == "normal")
+    }
+
+    // Validates: APP-109
+    /// v98 (ADR 0090): the one switch becomes a choice for RAWs, which keeps the Auto it named or
+    /// is none, and one for videos; no item's recipe or rendering changes.
+    @Test(arguments: [(true, "vivid", "vivid"), (true, "normal", "normal"), (false, "vivid", nil)] as [(Bool, String, String?)])
+    func theAutoByKindMigrationKeepsWhatWasChosen(applied: Bool, kind: String, expected: String?) async throws {
+        let databaseURL = try makeTestDirectory().appending(path: "db/catalog.sqlite")
+        try FileManager.default.createDirectory(at: databaseURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let queue = try makeTestDatabaseQueue(path: databaseURL.path(percentEncoded: false))
+        try CatalogStore.migrator.migrate(queue, upTo: CatalogSchema.rawConversionMigrationIdentifier)
+        try await queue.write { db in
+            try db.execute(sql: "UPDATE default_auto SET applies = ?, raw_auto = ?", arguments: [applied, kind])
+        }
+        try CatalogStore.migrator.migrate(queue)
+        let rows = try await queue.read { db in
+            try Row.fetchAll(db, sql: "SELECT raw_auto, videos FROM default_auto").map { ($0["raw_auto"] as String?, $0["videos"] as Bool) }
+        }
+        #expect(rows.count == 1 && rows[0].0 == expected && rows[0].1 == applied)
     }
 
     // Validates: APP-109

@@ -1,6 +1,7 @@
 # 0088. Two Autos for RAW photos: Normal and Vivid
 
-- Status: accepted
+- Status: accepted; the default is a RAW setting of its own, or none, by
+  [0090](0090-raw-settings-in-one-tab.md)
 - Date: 2026-12-17
 
 ## Context and problem

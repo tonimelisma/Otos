@@ -262,26 +262,26 @@ the same for every RAW, at once and without reading the photo. The checkmark sta
 moved afterwards and goes with Revert to Original. Any other photo, and a video, has one Auto and no
 menu.
 
-Settings ▸ General ▸ `Auto for RAW photos` (a pop-up, `Normal` or `Vivid`; tooltip `Normal reads each
-photo; Vivid gives every RAW photo a camera’s vivid contrast and color`) stands under the switch
-below. It is Normal until changed, and stays available with the switch off, since the button uses it.
-Changing it with the switch on changes every RAW Auto was applied to that nobody has edited; a photo
-anyone edited or reverted keeps what it has.
+Settings ▸ RAW Photos ▸ `Look for unedited photos` (below) names it; with `None`, the button uses
+Normal.
 
 ### Auto applied by default
 
-Settings ▸ General ▸ `Apply Auto to unedited RAW photos and camera videos` (on by default;
-tooltip `Set the sliders of each unedited RAW photo and camera HDR or log video with Auto`) is
-Lightroom Classic's Raw Defaults with Auto Settings (ADR 0075, ADR 0076): Otos applies the same
-Auto, in the background, to every RAW and every camera HDR or log clip nobody has edited, so its
-sliders show Auto's values the first time the panel opens it, and the grid, the loupe and an
-export draw them. A phone's HDR and an SDR clip are left as they are. A thumbnail stays as it is
-until the item drawn with Auto replaces it. If the panel already shows the item when Auto lands, and holds no change of its own, it takes
-Auto's values. Revert to Original is the per-photo off: the sliders go back to zero and Auto is
-never applied to that photo again. Turning the setting off takes Auto back from every photo it
-applied to that nobody has changed since; a photo anyone edited keeps its edit. Auto applied by
-default is not an edit of the person's: such a photo carries no edited mark (DES-099) until
-someone changes it.
+Two settings, one for each kind, are Lightroom Classic's Raw Defaults with Auto Settings (ADR 0075,
+ADR 0076, ADR 0090): Settings ▸ RAW Photos ▸ `Look for unedited photos` (a pop-up of `None`, `Normal
+Auto` and `Vivid Auto`, Normal until changed; tooltip `Normal reads each photo; Vivid gives every
+RAW photo a camera’s vivid contrast and color`) and Settings ▸ General ▸ `Apply Auto to camera HDR
+and log videos` (on by default; tooltip `Set the sliders of each unedited camera HDR or log video
+with Auto`). Otos applies the same Auto, in the background, to every RAW and every camera HDR or log
+clip nobody has edited, so its sliders show Auto's values the first time the panel opens it, and the
+grid, the loupe, an export and a conversion draw them. A phone's HDR and an SDR clip are left as
+they are. A thumbnail stays as it is until the item drawn with Auto replaces it. If the panel
+already shows the item when Auto lands, and holds no change of its own, it takes Auto's values.
+Revert to Original is the per-photo off: the sliders go back to zero and Auto is never applied to
+that photo again. Choosing None, the other Auto or the switch off takes Auto back from every item of
+that kind it applied to that nobody has changed since; a photo anyone edited keeps its edit. Auto
+applied by default is not an edit of the person's: such a photo carries no edited mark (DES-099)
+until someone changes it.
 
 It is read on the edit lane, after any edit still being saved: a second or so for a RAW or a
 video. While it reads, the button is disabled with the tooltip `Reading the picture for Auto`;

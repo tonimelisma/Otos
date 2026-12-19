@@ -86,20 +86,18 @@ struct ImportBarPresentationTests {
     /// nothing when that is nothing.
     @Test(arguments: [
         (nil, KeptVersions.all, "9 already in Summer Photos"),
-        (nil, .raw, "Keeps only the RAW of 298 photos"),
-        (nil, .processed, "Keeps only the JPEG or HEIF of 298 photos"),
+        (nil, .raw, "Moves the JPEG or HEIF of 298 photos to the Trash"),
+        (nil, .processed, "Moves the RAW of 298 photos to the Trash"),
         (RAWHandOffFormat.heif, .all, "Converts 312 RAW photos"),
-        (.heif, .raw, "Converts 312 RAW photos, leaves out the camera’s JPEG or HEIF"),
-        (.jpeg, .processed, "Converts 312 RAW photos, keeps only the converted versions"),
+        (.heif, .raw, "Converts 312 RAW photos, then moves the camera files to the Trash"),
+        (.jpeg, .processed, "Converts 312 RAW photos, then moves the RAWs and camera files to the Trash"),
     ])
     func readySaysWhatHappensToRaws(converts: RAWHandOffFormat?, keeps: KeptVersions, expected: String) {
         var totals = Self.totals(copyCount: 610, skipCount: 9, copyBytes: 10)
         totals.rawCount = 312
         totals.pairedRawCount = 298
         var preferences = ImportPreferences.default
-        preferences.convertsRaw = converts != nil
-        preferences.rawConversionFormat = converts ?? .heif
-        preferences.keptVersions = keeps
+        preferences.rawVersions = RawVersionChoice(converts: converts, keeps: keeps)
         func line(_ totals: MediaOperationPlanTotals) -> ImportBarDrawnState.SecondaryLine {
             Self.map(
                 Self.presentation(state: .ready(summary: totals, generation: 1, skippedPackageCount: 0)), preferences: preferences

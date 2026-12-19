@@ -716,6 +716,11 @@ extension CatalogStore {
                 try db.execute(sql: statement)
             }
         }
+        register(CatalogSchema.defaultAutoByKindMigrationIdentifier) { db in
+            for statement in CatalogSchema.defaultAutoByKindStatements {
+                try db.execute(sql: statement)
+            }
+        }
         return migrator
     }
 
@@ -1217,7 +1222,7 @@ extension CatalogStore {
         /// The source's own products: the row still shows them.
         case sourceProducts
         /// A rendering by Otos: of the edit revision it was drawn for, and, for an item Auto
-        /// covers with no recipe saved, under the Apply Auto Settings held when it was decided
+        /// covers with no recipe saved, under what Settings applied Auto to when it was decided
         /// (ADR 0075), the item still without a recipe.
         case rendering
         /// No image: any edit.
@@ -1229,7 +1234,7 @@ extension CatalogStore {
             case .rendering:
                 """
                 edit_revision = ? AND (? IS NULL OR (edit_recipe_json IS NULL
-                    AND EXISTS (SELECT 1 FROM default_auto WHERE applies = ? AND raw_auto = ?)))
+                    AND EXISTS (SELECT 1 FROM default_auto WHERE videos = ? AND raw_auto IS ?)))
                 """
             case .any: "1"
             }
@@ -1249,7 +1254,7 @@ extension CatalogStore {
         } else if result.rendering != nil || result.provisionalThumbnail != nil {
             edit = .rendering
             editArguments = [
-                result.editRevision, result.defaultAuto?.applies, result.defaultAuto?.applies, result.defaultAuto?.raw.rawValue,
+                result.editRevision, result.defaultAuto?.videos, result.defaultAuto?.videos, result.defaultAuto?.raw?.rawValue,
             ]
         } else {
             edit = .any

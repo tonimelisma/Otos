@@ -4,10 +4,10 @@ import UniformTypeIdentifiers
 /// Default Auto guide (ADR 0075, ADR 0076)
 ///
 /// Otos has one Auto, Lightroom's kind: it sets the visible sliders (ADR 0068), which the person
-/// sees and moves. While Settings ▸ General's `Apply Auto to unedited RAW photos and camera
-/// videos` is on — Lightroom Classic's Raw Defaults with Auto Settings — Otos applies that same
-/// Auto to every RAW and every camera HDR or log video nobody has edited: enrichment reads it with
-/// the Edit pane's own reading (`LiveEditRenderer.autoAdjustment` for a RAW, `CameraAuto` through
+/// sees and moves. While Settings ▸ RAW Photos' `Look for unedited photos` names an Auto —
+/// Lightroom Classic's Raw Defaults with Auto Settings — Otos applies that same Auto to every RAW
+/// nobody has edited, and while Settings ▸ General's `Apply Auto to camera HDR and log videos` is
+/// on, to every such video: enrichment reads it with the Edit pane's own reading (`LiveEditRenderer.autoAdjustment` for a RAW, `CameraAuto` through
 /// `VideoAutoAdjustment` for a video), writes its values into the item's recipe and draws the
 /// item with them, so the grid, the loupe, the edit pane and an export show them like any edit.
 /// Nothing is drawn under the sliders.
@@ -15,14 +15,14 @@ import UniformTypeIdentifiers
 /// The catalog holds the setting (`CatalogStore.setDefaultAuto`) and which recipes Auto wrote by
 /// default (`media_asset.default_auto_revision`, the edit revision it wrote; a recipe stays Auto's
 /// while nobody has saved over it). A per-photo off is Revert to Original: the sliders go back to
-/// zero and the photo is then edited, so Auto is never applied to it again. Turning the setting
-/// off takes Auto back from every photo it applied to that nobody has changed since; turning it on
-/// applies it to every unedited RAW. A recipe Auto wrote by default is not the person's work: it
-/// carries no edited mark and counts as no edit for Photo Info and Duplicates (`EditSQL`).
+/// zero and the photo is then edited, so Auto is never applied to it again. Turning either choice
+/// off takes Auto back from every item of its kind it applied to that nobody has changed since;
+/// turning it on applies it to every unedited one. A recipe Auto wrote by default is not the
+/// person's work: it carries no edited mark and counts as no edit for Photo Info and Duplicates (`EditSQL`).
 ///
 /// A RAW has two Autos, Normal and Vivid (`AutoKind`, ADR 0088), and the setting names the one it
-/// gets. Choosing the other takes Auto back from the RAWs it applied to that nobody has changed,
-/// and enrichment applies the new one.
+/// gets, or none. Choosing the other takes Auto back from the RAWs it applied to that nobody has
+/// changed, and enrichment applies the new one.
 nonisolated enum DefaultAuto {
     /// Whether Auto may be applied by default to the item at `url`: a RAW photo, or a video. Which
     /// videos it is applied to only their track says — a camera's neutral HDR or log
@@ -53,11 +53,24 @@ nonisolated enum DefaultAuto {
     }
 }
 
-/// Settings' Apply Auto as the catalog holds it: whether Auto is applied to items nobody has
-/// edited, and which of its two kinds a RAW gets, then and from the Auto button.
+/// What Auto is applied to by default, as the catalog holds it: two choices, neither changing
+/// the other.
 nonisolated struct DefaultAutoSetting: Equatable, Sendable {
-    var applies = true
-    var raw = AutoKind.normal
+    /// The Auto an unedited RAW gets, and its conversion with it; nil when it is drawn as shot.
+    var raw: AutoKind? = .normal
+    /// Whether an unedited camera HDR or log video gets its Auto.
+    var videos = true
+
+    /// The Auto the Auto button and ⇧A give a RAW: Normal when RAWs get none by default.
+    var rawButton: AutoKind {
+        raw ?? .normal
+    }
+
+    var logFields: [String: String] {
+        ["raw": raw?.rawValue ?? "none", "videos": "\(videos)"]
+    }
+
+    static let off = DefaultAutoSetting(raw: nil, videos: false)
 }
 
 /// Reads Auto for the item at a URL as Apply Auto applies it: a RAW's
@@ -83,7 +96,8 @@ nonisolated struct RenderingEdit: Equatable, Sendable {
     /// Whether a rendering of the item at `url` applies Auto first: an item Auto covers with no
     /// recipe saved, while Settings says so.
     func appliesAuto(to url: URL) -> Bool {
-        decidingSetting(for: url)?.applies == true
+        guard let setting = decidingSetting(for: url) else { return false }
+        return ImageRenderer.isRAW(url) ? setting.raw != nil : setting.videos
     }
 
     /// The setting a rendering of the item at `url` is decided under: Settings' value for an

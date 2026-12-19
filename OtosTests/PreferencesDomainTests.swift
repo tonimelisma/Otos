@@ -11,6 +11,7 @@ import Testing
 @Suite(.testScope)
 @MainActor
 struct PreferencesDomainTests {
+    // Validates: APP-003
     @Test func temporaryDomainPersistsViewModelStateAndIsolatesControl() {
         let temp = PreferencesDomain.suite(UUID().uuidString)
         let control = PreferencesDomain.suite(UUID().uuidString)
@@ -27,15 +28,14 @@ struct PreferencesDomainTests {
         )
         first.setGridColumnCount(9)
         first.setStripTileEdge(150)
+        first.setSettingsTab(.rawPhotos)
         first.setImportPreferences(ImportPreferences(
             importSidecarFiles: true,
             deleteSourceAfterImport: true,
             autoEjectAfterImport: true,
             destinationFolderPolicy: .yearMonth,
             destinationNamePolicy: .original,
-            convertsRaw: true,
-            rawConversionFormat: .jpeg,
-            keptVersions: .processed
+            rawVersions: RawVersionChoice(converts: .jpeg, keeps: .processed)
         ))
 
         // Control suite remains at defaults.
@@ -55,6 +55,7 @@ struct PreferencesDomainTests {
         )
         #expect(second.gridColumnCount == 9)
         #expect(second.stripTileEdge == 150)
+        #expect(second.settingsTab == .rawPhotos)
         #expect(second.importPreferences.importSidecarFiles == true)
         #expect(second.importPreferences.deleteSourceAfterImport == true)
         #expect(second.importPreferences.rawVersions == RawVersionChoice(converts: .jpeg, keeps: .processed))

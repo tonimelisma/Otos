@@ -1,6 +1,7 @@
 # 0089. RAW versions: converted and kept as the person chooses
 
-- Status: accepted
+- Status: accepted; where the choices are and how they are worded, by
+  [0090](0090-raw-settings-in-one-tab.md)
 - Date: 2026-12-17
 
 ## Context and problem
@@ -51,7 +52,7 @@ copies from a card (ADR 0008), and a RAW's rendering left Otos only as a hand-of
 
 ## Decision
 
-- **Two choices** (`RawVersionChoice`), the same in Settings ▸ Import ▸ RAW Photos, for every
+- **Two choices** (`RawVersionChoice`), the same in Settings ▸ RAW Photos, for every
   import, and in Photo ▸ Manage RAW Versions…, for photos in a library: whether RAWs are converted,
   and to HEIF or JPEG; and which versions a photo with more than one keeps: all, the RAW without the
   camera's files, or a JPEG or HEIF only. Off and all by default. `RawVersionPolicy` alone turns

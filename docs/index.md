@@ -132,6 +132,7 @@ Reversal plan).
 | [0087](adr/0087-hdr-photos-as-an-iphone-makes-them.md) | HDR photos as an iPhone makes them: the SDR picture and a gain map, RAWs in the iPhone's look |
 | [0088](adr/0088-two-autos-for-raw-photos.md) | Two Autos for RAW photos: Normal, and Vivid, learned from a camera's own pictures, in new sliders |
 | [0089](adr/0089-raw-versions-converted-and-kept-as-chosen.md) | RAW versions: converted to HEIF or JPEG on import or on command, and kept as the person chooses |
+| [0090](adr/0090-raw-settings-in-one-tab.md) | Settings about RAWs in one tab, named by what goes to the Trash, and Auto for RAWs apart from Auto for camera videos |
 
 ## Research
 

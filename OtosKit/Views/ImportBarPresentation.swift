@@ -394,16 +394,18 @@ nonisolated enum ImportBarPresentation {
         }
         guard choice.converts != nil else {
             switch choice.keeps {
-            case .raw where pairs > 0: return "Keeps only the RAW of \(photos(pairs))"
-            case .processed where pairs > 0: return "Keeps only the JPEG or HEIF of \(photos(pairs))"
+            case .raw where pairs > 0: return "Moves the JPEG or HEIF of \(photos(pairs)) to the Trash"
+            case .processed where pairs > 0: return "Moves the RAW of \(photos(pairs)) to the Trash"
             case .all, .raw, .processed: return nil
             }
         }
         guard raws > 0 else { return nil }
         let converts = "Converts \(raws) RAW \(raws == 1 ? "photo" : "photos")"
         switch choice.keeps {
-        case .raw where pairs > 0: return "\(converts), leaves out the camera’s JPEG or HEIF"
-        case .processed: return "\(converts), keeps only the converted \(raws == 1 ? "version" : "versions")"
+        case .raw where pairs > 0: return "\(converts), then moves the camera files to the Trash"
+        case .processed:
+            let gone = pairs > 0 ? "the RAWs and camera files" : raws == 1 ? "the RAW" : "the RAWs"
+            return "\(converts), then moves \(gone) to the Trash"
         case .all, .raw: return converts
         }
     }
