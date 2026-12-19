@@ -4938,7 +4938,8 @@ extension CatalogStore {
         // claimed by work in flight waits at the front for the next claim: that work can be an
         // account row's metadata read in ranges, which renders nothing, and the tiers claim an
         // account's rows for metadata alone, so the copy would otherwise never be rendered.
-        let landed = Array(localBytesAwaitingProducts.prefix(limit))
+        // A claim of the connected cards and cameras alone leaves them for the next one.
+        let landed = room.reach == nil ? Array(localBytesAwaitingProducts.prefix(limit)) : []
         localBytesAwaitingProducts.removeFirst(landed.count)
         let landedAnswer = try await priorityEnrichmentCandidates(
             ids: landed, limit: landed.count, videoFaces: videoFaces, bytesAreLocal: true
@@ -7038,6 +7039,11 @@ extension CatalogStore {
 
     func enrichableRootPaths() -> Set<LibraryRootPath> {
         Set(roots.values.filter(\.isEnrichable).map(\.path))
+    }
+
+    /// The enrichable roots that are a connected card or camera, whose rows go first (ENR-011).
+    func enrichableRemovableRootPaths() -> Set<LibraryRootPath> {
+        Set(roots.values.filter { $0.isEnrichable && $0.root.isRemovableSource }.map(\.path))
     }
 
     func resumeRemovableSource(identity: DeviceIdentity) async throws {

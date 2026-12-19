@@ -149,7 +149,23 @@ extension EnrichmentCoordinator {
                 await route(ready, now: now, into: &routing)
             }
 
-            var items = drainQueuedEnrichment(limit: availableSlots)
+            // A connected card's or camera's rows are claimed before queued work is drained too,
+            // into their own windows: a freed slot drains the queue before it claims, so while
+            // downloads kept landing no pass reached a claim, and an import waits on the
+            // card's metadata (ENR-011).
+            let removableRoots = await store.enrichableRemovableRootPaths()
+            let removableRoom = claimRoom.reaching(only: removableRoots)
+            let removableCapacity = removableRoom.total(over: removableRoots)
+            if removableCapacity > 0 {
+                let claimed = try await claimSkippingLedgerDeferrals(
+                    limit: min(claimBatchSize, removableCapacity), room: removableRoom, videoFaces: videoFaces, now: now
+                )
+                routing.examined += claimed.totalExamined
+                routing.deferred += claimed.deferredIDs.count
+                await route(claimed.ready, now: now, into: &routing)
+            }
+
+            var items = drainQueuedEnrichment(limit: availableSlots, removableRoots: removableRoots)
             var lastClaimLimit = 0
             for _ in 0 ..< Self.maxReadinessRoutingPasses {
                 guard items.count < availableSlots else { break }
@@ -168,7 +184,7 @@ extension EnrichmentCoordinator {
                 routing.examined += claimed.totalExamined
                 routing.deferred += claimed.deferredIDs.count
                 await route(claimed.ready, now: now, into: &routing)
-                items.append(contentsOf: drainQueuedEnrichment(limit: availableSlots - items.count))
+                items.append(contentsOf: drainQueuedEnrichment(limit: availableSlots - items.count, removableRoots: removableRoots))
                 if items.count >= availableSlots || claimed.ready.isEmpty || claimed.totalExamined == 0 {
                     break
                 }
@@ -467,7 +483,8 @@ extension EnrichmentCoordinator {
         room: EnrichmentClaimRoom,
         videoFaces: VideoFacesAdmission
     ) async throws -> [ClaimedEnrichmentCandidate] {
-        if let exhausted = exhaustedClaims, exhausted.revision == claimInputsRevision,
+        let last = room.reach == nil ? exhaustedClaims : exhaustedRemovableClaims
+        if let exhausted = last, exhausted.revision == claimInputsRevision,
            exhausted.videoFaces == videoFaces, !room.opensARootFull(in: exhausted.room)
         {
             return []
@@ -478,7 +495,13 @@ extension EnrichmentCoordinator {
         // A claim that found nothing at a revision and room finds nothing again until a Store
         // change, a claim given back or room for a root it could not ask moves it; one that
         // found rows says nothing of the next.
-        exhaustedClaims = candidates.isEmpty ? (startedFrom, videoFaces, room) : nil
+        let exhausted = candidates.isEmpty
+            ? ExhaustedClaim(revision: startedFrom, videoFaces: videoFaces, room: room) : nil
+        if room.reach == nil {
+            exhaustedClaims = exhausted
+        } else {
+            exhaustedRemovableClaims = exhausted
+        }
         for candidate in candidates {
             await recordClaimedCandidate(candidate.asset)
         }
@@ -567,7 +590,7 @@ extension EnrichmentCoordinator {
         }
     }
 
-    private func drainQueuedEnrichment(limit: Int) -> [EnrichWork] {
+    private func drainQueuedEnrichment(limit: Int, removableRoots: Set<LibraryRootPath>) -> [EnrichWork] {
         guard limit > 0 else {
             return []
         }
@@ -577,8 +600,8 @@ extension EnrichmentCoordinator {
                 return (id, record, work)
             }
             .sorted { left, right in
-                let leftPriority = readyPriorityIndex(left.0)
-                let rightPriority = readyPriorityIndex(right.0)
+                let leftPriority = readyPriorityIndex(left.2, removableRoots: removableRoots)
+                let rightPriority = readyPriorityIndex(right.2, removableRoots: removableRoots)
                 if leftPriority != rightPriority {
                     return leftPriority < rightPriority
                 }
@@ -587,11 +610,11 @@ extension EnrichmentCoordinator {
 
         var items: [EnrichWork] = []
         var rejections: [EnrichmentAdmissionPolicy.Rejection: Int] = [:]
+        var firstHeld: MediaAssetID?
         for (id, var record, work) in candidates where items.count < limit {
             let candidate = EnrichmentAdmissionPolicy.Candidate(
-                sourceSize: work.sourceSize,
                 isVideo: work.isVideo,
-                isViewportOrDevice: viewport.contains(id)
+                isOnScreen: viewport.contains(id)
             )
             let snapshot = EnrichmentAdmissionPolicy.InFlightSnapshot(
                 enrichCount: enrichingCount,
@@ -600,24 +623,30 @@ extension EnrichmentCoordinator {
             )
             switch admissionPolicy.canDispatchEnrichment(candidate: candidate, inFlight: snapshot) {
             case .success:
-                let estimated = admissionPolicy.estimatedBytes(work.sourceSize)
+                let estimated = admissionPolicy.estimatedBytes(work.sourceSize, scope: work.scope)
                 record.state = .enriching(work, estimatedBytes: estimated)
                 readyClaims[id] = record
                 freshly.removeAll { $0 == id }
                 items.append(work)
             case let .failure(reason):
                 rejections[reason, default: 0] += 1
+                firstHeld = firstHeld ?? id
             }
         }
-        recordEnrichmentAdmission(rejections: rejections, admitted: items.count)
+        recordEnrichmentAdmission(rejections: rejections, admitted: items.count, firstHeld: firstHeld)
         return items
     }
 
-    private func readyPriorityIndex(_ id: MediaAssetID) -> Int {
-        if let index = viewport.firstIndex(of: id) {
+    /// Queued work's order: the rows on screen, a connected card's or camera's rows that owe
+    /// metadata (what its import waits on), the rows a download just made local, the rest.
+    private func readyPriorityIndex(_ work: EnrichWork, removableRoots: Set<LibraryRootPath>) -> Int {
+        if let index = viewport.firstIndex(of: work.id) {
             return index
         }
-        if let index = freshly.lastIndex(of: id) {
+        if work.scope.contains(.metadata), removableRoots.contains(work.id.libraryRootPath) {
+            return viewport.count
+        }
+        if let index = freshly.lastIndex(of: work.id) {
             return viewport.count + (freshly.count - index)
         }
         return viewport.count + freshly.count + 1
@@ -625,7 +654,8 @@ extension EnrichmentCoordinator {
 
     func recordEnrichmentAdmission(
         rejections: [EnrichmentAdmissionPolicy.Rejection: Int],
-        admitted: Int
+        admitted: Int,
+        firstHeld: MediaAssetID? = nil
     ) {
         guard !rejections.isEmpty else {
             if lastEnrichmentAdmissionSnapshot != nil {
@@ -654,7 +684,8 @@ extension EnrichmentCoordinator {
                 op=catalog.enrichment.admission phase=blocked reason=\(reason.description, privacy: .public) \
                 rejected=\(count, privacy: .public) admitted=\(admitted, privacy: .public) \
                 pending=\(snapshot.pending, privacy: .public) inFlight=\(snapshot.inFlight, privacy: .public) \
-                bytes=\(snapshot.bytes, privacy: .public) videoInFlight=\(snapshot.videoInFlight, privacy: .public)
+                bytes=\(snapshot.bytes, privacy: .public) videoInFlight=\(snapshot.videoInFlight, privacy: .public) \
+                firstHeld=\(firstHeld?.relativePath.rawValue ?? "none", privacy: .public)
                 """
             )
         }

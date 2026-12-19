@@ -520,6 +520,25 @@ Rejected with the walk cursor (`docs/research/2026-11-16-plan-0116-due-diligence
    stable path break ties. The fixed roots share what the removable ones leave of a
    claim: a share each, then the room a root did not fill to the others in turn.
 
+   **A connected card or camera is claimed in the same step**, before queued work is drained,
+   into its own window, and its rows that owe metadata are queued ahead of `freshly`. Since a
+   freed slot drains the queue before it claims, a library whose downloads kept landing filled
+   every freed slot from the priority list, and no pass reached the claim that puts removable
+   roots first: on the test Mac (2026-12-18) four RAW files of a ten-item card waited 170 s
+   for a claim and were then read in milliseconds.
+
+   **The byte budget asks what is being read, not what would fit**
+   (`EnrichmentAdmissionPolicy`). Eight workers share 1 GiB, and a background row starts while
+   the bytes being read are under it, whatever its own size. Asked to fit, a file larger than
+   the budget could start only with nothing in flight, which a backlog that refills each freed
+   worker never gives: on that card a 1.1 GB video was held for over seven minutes, until the
+   log was read, while library RAW files were rendered past it, and its import with it. The
+   budget is passed by one file at most. A read is charged for what it reads: a rendering or
+   a digest reads the whole file, and metadata and frames read ranges of it (that card's
+   268 MB video took 107 ms), so they are charged at most 4 MiB. Rejected: reserving the
+   workers for the oldest held row, which idles them while the longest render finishes; and a
+   larger budget, which only moves the size that starves.
+
    **Each root has a claim window of its own** (`EnrichmentClaimRoom`). A claimed row
    whose download cannot start keeps its claim and its place in its root's window (the
    held state below), so a window shared by every root fills with the root that waits longest.
