@@ -19,6 +19,10 @@ struct ISOBMFFMetadataParser {
     private static let maxMetadataPayloadLength = 1_048_576
     /// A `logs` identifier is a short reverse-DNS string; anything longer is not one.
     private static let maxLogTransferFunctionLength: UInt64 = 256
+    /// A sample entry's colour box is tens of bytes, a codec configuration with its parameter
+    /// sets a few hundred; one this long is not read.
+    private static let maxColourTagLength: UInt64 = 65536
+    private static let maxAuxiliaryTypeLength: UInt64 = 128
     /// The fixed fields of a visual sample entry before its child boxes.
     private static let visualSampleEntryHeaderLength: UInt64 = 78
     /// The fixed fields of any sample entry before its child boxes (reserved, data-reference index).
@@ -108,6 +112,8 @@ struct ISOBMFFMetadataParser {
     private var heifTransformProperties: [Int: HEIFTransformProperty] = [:]
     private var heifImageExtents: [Int: (width: Int, height: Int)] = [:]
     private var heifItemPropertyAssociations: [UInt32: [Int]] = [:]
+    /// The transfer characteristics of each `colr` property that names them, by its index.
+    private var heifTransferCharacteristics: [Int: Int] = [:]
     private var rawVideo = RawVideoInfo()
     /// The log encoding Sony's XML names; the video sample entry's own wins over it.
     private var sonyLogEncoding: LogEncoding?
@@ -127,6 +133,11 @@ struct ISOBMFFMetadataParser {
         var sampleCount: UInt64?
         var codecFourCC: String?
         var logEncoding: LogEncoding?
+        /// The transfer characteristics `colr` names, and those the codec's own parameter
+        /// sets name.
+        var containerTransferCharacteristics: Int?
+        var codecTransferCharacteristics: Int?
+        var dolbyVisionProfile: Int?
         /// A `meta` track's sample table, for reading its timed-metadata samples.
         var sampleTable = SampleTable()
         /// A `mebx` sample entry's exposure keys by local key ID, each one whose data type it reads.
@@ -163,6 +174,7 @@ struct ISOBMFFMetadataParser {
         parseHEIFEXIFItems()
         applyHEIFImageDimensions()
         applyHEIFTransformOrientation()
+        applyHEIFPrimaryTransfer()
         return ParsedMetadata(
             identity: FormatIdentity(
                 family: inferredFamily(),
@@ -264,6 +276,9 @@ struct ISOBMFFMetadataParser {
         if rawVideo.codecFourCC == nil {
             rawVideo.codecFourCC = currentTrack.codecFourCC
             rawVideo.logEncoding = currentTrack.logEncoding
+            rawVideo.hdrTransfer = (currentTrack.containerTransferCharacteristics ?? currentTrack.codecTransferCharacteristics)
+                .flatMap(HDRTransfer.init(transferCharacteristics:))
+            rawVideo.dolbyVisionProfile = currentTrack.dolbyVisionProfile
         }
         if rawVideo.frameRate == nil,
            let count = currentTrack.sampleCount, count > 0,
@@ -381,14 +396,61 @@ struct ISOBMFFMetadataParser {
     private mutating func parseVisualSampleEntryChildren(_ entry: Box, path: String) {
         var cursor = entry.payloadStart + Self.visualSampleEntryHeaderLength
         while cursor + 8 <= entry.end, let child = readBox(at: cursor, limit: entry.end) {
-            if child.type == "logs" {
+            switch child.type {
+            case "logs":
                 parseLogTransferFunction(child, path: "\(path).logs")
+            case "colr", "hvcC", "avcC", "vpcC", "dvcC", "dvvC", "dvwC":
+                parseColourTags(child, path: "\(path).\(child.type)")
+            default:
+                break
             }
             guard child.end > cursor else {
                 break
             }
             cursor = child.end
         }
+    }
+
+    /// A colour tag of the sample entry (`VideoColourTags`): `colr`'s transfer characteristics
+    /// win over the codec's own, which are read for a file that carries no `colr`.
+    private mutating func parseColourTags(_ box: Box, path: String) {
+        guard box.payloadLength > 0,
+              box.payloadLength <= Self.maxColourTagLength,
+              let data = readData(offset: box.payloadStart, length: box.payloadLength)
+        else {
+            return
+        }
+        let payload = [UInt8](data)
+        var key = "TransferCharacteristics"
+        var value: Int?
+        switch box.type {
+        case "colr":
+            value = VideoColourTags.transferCharacteristics(colr: payload)
+            currentTrack.containerTransferCharacteristics = value ?? currentTrack.containerTransferCharacteristics
+        case "hvcC":
+            value = VideoColourTags.transferCharacteristics(hvcC: payload)
+            currentTrack.codecTransferCharacteristics = value ?? currentTrack.codecTransferCharacteristics
+        case "avcC":
+            value = VideoColourTags.transferCharacteristics(avcC: payload)
+            currentTrack.codecTransferCharacteristics = value ?? currentTrack.codecTransferCharacteristics
+        case "vpcC":
+            value = VideoColourTags.transferCharacteristics(vpcC: payload)
+            currentTrack.codecTransferCharacteristics = value ?? currentTrack.codecTransferCharacteristics
+        default:
+            key = "DolbyVisionProfile"
+            value = VideoColourTags.dolbyVisionProfile(configuration: payload)
+            currentTrack.dolbyVisionProfile = value ?? currentTrack.dolbyVisionProfile
+        }
+        guard let value else {
+            return
+        }
+        appendFinding(
+            namespace: "quicktime.sampleEntry",
+            key: key,
+            value: "\(value)",
+            sourcePath: path,
+            byteRange: box.payloadStart ..< box.end
+        )
     }
 
     private mutating func parseLogTransferFunction(_ box: Box, path: String) {
@@ -1260,7 +1322,9 @@ struct ISOBMFFMetadataParser {
 
     private func videoInfo() -> RawVideoInfo? {
         var video = rawVideo
-        if video.logEncoding == nil, sawVideoTrack {
+        // A video whose own colour tags say HLG or PQ is that, whatever the camera's XML still
+        // says of the recording it was made from.
+        if video.logEncoding == nil, sawVideoTrack, video.hdrTransfer == nil {
             video.logEncoding = sonyLogEncoding
         }
         return video.isEmpty ? nil : video
@@ -1475,6 +1539,13 @@ struct ISOBMFFMetadataParser {
         else {
             return
         }
+        if itemType == "tmap" {
+            // ISO 21496-1: a tone-map derived image item is the photo's gain map rendition.
+            appendFinding(
+                namespace: StillHDREvidence.namespace, key: StillHDREvidence.key, value: StillHDR.gainMap.identifier,
+                sourcePath: "\(path).\(itemID)", byteRange: cursor ..< (cursor + 4)
+            )
+        }
         if itemType == "Exif" {
             exifItemIDs.insert(itemID)
             appendFinding(namespace: "iso.iinf", key: "itemType", value: "Exif", sourcePath: "\(path).\(itemID)", byteRange: cursor ..< (cursor + 4))
@@ -1657,6 +1728,20 @@ struct ISOBMFFMetadataParser {
                 // stored width and height (the coded image size, before any transform).
                 // A UInt32 always fits in the 64-bit Int these platforms use.
                 heifImageExtents[index] = (Int(width), Int(height))
+            } else if child.type == "auxC", child.payloadLength > 4,
+                      let data = readData(offset: child.payloadStart + 4, length: min(child.payloadLength - 4, Self.maxAuxiliaryTypeLength)),
+                      String(decoding: data.prefix { $0 != 0 }, as: UTF8.self) == StillHDREvidence.appleGainMapAuxiliaryType
+            {
+                // `auxC` is a FullBox holding the auxiliary image's type, a URN ended by a zero.
+                appendFinding(
+                    namespace: StillHDREvidence.namespace, key: StillHDREvidence.key, value: StillHDR.gainMap.identifier,
+                    sourcePath: "\(path).auxC", byteRange: child.payloadStart ..< child.end
+                )
+            } else if child.type == "colr", child.payloadLength >= 10, child.payloadLength <= 64,
+                      let data = readData(offset: child.payloadStart, length: child.payloadLength),
+                      let transfer = VideoColourTags.transferCharacteristics(colr: [UInt8](data))
+            {
+                heifTransferCharacteristics[index] = transfer
             }
             guard child.end > cursor else {
                 break
@@ -1736,6 +1821,26 @@ struct ISOBMFFMetadataParser {
     /// `PixelXDimension`/`PixelYDimension` is kept as the preferred source when present
     /// (``mergeCamera(_:preferIncoming:)`` keeps the existing value), so files that have
     /// both are unchanged. Runs after ``parseHEIFEXIFItems()`` for that reason.
+    /// A still whose primary image is itself HLG or PQ: the `colr` associated with the primary
+    /// item says so. Another item's does not: a gain map's tone-map item names the HDR
+    /// rendition's colours, and that photo is already known by the item.
+    private mutating func applyHEIFPrimaryTransfer() {
+        guard let primaryItemID, let associations = heifItemPropertyAssociations[primaryItemID] else {
+            return
+        }
+        for index in associations {
+            guard let transfer = heifTransferCharacteristics[index].flatMap(HDRTransfer.init(transferCharacteristics:)) else {
+                continue
+            }
+            appendFinding(
+                namespace: StillHDREvidence.namespace, key: StillHDREvidence.key,
+                value: (transfer == .hlg ? StillHDR.hlg : StillHDR.pq).identifier,
+                sourcePath: "iso.meta.iprp.ipco.\(index)", byteRange: nil
+            )
+            return
+        }
+    }
+
     private mutating func applyHEIFImageDimensions() {
         guard let primaryItemID,
               let associations = heifItemPropertyAssociations[primaryItemID]

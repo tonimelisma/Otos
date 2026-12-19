@@ -200,6 +200,19 @@ transport round trip per file.
   `CaptureGammaEquation`/`CaptureColorPrimaries`. The sample entry wins. Both raw values are
   kept as findings; an unknown identifier reports `nil`. A gamut-only variant (Apple Log 2,
   F-Log2 C) is its curve with that gamut.
+- `VideoInfo.hdrTransfer` is PQ or HLG as the file's own colour tags name it (ITU-T H.273
+  transfer characteristics 16 and 18): the first video track's `colr`, else the codec's
+  parameter sets (`hvcC` and `avcC` sequence parameter sets, `vpcC`), which is where a file
+  without `colr` records it and what a decoder goes by. `VideoInfo.dolbyVisionProfile` is the
+  profile of `dvcC`, `dvvC` or `dvwC`. A video whose colour tags name PQ or HLG reports no log
+  encoding from Sony's XML: that XML is the camera's account of the recording, and a re-encode
+  that keeps it leaves it stale.
+- `MediaMetadataResult.stillHDR` (`StillHDR`) is how a still holds light above white: a gain
+  map, or a picture encoded in HLG or PQ. Each form is read where it is recorded, as findings
+  that `StillHDREvidence` turns into one answer, a gain map winning. A JPEG's segments are
+  walked once (`JPEGSegments`) for its Exif, the ISO 21496-1 segment, `hdrgm:Version` in its
+  XMP and its Multi-Picture index; Apple's gain map is an image later in the file, so those
+  are read only for a picture whose Apple maker notes hold an HDR headroom.
 - `VideoInfo.exposure` (`VideoExposure`) is a summary of per-frame exposure. A `meta`
   track's sample table (`stsz`, `stsc`, `stco`/`co64`) is recorded, not read, during the walk;
   when the track ends, at most `exposureSampleLimit` samples (64 by default; the consumer's
@@ -596,12 +609,12 @@ signature is not handled it is `.unsupported` (definitive); otherwise it is
 | TIFF / RAW | ✅ | ✅ | ✅ | ✅ | — | EXIF date, GPS, camera, lens, exposure, orientation, dimensions, embedded previews; DNG, CR2, ARW, NEF, PEF, SRW recognised from IFD0 |
 | CR3 | ✅ | — | — | — | — | Recognised from its `crx ` brand as a still; metadata not yet parsed |
 | RAF, ORF, RW2 | ✅ | — | — | — | — | Recognised from their signature as stills; reported `.unsupported` |
-| JPEG (EXIF) | ✅ | ✅ | ✅ | ✅ | — | APP1 EXIF segment, exposure included; Apple MakerNote content, burst and capture request identifiers, gravity at capture; the mark of a still Otos converted from a RAW (TIFF Software) |
-| HEIF / AVIF | ✅ | ✅ | ✅ | ✅ | — | Embedded EXIF item, exposure included; orientation from `irot`/`imir`; stored size from `ispe`; Apple MakerNote content, burst and capture request identifiers, gravity at capture; the mark of a still Otos converted from a RAW (TIFF Software) |
-| PNG | ✅ | ✅ | ✅ | ✅ | — | Size from `IHDR`; Exif from an `eXIf` chunk before `IDAT` (one after it is not read: the specification forbids it, and reaching it means walking the image data) |
+| JPEG (EXIF) | ✅ | ✅ | ✅ | ✅ | — | APP1 EXIF segment, exposure included; Apple MakerNote content, burst and capture request identifiers, gravity at capture; the mark of a still Otos converted from a RAW (TIFF Software); a gain map (ISO 21496-1 segment, `hdrgm:Version`, Apple's auxiliary image) |
+| HEIF / AVIF | ✅ | ✅ | ✅ | ✅ | — | Embedded EXIF item, exposure included; orientation from `irot`/`imir`; stored size from `ispe`; Apple MakerNote content, burst and capture request identifiers, gravity at capture; the mark of a still Otos converted from a RAW (TIFF Software); HDR (gain map item or auxiliary image, HLG or PQ primary item) |
+| PNG | ✅ | ✅ | ✅ | ✅ | — | Size from `IHDR`; HLG or PQ from `cICP`; Exif from an `eXIf` chunk before `IDAT` (one after it is not read: the specification forbids it, and reaching it means walking the image data) |
 | WebP | ✅ | ✅ | ✅ | ✅ | — | Size from the `VP8X` canvas or the `VP8 `/`VP8L` bitstream header; Exif from the `EXIF` chunk |
 | GIF | ✅ | — | — | — | — | Logical screen size; GIF has no standard capture date |
-| ISO BMFF (MP4 / MOV) | ✅ | ✅ | ✅ | ✅ | ✅ | QuickTime metadata, GoPro GPMF, Sony NRTM; duration, frame rate, codec, log encoding (Apple `logs`, Sony NRTM), exposure (Sony `rtmd`, Apple `mebx` and camera keys); rotation from the track matrix; `com.apple.quicktime.content.identifier` |
+| ISO BMFF (MP4 / MOV) | ✅ | ✅ | ✅ | ✅ | ✅ | QuickTime metadata, GoPro GPMF, Sony NRTM; duration, frame rate, codec, HDR transfer function and Dolby Vision profile, log encoding (Apple `logs`, Sony NRTM), exposure (Sony `rtmd`, Apple `mebx` and camera keys); rotation from the track matrix; `com.apple.quicktime.content.identifier` |
 | RIFF AVI | ✅ | ✅ | — | — | ✅ | `LIST.INFO` `ICRD` / `IDIT`; `avih`/`strh` duration, frame rate, codec |
 | Matroska, XMP | — | — | — | — | — | Not yet implemented |
 

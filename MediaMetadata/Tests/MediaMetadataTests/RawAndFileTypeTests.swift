@@ -207,11 +207,11 @@ final class RawAndFileTypeTests: XCTestCase {
     // Validates: MM-046
     func testRevisionsMoveOnlyForTheFamiliesThatChanged() {
         XCTAssertEqual(MediaMetadataReader.extractionRevision(for: .tiff), 5, "Whether the still is a RAW's conversion")
-        XCTAssertEqual(MediaMetadataReader.extractionRevision(for: .jpeg), 5, "Whether the still is a RAW's conversion")
-        XCTAssertEqual(MediaMetadataReader.extractionRevision(for: .heif), 6, "Whether the still is a RAW's conversion")
-        XCTAssertEqual(MediaMetadataReader.extractionRevision(for: .isoBMFF), 5, "Video exposure (0.9.12)")
+        XCTAssertEqual(MediaMetadataReader.extractionRevision(for: .jpeg), 6, "How the still holds HDR")
+        XCTAssertEqual(MediaMetadataReader.extractionRevision(for: .heif), 7, "How the still holds HDR")
+        XCTAssertEqual(MediaMetadataReader.extractionRevision(for: .isoBMFF), 6, "A video's HDR transfer function and Dolby Vision profile")
         XCTAssertEqual(MediaMetadataReader.extractionRevision(for: .unknown), 2, "PNG, WebP and GIF left it (0.8.0)")
-        XCTAssertEqual(MediaMetadataReader.extractionRevision(for: .png), 5, "Whether the still is a RAW's conversion")
+        XCTAssertEqual(MediaMetadataReader.extractionRevision(for: .png), 6, "How the still holds HDR")
         XCTAssertEqual(MediaMetadataReader.extractionRevision(for: .webp), 5, "Whether the still is a RAW's conversion")
         XCTAssertEqual(MediaMetadataReader.extractionRevision(for: .gif), 0)
         XCTAssertEqual(MediaMetadataReader.extractionRevision(for: .riffAVI), 0)

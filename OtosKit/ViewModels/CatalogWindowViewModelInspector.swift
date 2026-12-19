@@ -212,6 +212,7 @@ extension CatalogWindowViewModel {
         async let detail = reader.detail(for: id)
         async let locality = materialization.locality(of: id)
         async let recipe = store.windowReads.editRecipe(for: id)
+        async let motion = store.windowReads.livePhotoMotion(of: id)
         let resolvedDetail = try await detail
         let resolvedOverlay = try await overlay
         let names = try await name(resolvedOverlay?.sceneLabels, labelNames: labelNames)
@@ -225,6 +226,7 @@ extension CatalogWindowViewModel {
             libraryName: libraryName,
             rootNames: rootNames,
             locality: locality,
+            isLivePhoto: motion != nil,
             editRecipe: recipe?.recipe,
             labelNames: names,
             descriptionAvailability: descriptionAvailability

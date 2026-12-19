@@ -145,6 +145,8 @@ struct TIFFMetadataParser {
         /// Gravity at capture in the device's frame, three signed rationals in g
         /// (`exiftool`'s `AccelerationVector`).
         static let accelerationVector: UInt16 = 0x0008
+        /// How far above white the photo's gain map reaches (`exiftool`'s `HDRHeadroom`).
+        static let hdrHeadroom: UInt16 = 0x0021
     }
 
     /// PhotometricInterpretation values that mean raw sensor data rather than a picture:
@@ -889,6 +891,15 @@ struct TIFFMetadataParser {
                 value: ascii.value,
                 sourcePath: "\(path).BurstUUID",
                 byteRange: ascii.byteRange
+            )
+        }
+        if ifd[AppleMakerNote.hdrHeadroom] != nil {
+            _ = appendFinding(
+                namespace: StillHDREvidence.namespace,
+                key: StillHDREvidence.appleHeadroomKey,
+                value: "present",
+                sourcePath: "\(path).HDRHeadroom",
+                byteRange: nil
             )
         }
         if let request = ifd[AppleMakerNote.captureRequestIdentifier], let ascii = asciiValue(from: rebased(request)) {

@@ -51,10 +51,27 @@ Labels share one leading edge; a long value wraps beside its label rather than u
 | People | each face of the targeted photos, with the face acts (`docs/design/people.md`, DES-113) |
 | In This Photo | the scene labels Vision is confident of, as buttons wrapping in rows, most confident first; then `Text` and the lines Vision is certain of |
 | Location | a 140 pt still map with one pin (when located), Place, Coordinates, Altitude |
-| File | Kind, Dimensions, Size, Folder, Original, Created, Modified, Imported, Companions, Copies (where its identical copies are, ADR 0054), Edits, Stack |
+| File | Kind, Dimensions, Dynamic Range, Size, Folder, Original, Created, Modified, Imported, Companions, Copies (where its identical copies are, ADR 0054), Edits, Stack |
 | Camera | Camera, Lens, Serial Number |
 | Exposure (a still) | Shutter Speed, Aperture, ISO, Focal Length, Compensation, Program, Metering, Flash, White Balance |
-| Video (a movie) | Duration, Frame Rate, Codec |
+| Video (a movie) | Duration, Frame Rate, Codec, Shutter Speed, Aperture, ISO, ND Filter |
+
+Kind names what the item is to the person, then its format: `Image · HEIC`, `RAW image · ARW`,
+`Video · MOV`, `Live Photo · HEIC` for a still that shows with its motion (APP-059), and
+`Image Converted from RAW · HEIC` for a still Otos converted (ADR 0089). A burst is named by
+the Stack row.
+
+Dynamic Range says what the file itself records, never how Otos draws it: `SDR`,
+`HDR (Gain Map)`, `HDR (HLG)`, `HDR (PQ)`, `Dolby Vision (HLG)`, or a log recording by the name
+the Edit pane's Source gives it (`Sony S-Log3 / S-Gamut3.Cine`). The parenthesis names the
+way the light above white is held, in the words the formats' own documents use; a headroom
+figure, a bit depth and a gain map's form are not shown. A RAW reads `—`: Otos lights it
+itself (APP-114), and its file records no dynamic range.
+
+A movie's Shutter Speed, Aperture, ISO and ND Filter are the medians over the frames its
+camera recorded (ENR-039); a camera that records gain in place of an exposure index shows
+`6 dB Gain` as the ISO, and a clear filter reads `Clear`. Few phones record any of them, and
+those rows read `Unknown` (DES-053).
 
 The order puts first what the user reads — the description —
 then what they act on and look for — who is in the photo, what is in it, where and which file

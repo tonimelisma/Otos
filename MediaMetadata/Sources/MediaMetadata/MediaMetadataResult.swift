@@ -70,6 +70,10 @@ public struct MediaMetadataResult: Equatable, Sendable {
     /// Whether the still says it was converted from a RAW by Otos: its TIFF `Software` tag is
     /// ``RawConversionMark/software``. `false` for every other file, whatever its name.
     public let isRawConversion: Bool
+    /// How a still holds light above white, as its file says: a gain map beside its picture,
+    /// or a picture that is HLG or PQ itself. nil for a still that says neither, and for a video
+    /// (``VideoInfo/hdrTransfer``).
+    public let stillHDR: StillHDR?
 
     public init(
         outcome: ReadOutcome,
@@ -87,7 +91,8 @@ public struct MediaMetadataResult: Equatable, Sendable {
         continuousShootingFrame: Int? = nil,
         levelingTurnDegrees: Double? = nil,
         exposure: Exposure? = nil,
-        isRawConversion: Bool = false
+        isRawConversion: Bool = false,
+        stillHDR: StillHDR? = nil
     ) {
         self.outcome = outcome
         self.format = format
@@ -105,6 +110,7 @@ public struct MediaMetadataResult: Equatable, Sendable {
         self.levelingTurnDegrees = levelingTurnDegrees
         self.exposure = exposure
         self.isRawConversion = isRawConversion
+        self.stillHDR = stillHDR
     }
 }
 
@@ -201,7 +207,8 @@ extension MediaMetadataResult {
                 orientation: parsed.camera?.orientation
             ),
             exposure: ExposureEvidence.exposure(in: parsed.findings),
-            isRawConversion: RawConversionMark.isPresent(in: parsed.findings)
+            isRawConversion: RawConversionMark.isPresent(in: parsed.findings),
+            stillHDR: parsed.video == nil ? StillHDREvidence.value(in: parsed.findings) : nil
         )
     }
 }
@@ -1217,6 +1224,14 @@ public struct VideoInfo: Equatable, Sendable {
     /// The camera log encoding the file records for its video, when it records one this
     /// library recognises; nil when the file records none (most video) or an unknown one.
     public let logEncoding: LogEncoding?
+    /// The HDR transfer function the video's colour tags name: its sample entry's `colr`, or
+    /// its codec's own parameter sets in a file that carries none. nil when they name another
+    /// transfer function or none, which is standard dynamic range or a log curve
+    /// (``logEncoding``).
+    public let hdrTransfer: HDRTransfer?
+    /// The Dolby Vision profile the video's sample entry configures (5, 8, 10 and so on); nil
+    /// when the video carries no Dolby Vision.
+    public let dolbyVisionProfile: Int?
     /// How the video was exposed, as its camera recorded it frame by frame; nil when the file
     /// records no exposure this library reads.
     public let exposure: VideoExposure?
@@ -1226,12 +1241,16 @@ public struct VideoInfo: Equatable, Sendable {
         frameRate: Double? = nil,
         codec: VideoCodec? = nil,
         logEncoding: LogEncoding? = nil,
+        hdrTransfer: HDRTransfer? = nil,
+        dolbyVisionProfile: Int? = nil,
         exposure: VideoExposure? = nil
     ) {
         self.durationSeconds = durationSeconds
         self.frameRate = frameRate
         self.codec = codec
         self.logEncoding = logEncoding
+        self.hdrTransfer = hdrTransfer
+        self.dolbyVisionProfile = dolbyVisionProfile
         self.exposure = exposure
     }
 }
@@ -1246,6 +1265,8 @@ extension VideoInfo {
             frameRate: raw.frameRate,
             codec: raw.codecFourCC.map(VideoCodec.init(fourCC:)),
             logEncoding: raw.logEncoding,
+            hdrTransfer: raw.hdrTransfer,
+            dolbyVisionProfile: raw.dolbyVisionProfile,
             exposure: VideoExposure(raw.exposure)
         )
     }
