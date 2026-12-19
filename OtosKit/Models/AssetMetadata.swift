@@ -51,6 +51,12 @@ nonisolated struct AssetMetadata: Codable, Equatable {
     /// How a video was exposed, as its camera recorded it frame by frame (MediaMetadata
     /// 0.9.12); nil for a video that records no exposure the library reads and for every still.
     var videoExposure: VideoExposureRecord?
+    /// What the file's own bytes say its dynamic range is (MediaMetadata, ENR-042); nil when
+    /// they were not read for it: a record an older reader wrote, and a file whose container
+    /// the reader does not look in, a camera RAW among them.
+    var dynamicRange: DynamicRange?
+    /// A video's Dolby Vision profile, as its sample entry's configuration box names it.
+    var dolbyVisionProfile: Int?
     /// `MediaMetadataReader.extractionRevision` of the reader that produced this record;
     /// nil for a record read before revisions were stored. A lower revision is a record
     /// the current reader may read differently (ADR 0039).
@@ -80,6 +86,8 @@ nonisolated struct AssetMetadata: Codable, Equatable {
         exposure: ExposureRecord? = nil,
         logEncoding: LogEncodingRecord? = nil,
         videoExposure: VideoExposureRecord? = nil,
+        dynamicRange: DynamicRange? = nil,
+        dolbyVisionProfile: Int? = nil,
         extractionRevision: Int? = nil
     ) {
         self.family = family
@@ -105,7 +113,51 @@ nonisolated struct AssetMetadata: Codable, Equatable {
         self.exposure = exposure
         self.logEncoding = logEncoding
         self.videoExposure = videoExposure
+        self.dynamicRange = dynamicRange
+        self.dolbyVisionProfile = dolbyVisionProfile
         self.extractionRevision = extractionRevision
+    }
+}
+
+/// A file's dynamic range as its own bytes say it: standard, or the way it holds light above
+/// white. A camera log recording is a separate fact (`AssetMetadata.logEncoding`): its colour
+/// tags name no curve, so by them it is standard.
+nonisolated enum DynamicRange: String, Codable, Equatable, Sendable {
+    case sdr
+    /// Hybrid log-gamma, a video's or a still's own encoding.
+    case hlg
+    /// The perceptual quantizer of HDR10 and Dolby Vision, a video's or a still's own encoding.
+    case pq
+    /// A standard dynamic range still with a gain map beside it.
+    case gainMap
+
+    /// What MediaMetadata read. A video is standard unless its colour tags name HLG or PQ
+    /// (APP-106). A still is standard only in a container the reader looks for HDR in, or one
+    /// that has no way to hold it; a camera RAW and a TIFF say nothing the reader reads.
+    init?(format: MediaFormat, video: VideoInfo?, stillHDR: StillHDR?) {
+        if let video {
+            self = switch video.hdrTransfer {
+            case .hlg: .hlg
+            case .pq: .pq
+            case nil: .sdr
+            }
+            return
+        }
+        if let stillHDR {
+            self = switch stillHDR {
+            case .gainMap: .gainMap
+            case .hlg: .hlg
+            case .pq: .pq
+            }
+            return
+        }
+        guard format.fileType?.isCameraRaw != true else {
+            return nil
+        }
+        switch format.family {
+        case .heif, .jpeg, .png, .webp, .gif: self = .sdr
+        case .tiff, .isoBMFF, .riffAVI, .unknown: return nil
+        }
     }
 }
 

@@ -70,11 +70,11 @@ nonisolated struct PhotoInfo: Equatable, Sendable {
                     "Shutter Speed", "Aperture", "ISO", "Focal Length", "Compensation",
                     "Program", "Metering", "Flash", "White Balance",
                 ]
-            case .video: ["Duration", "Frame Rate", "Codec"]
+            case .video: ["Duration", "Frame Rate", "Codec", "Shutter Speed", "Aperture", "ISO", "ND Filter"]
             case .description, .people, .recognized: []
             case .location: ["Coordinates", "Altitude"]
             case .file: [
-                    "Kind", "Dimensions", "Size", "Folder", "Original",
+                    "Kind", "Dimensions", "Dynamic Range", "Size", "Folder", "Original",
                     "Created", "Modified", "Imported", "Companions", "Copies", "Edits", "Stack",
                 ]
             }
@@ -279,6 +279,8 @@ nonisolated struct PhotoInfo: Equatable, Sendable {
         /// The name the sidebar shows for each library and account, for the Copies row.
         var rootNames: [LibraryRootPath: String] = [:]
         var locality: OriginalLocality?
+        /// Whether the still shows with a motion movie, by the catalog's Live Photo rule (APP-059).
+        var isLivePhoto = false
         var editRecipe: EditRecipe?
         /// The overlay's confident scene labels, named in the Mac's language.
         var labelNames: [Recognized.Label]?
@@ -453,7 +455,58 @@ nonisolated struct PhotoInfo: Equatable, Sendable {
             Row(label: "Duration", value: duration.map(durationText) ?? unknown),
             Row(label: "Frame Rate", value: metadata?.frameRate.map { "\(number($0, digits: 2)) fps" } ?? unknown),
             Row(label: "Codec", value: metadata?.videoCodec.map(codecName) ?? unknown),
+        ] + videoExposureRows(metadata?.videoExposure)
+    }
+
+    /// How the camera exposed a movie: the medians over the frames its file records
+    /// (ENR-039). A camera that records gain in place of an exposure index shows it as the ISO.
+    private static func videoExposureRows(_ exposure: VideoExposureRecord?) -> [Row] {
+        let sensitivity: String? = if let iso = exposure?.isoSensitivity, iso > 0 {
+            Int(iso.rounded()).formatted()
+        } else {
+            exposure?.masterGainDecibels.map { "\(number($0)) dB Gain" }
+        }
+        let filter = exposure?.neutralDensityFactor.map { $0 > 1 ? "ND\(number($0))" : "Clear" }
+        return [
+            Row(label: "Shutter Speed", value: exposure?.shutterSeconds.flatMap(shutterSpeed(seconds:)) ?? unknown),
+            Row(label: "Aperture", value: exposure?.fNumber.map { "ƒ/\(number($0))" } ?? unknown),
+            Row(label: "ISO", value: sensitivity ?? unknown),
+            Row(label: "ND Filter", value: filter ?? unknown),
         ]
+    }
+
+    /// A shutter time a file records in seconds, written as `shutterSpeed(_:)` writes one.
+    static func shutterSpeed(seconds: Double) -> String? {
+        guard seconds > 0, seconds.isFinite else {
+            return nil
+        }
+        return seconds >= 1 ? "\(number(seconds)) s" : "1/\(Int((1 / seconds).rounded())) s"
+    }
+
+    /// What the file records its dynamic range as (ENR-042): a log recording by its maker's
+    /// name, as the Edit pane's Source names it; Dolby Vision with the encoding it rides on;
+    /// HDR with the way the file holds it; SDR. A RAW's file records none, and a file nobody
+    /// read for it is unknown.
+    static func dynamicRangeText(_ metadata: AssetMetadata?, kind: MediaKind?) -> String {
+        guard kind != .raw else {
+            return notApplicable
+        }
+        if kind == .video, let log = metadata?.logEncoding?.logEncoding {
+            return VideoSourcePresentation.name(log)
+        }
+        let encoding: String? = switch metadata?.dynamicRange {
+        case .hlg: "HLG"
+        case .pq: "PQ"
+        case .gainMap: "Gain Map"
+        case .sdr, nil: nil
+        }
+        if kind == .video, metadata?.dolbyVisionProfile != nil {
+            return encoding.map { "Dolby Vision (\($0))" } ?? "Dolby Vision"
+        }
+        if let encoding {
+            return "HDR (\(encoding))"
+        }
+        return metadata?.dynamicRange == .sdr ? "SDR" : unknown
     }
 
     static func durationText(_ seconds: Double) -> String {
@@ -514,8 +567,9 @@ nonisolated struct PhotoInfo: Equatable, Sendable {
         }
         let copies = overlay.map { copiesText($0.otherCopyRoots, names: source.rootNames) } ?? unknown
         return [
-            Row(label: "Kind", value: kindText(id: id, kind: kind)),
+            Row(label: "Kind", value: kindText(source, kind: kind)),
             Row(label: "Dimensions", value: dimensions(source.nativePixelSize)),
+            Row(label: "Dynamic Range", value: dynamicRangeText(source.metadata, kind: kind)),
             Row(label: "Size", value: asset?.byteSize.map { ImportBarByteFormat.string(bytes: $0) } ?? unknown),
             Row(label: "Folder", value: folder),
             Row(label: originalLabel, value: source.locality.map(localityText) ?? unknown),
@@ -575,8 +629,13 @@ nonisolated struct PhotoInfo: Equatable, Sendable {
         return info
     }
 
-    private static func kindText(id: MediaAssetID, kind: MediaKind?) -> String {
+    /// What the item is and its format: a still that shows with its motion is a Live Photo,
+    /// and one Otos converted from a RAW says so (ADR 0089).
+    private static func kindText(_ source: Source, kind: MediaKind?) -> String {
+        let id = source.id
         let label: String? = switch kind {
+        case .image where source.isLivePhoto: "Live Photo"
+        case .image where source.metadata?.isRawConversion == true: "Image Converted from RAW"
         case .image: "Image"
         case .raw: "RAW image"
         case .video: "Video"

@@ -78,6 +78,18 @@ struct PNGMetadataParser {
                         byteRange: payload
                     )
                 }
+            case "cICP" where payloadEnd - headerEnd == 4:
+                // PNG Third Edition §11.3.2.6: colour primaries, transfer function, matrix
+                // coefficients and range, a byte each, as ITU-T H.273 numbers them.
+                if let data = try? source.data(offset: headerEnd + 1, length: 1), let code = data.first,
+                   let transfer = HDRTransfer(transferCharacteristics: Int(code))
+                {
+                    result.appendFinding(
+                        namespace: StillHDREvidence.namespace, key: StillHDREvidence.key,
+                        value: (transfer == .hlg ? StillHDR.hlg : StillHDR.pq).identifier,
+                        sourcePath: "png.cICP", byteRange: payload
+                    )
+                }
             default:
                 break
             }

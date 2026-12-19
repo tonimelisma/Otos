@@ -1147,9 +1147,10 @@ Validates tag sits on a test that can fail.
   - In This Photo shall show `Not Checked Yet` before the thumbnail is read, and `Nothing Recognized` only when both readings are made and found nothing (a movie has no text reading); a thumbnail or preview that does not decode is no reading and shall stay `Not Checked Yet`.
   - In This Photo shall be re-read for the item shown whenever search's index announces new readings and again after each Info read lands, so a reading announced while that read was in flight is not lost.
   - Location shall show place name, a map, coordinates, altitude.
-  - File shall show kind, dimensions with megapixels, size, library and folder, whether the original is on this Mac, created, modified, import, companions, edits.
+  - File shall show kind (a still that shows with its motion is a `Live Photo`, and one Otos converted from a RAW an `Image Converted from RAW`), dimensions with megapixels, dynamic range, size, library and folder, whether the original is on this Mac, created, modified, import, companions, edits.
   - Camera shall show camera, lens, serial number.
-  - Exposure for a still shall show shutter speed, aperture, ISO, focal length with its 35 mm equivalent, compensation, program, metering, flash, white balance — as MediaMetadata reports them — and Video for a movie shall show duration, frame rate, codec.
+  - Exposure for a still shall show shutter speed, aperture, ISO, focal length with its 35 mm equivalent, compensation, program, metering, flash, white balance — as MediaMetadata reports them — and Video for a movie shall show duration, frame rate, codec, and how its camera exposed it as its file records it (ENR-039): shutter speed, aperture, ISO (the gain in decibels for a camera that records gain instead) and ND filter.
+  - Dynamic Range shall say what the file records (ENR-042): `SDR`; `HDR (Gain Map)`, `HDR (HLG)` or `HDR (PQ)`; for a movie with a Dolby Vision profile `Dolby Vision (HLG)` or `Dolby Vision (PQ)`; for a log recording its encoding as the Edit pane's Source names it (APP-104); `—` for a RAW, whose file records none.
   - With several targets, People shall list each visible person in them with their photo count and the unidentified faces, the three people those most likely are offered as buttons; hovering one face shall outline it on the loupe's photo, through the photo's saved crop and straighten.
   - Every value but the place name shall be something the catalog or the original's locality already holds, read together off the main actor; nothing shall read the original's bytes.
   - The File section's `Original` (`On This Mac`, `Not Downloaded`, `Unavailable`) shall be read again each time a download Otos ran makes an original local (`MaterializationCoordinator.landings()`), so it never keeps saying `Not Downloaded` for a photo Otos just fetched.
@@ -2508,6 +2509,12 @@ Validates tag sits on a test that can fail.
   Example: Given a generated clip recording 400, 800 and 600 lux, ISO 800 at 1/50 s and an F1.80 iris, its record holds 600 lux, ISO 800, F1.8, EV100 log2(1.8² × 50) − 3 and 3 samples; read as a camera item, it holds F1.8 and 0 samples; a record read before the library read exposure gains it when refreshed.
   Implemented in: `OtosKit/Models/AssetMetadata.swift`, `OtosKit/Services/MediaEnricher.swift`, `OtosKit/Services/CameraMetadataReader.swift`, `OtosKit/Services/MetadataRefresher.swift`
 
+- **ENR-042** Enrichment shall store a file's dynamic range as MediaMetadata reports it (`VideoInfo.hdrTransfer`, `MediaMetadataResult.stillHDR`, ADR 0039): HLG or PQ for a video whose colour tags name it, with its Dolby Vision profile, and standard for every other video (APP-106); a gain map, HLG or PQ for a still that holds one; standard for a still in a container the reader looks for HDR in (HEIF, JPEG, PNG) or that cannot hold it (WebP, GIF); and none for a camera RAW or a TIFF. [verified]
+  - A record read by an older reader shall gain the fact when it is refreshed from local bytes (ADR 0039).
+  - Each video read's `op=metadata.videoExposure` line (ENR-039) shall name the dynamic range and the Dolby Vision profile read.
+  Example: Given a HEIC and a JPEG Image I/O wrote with a gain map in Apple's form, the ISO form or both, each record holds a gain map; given an HLG HEIC, HLG; given an HLG HEVC movie AVFoundation wrote, HLG, and an H.264 one, standard; given a plain JPEG, standard; given an ARW, none.
+  Implemented in: `OtosKit/Models/AssetMetadata.swift`, `OtosKit/Services/MediaEnricher.swift`
+
 - **ENR-040** A person tag shall put a person in a photo or video at a place the user chose, on the user's word, whether or not Otos found a face there (ADR 0047, "Person tags"). [verified]
   - A tag shall be a `face` row below every face a reading writes (a negative `face_index`, one below the photo's lowest), with its box, no vector, no landmarks and its person on the user's word; a still's box is a square around the point clicked, a fifth of the photo's short side, kept inside the photo (`PersonTag.box`); a video's is the whole frame.
   - A tag shall count for its person's photos, the People filter and the photo's people like a face the user named, and its tile shall be cut from the place; it is never compared, guessed, grouped, ranked or the gallery's cover, and it owes the photo no reading.
@@ -2790,6 +2797,21 @@ and, through `script/test.sh`, on macOS.
   TIFF Software field, in every container Otos writes a conversion in. [verified]
   Example: Given a JPEG and a HEIC whose Software is `Otos RAW Conversion`, both are reported as conversions; given a still with another Software or none, it is not.
   Implemented in: `MediaMetadata/Sources/MediaMetadata/TIFFMetadataParser.swift`, `MediaMetadata/Sources/MediaMetadata/MediaMetadataResult.swift`
+
+- **MM-058** The reader shall report a video's HDR transfer function, PQ or HLG, from the first
+  video track's colour tags (`colr`), else from its codec's parameter sets (`hvcC`, `avcC`,
+  `vpcC`), and its Dolby Vision profile from `dvcC`, `dvvC` or `dvwC`; a video whose colour tags
+  name PQ or HLG shall report no log encoding from Sony's XML. [verified]
+  Example: Given a clip whose `colr` names transfer 18, HLG is reported; given an HEVC clip without `colr` whose parameter sets name 16, PQ; given BT.709, none; given an HLG clip whose Sony XML still names S-Log3, HLG and no log encoding.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/VideoColourTags.swift`, `MediaMetadata/Sources/MediaMetadata/ISOBMFFMetadataParser.swift`
+
+- **MM-059** The reader shall report how a still holds HDR: a gain map — Apple's auxiliary image
+  (HEIF `auxC`; JPEG, in an image of its Multi-Picture index, read only when its Apple maker
+  notes hold an HDR headroom), ISO 21496-1 (HEIF `tmap` item, JPEG APP2 segment) or `hdrgm:Version`
+  in a JPEG's XMP — or a picture its HEIF primary item's `colr` or its PNG's `cICP` says is HLG
+  or PQ; none for every other still and for a video. [verified]
+  Example: Given a HEIC with Apple's gain map auxiliary image, a gain map is reported; given an AVIF whose primary item is PQ, PQ; given a camera's JPEG with preview images in its index and no Apple headroom, none, and nothing past its own segments is read.
+  Implemented in: `MediaMetadata/Sources/MediaMetadata/VideoColourTags.swift`, `MediaMetadata/Sources/MediaMetadata/JPEGSegments.swift`, `MediaMetadata/Sources/MediaMetadata/ISOBMFFMetadataParser.swift`, `MediaMetadata/Sources/MediaMetadata/PNGMetadataParser.swift`
 
 - **MM-043** The reader shall report the levelling turn of an iPhone back-camera picture from its
   gravity reading, and none for front-camera pictures, unknown cameras or a near-vertical camera.

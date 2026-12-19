@@ -50,11 +50,15 @@ public enum MediaMetadataReader {
     /// | heif | 5 | Capture request identifier |
     /// | jpeg, tiff, png, webp | 5 | Whether the still is a RAW's conversion |
     /// | heif | 6 | Whether the still is a RAW's conversion |
+    /// | isoBMFF | 6 | A video's HDR transfer function and Dolby Vision profile; a log claim an HDR video's colour tags contradict is not reported |
+    /// | heif | 7 | How the still holds HDR |
+    /// | jpeg, png | 6 | How the still holds HDR |
     public static func extractionRevision(for family: MediaFormat.Family) -> Int {
         switch family {
-        case .isoBMFF: 5
-        case .heif: 6
-        case .jpeg, .tiff, .png, .webp: 5
+        case .isoBMFF: 6
+        case .heif: 7
+        case .jpeg, .png: 6
+        case .tiff, .webp: 5
         case .unknown: 2
         case .gif, .riffAVI: 0
         }
@@ -340,8 +344,9 @@ public enum MediaMetadataReader {
         }
 
         if isJPEG(magic) {
-            guard let exifOffset = jpegEXIFTIFFOffset(source: source) else {
-                return measureParser("MediaMetadata.JPEGProbe") {
+            let segments = JPEGSegments(source: source)
+            guard let exifOffset = segments.exifTIFFOffset else {
+                return withJPEGGainMap(segments, source: source, measureParser("MediaMetadata.JPEGProbe") {
                     ParsedMetadata(
                         identity: FormatIdentity(
                             family: .jpeg,
@@ -363,14 +368,14 @@ public enum MediaMetadataReader {
                             ParserProvenance(parser: "MediaMetadata.JPEGProbe", status: .parsed),
                         ]
                     )
-                }
+                })
             }
             var parser = TIFFMetadataParser(
                 source: source, fileExtension: fileExtension, baseOffset: exifOffset, family: .jpeg
             )
-            return measureParser("MediaMetadata.TIFFMetadataParser") {
+            return withJPEGGainMap(segments, source: source, measureParser("MediaMetadata.TIFFMetadataParser") {
                 parser.parse()
-            }
+            })
         }
 
         if isPNG(magic) {
@@ -572,38 +577,18 @@ public enum MediaMetadataReader {
         data[offset ..< (offset + 8)].reduce(0) { ($0 << 8) | UInt64($1) }
     }
 
-    private static func jpegEXIFTIFFOffset(source: MediaByteSource) -> UInt64? {
-        var offset: UInt64 = 2
-        while offset + 4 <= source.size {
-            guard let markerData = try? source.data(offset: offset, length: 4),
-                  markerData.count == 4,
-                  markerData[0] == 0xFF
-            else {
-                return nil
-            }
-
-            let marker = markerData[1]
-            if marker == 0xDA || marker == 0xD9 {
-                return nil
-            }
-            let segmentLength = (UInt16(markerData[2]) << 8) | UInt16(markerData[3])
-            guard segmentLength >= 2 else {
-                return nil
-            }
-
-            let payloadOffset = offset + 4
-            let payloadLength = Int(segmentLength - 2)
-            if marker == 0xE1,
-               payloadLength >= 6,
-               let header = try? source.data(offset: payloadOffset, length: 6),
-               header == Data([0x45, 0x78, 0x69, 0x66, 0x00, 0x00])
-            {
-                return payloadOffset + 6
-            }
-
-            offset += 2 + UInt64(segmentLength)
+    /// A JPEG's parse with its gain map, when it has one (`JPEGSegments`).
+    private static func withJPEGGainMap(_ segments: JPEGSegments, source: MediaByteSource, _ parsed: ParsedMetadata) -> ParsedMetadata {
+        let hasAppleHeadroom = parsed.findings.contains {
+            $0.namespace == StillHDREvidence.namespace && $0.key == StillHDREvidence.appleHeadroomKey
         }
-        return nil
+        guard let path = segments.gainMapEvidencePath(source: source, hasAppleHeadroom: hasAppleHeadroom) else {
+            return parsed
+        }
+        return parsed.adding(
+            namespace: StillHDREvidence.namespace, key: StillHDREvidence.key, value: StillHDR.gainMap.identifier,
+            parser: "MediaMetadata.JPEGSegments", sourcePath: path
+        )
     }
 
     private static func unsupportedResult(
@@ -712,6 +697,27 @@ struct ParsedMetadata: Equatable, Sendable {
         )
     }
 
+    /// The same parse with one more finding, made by a probe that ran beside the parser.
+    func adding(namespace: String, key: String, value: String, parser: String, sourcePath: String) -> ParsedMetadata {
+        ParsedMetadata(
+            identity: identity,
+            findings: findings + [
+                MetadataFinding(
+                    id: findings.count, namespace: namespace, key: key, rawValue: value, parser: parser, sourcePath: sourcePath,
+                    byteRange: nil
+                ),
+            ],
+            timestamps: timestamps,
+            locations: locations,
+            camera: camera,
+            diagnostics: diagnostics,
+            provenance: provenance,
+            video: video,
+            readMetrics: readMetrics,
+            previews: previews
+        )
+    }
+
     func withReadMetrics(_ readMetrics: MediaMetadataReadMetrics) -> ParsedMetadata {
         ParsedMetadata(
             identity: identity,
@@ -736,10 +742,13 @@ struct RawVideoInfo: Equatable, Sendable {
     var frameRate: Double?
     var codecFourCC: String?
     var logEncoding: LogEncoding?
+    var hdrTransfer: HDRTransfer?
+    var dolbyVisionProfile: Int?
     var exposure = RawVideoExposure()
 
     var isEmpty: Bool {
-        durationSeconds == nil && frameRate == nil && codecFourCC == nil && logEncoding == nil && exposure.isEmpty
+        durationSeconds == nil && frameRate == nil && codecFourCC == nil && logEncoding == nil && hdrTransfer == nil
+            && dolbyVisionProfile == nil && exposure.isEmpty
     }
 }
 

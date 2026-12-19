@@ -158,6 +158,71 @@ struct PhotoInfoTests {
     }
 
     // Validates: APP-041
+    /// Dynamic Range says what the file records: SDR, the HDR it holds, Dolby Vision, or the
+    /// log encoding by its maker's name; `Unknown` for a file nobody read for it, and `—` for
+    /// a RAW, whose file records none.
+    @Test func dynamicRangeSaysWhatTheFileRecords() {
+        func value(_ metadata: AssetMetadata?, kind: MediaKind) -> String? {
+            PhotoInfo.make(PhotoInfo.Source(id: still, metadata: metadata, kind: kind)).value("Dynamic Range")
+        }
+        #expect(value(AssetMetadata(dynamicRange: .sdr), kind: .image) == "SDR")
+        #expect(value(AssetMetadata(dynamicRange: .gainMap), kind: .image) == "HDR (Gain Map)")
+        #expect(value(AssetMetadata(dynamicRange: .hlg), kind: .image) == "HDR (HLG)")
+        #expect(value(AssetMetadata(dynamicRange: .pq), kind: .image) == "HDR (PQ)")
+        #expect(value(AssetMetadata(), kind: .image) == PhotoInfo.unknown)
+        #expect(value(nil, kind: .image) == PhotoInfo.unknown)
+        #expect(value(AssetMetadata(), kind: .raw) == PhotoInfo.notApplicable)
+
+        #expect(value(AssetMetadata(dynamicRange: .sdr), kind: .video) == "SDR")
+        #expect(value(AssetMetadata(dynamicRange: .hlg), kind: .video) == "HDR (HLG)")
+        #expect(value(AssetMetadata(dynamicRange: .pq), kind: .video) == "HDR (PQ)")
+        #expect(value(AssetMetadata(dynamicRange: .hlg, dolbyVisionProfile: 8), kind: .video) == "Dolby Vision (HLG)")
+        #expect(value(AssetMetadata(dynamicRange: .pq, dolbyVisionProfile: 5), kind: .video) == "Dolby Vision (PQ)")
+        let log = AssetMetadata(logEncoding: LogEncodingRecord(curve: "sLog3", gamut: "sGamut3Cine"), dynamicRange: .sdr)
+        #expect(value(log, kind: .video) == "Sony S-Log3 / S-Gamut3.Cine")
+        #expect(value(AssetMetadata(), kind: .video) == PhotoInfo.unknown)
+    }
+
+    // Validates: APP-041
+    /// A movie's Video section shows how its camera exposed it, as the medians its file
+    /// records, and `Unknown` for what it does not record.
+    @Test func aVideoShowsHowItWasExposed() {
+        func info(_ exposure: VideoExposureRecord?) -> PhotoInfo {
+            PhotoInfo.make(PhotoInfo.Source(id: still, metadata: AssetMetadata(videoExposure: exposure), kind: .video))
+        }
+        let recorded = info(VideoExposureRecord(
+            samplesRead: 64, fNumber: 2.8, shutterSeconds: 0.02, isoSensitivity: 800, masterGainDecibels: 0, neutralDensityFactor: 16
+        ))
+        #expect(recorded.value("Shutter Speed") == "1/50 s")
+        #expect(recorded.value("Aperture") == "ƒ/2.8")
+        #expect(recorded.value("ISO") == "800")
+        #expect(recorded.value("ND Filter") == "ND16")
+        #expect(recorded.sections.first { $0.id == .video }?.rows.map(\.label) == PhotoInfo.SectionID.video.labels)
+
+        let gain = info(VideoExposureRecord(samplesRead: 8, shutterSeconds: 2, masterGainDecibels: 6, neutralDensityFactor: 1))
+        #expect(gain.value("Shutter Speed") == "2 s")
+        #expect(gain.value("ISO") == "6 dB Gain")
+        #expect(gain.value("ND Filter") == "Clear")
+        #expect(gain.value("Aperture") == PhotoInfo.unknown)
+
+        let none = info(nil)
+        for label in ["Shutter Speed", "Aperture", "ISO", "ND Filter"] {
+            #expect(none.value(label) == PhotoInfo.unknown)
+        }
+    }
+
+    // Validates: APP-041
+    /// Kind names what the item is to the person: a Live Photo, and a still Otos converted
+    /// from a RAW.
+    @Test func kindNamesALivePhotoAndARAWConversion() {
+        let heic = MediaAssetID(libraryRootPath: still.libraryRootPath, relativePath: MediaRelativePath(rawValue: "IMG_0002.HEIC"))
+        #expect(PhotoInfo.make(PhotoInfo.Source(id: heic, kind: .image)).value("Kind") == "Image · HEIC")
+        #expect(PhotoInfo.make(PhotoInfo.Source(id: heic, kind: .image, isLivePhoto: true)).value("Kind") == "Live Photo · HEIC")
+        let conversion = PhotoInfo.Source(id: heic, metadata: AssetMetadata(isRawConversion: true), kind: .image)
+        #expect(PhotoInfo.make(conversion).value("Kind") == "Image Converted from RAW · HEIC")
+    }
+
+    // Validates: APP-041
     /// With no face listed, People says `No Faces` only for a photo the catalog read and
     /// holds no face of, `Not Checked Yet` for one not read; anything it cannot know — several
     /// photos, a read not landed or of another photo, faces People does not list — is `—`.

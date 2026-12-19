@@ -935,6 +935,9 @@ nonisolated struct MediaEnricher {
             "rootPath": id.libraryRootPath.rawValue,
             "relativePath": id.relativePath.rawValue,
             "path": path.rawValue,
+            // What the file's colour tags say, beside the exposure a conversion meters from.
+            "dynamicRange": DynamicRange(format: result.format, video: result.video, stillHDR: nil)?.rawValue ?? "-",
+            "dolbyVision": result.video?.dolbyVisionProfile.map { "\($0)" } ?? "-",
         ]
         guard let exposure = result.video?.exposure else {
             return ("none", fields)
@@ -998,6 +1001,8 @@ nonisolated struct MediaEnricher {
             exposure: result.exposure.map(ExposureRecord.init),
             logEncoding: result.video?.logEncoding.map(LogEncodingRecord.init),
             videoExposure: result.video?.exposure.map(VideoExposureRecord.init),
+            dynamicRange: DynamicRange(format: result.format, video: result.video, stillHDR: result.stillHDR),
+            dolbyVisionProfile: result.video?.dolbyVisionProfile,
             extractionRevision: MediaMetadataReader.extractionRevision(for: result.format.family)
         )
     }

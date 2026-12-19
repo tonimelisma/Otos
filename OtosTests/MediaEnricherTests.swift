@@ -1,9 +1,11 @@
+import AVFoundation
 import CoreGraphics
 import Foundation
 import MediaMetadata
 @testable import OtosKit
 import Synchronization
 import Testing
+import UniformTypeIdentifiers
 
 @Suite(.testScope)
 struct MediaEnricherTests {
@@ -249,6 +251,61 @@ struct MediaEnricherTests {
             #expect(record?.logEncoding == expected, "\(tagging)")
             #expect(result.video?.logEncoding == expected, "\(tagging)")
         }
+    }
+
+    // Validates: ENR-042
+    /// A file's dynamic range is stored as its own bytes say it, for every form the system
+    /// writes: a HEIC and a JPEG with a gain map in Apple's form, the ISO form or both, an HLG
+    /// and a PQ HEIC, an HLG movie; and standard dynamic range for a plain JPEG and an H.264
+    /// movie, which the reader looked at and found none in. A RAW's is not a fact of its file.
+    @Test func aFilesDynamicRangeIsStoredAsItsBytesSayIt() async throws {
+        let directory = try makeTestDirectory()
+        let stills: [(HDRLookTests.HDRKind, DynamicRange)] = [
+            (.heicMap, .gainMap), (.jpegMap, .gainMap), (.isoMap, .gainMap), (.appleMap, .gainMap), (.hlg, .hlg), (.pq, .pq),
+        ]
+        for (kind, expected) in stills {
+            let url = try HDRLookTests.original(kind, in: directory)
+            #expect(MediaEnricher.map(MediaMetadataReader.read(url: url)).dynamicRange == expected, "\(kind)")
+        }
+        let plain = directory.appending(path: "plain.jpg")
+        try FirstLaunchFootprintTests.writePhoto(to: plain, width: 64, height: 48, type: .jpeg, seed: 1)
+        #expect(MediaEnricher.map(MediaMetadataReader.read(url: plain)).dynamicRange == .sdr)
+
+        for (hdr, expected) in [(true, DynamicRange.hlg), (false, .sdr)] {
+            let url = directory.appending(path: "clip-\(hdr).mov")
+            try await FirstLaunchFootprintTests.writeVideo(to: url, width: 320, height: 180, hdr: hdr)
+            let record = MediaEnricher.map(MediaMetadataReader.read(url: url))
+            #expect(record.dynamicRange == expected, "hdr \(hdr)")
+            // Apple's encoder may give an HLG movie Dolby Vision 8.4 itself: the record names
+            // a profile exactly when the system finds the configuration in the sample entry.
+            let track = try #require(try await AVURLAsset(url: url).loadTracks(withMediaType: .video).first)
+            let description = try #require(try await track.load(.formatDescriptions).first)
+            let extensions = CMFormatDescriptionGetExtensions(description) as? [String: Any] ?? [:]
+            let boxes = extensions[kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms as String] as? [String: Any] ?? [:]
+            let hasDolbyVision = boxes.keys.contains { ["dvcC", "dvvC", "dvwC"].contains($0) }
+            #expect((record.dolbyVisionProfile != nil) == hasDolbyVision, "hdr \(hdr): \(boxes.keys.sorted())")
+            #expect(hdr || record.dolbyVisionProfile == nil)
+        }
+
+        func format(_ family: MediaFormat.Family, _ type: MediaFileType?) -> MediaFormat {
+            MediaFormat(family: family, kind: .image, fileExtension: "x", detectedByMagic: true, fileType: type)
+        }
+        #expect(DynamicRange(format: format(.tiff, .arw), video: nil, stillHDR: nil) == nil)
+        #expect(DynamicRange(format: format(.tiff, .tiff), video: nil, stillHDR: nil) == nil)
+        #expect(DynamicRange(format: format(.isoBMFF, .cr3), video: nil, stillHDR: nil) == nil)
+        #expect(DynamicRange(format: format(.gif, nil), video: nil, stillHDR: nil) == .sdr)
+        #expect(DynamicRange(format: format(.heif, nil), video: nil, stillHDR: .gainMap) == .gainMap)
+    }
+
+    // Validates: ENR-042
+    /// A record written before dynamic range was stored decodes with none, and one that
+    /// holds it round-trips.
+    @Test func aRecordWithoutADynamicRangeDecodesWithNone() throws {
+        let old = try JSONDecoder().decode(AssetMetadata.self, from: Data(#"{"timestamps":[],"locations":[]}"#.utf8))
+        #expect(old.dynamicRange == nil)
+        let record = AssetMetadata(dynamicRange: .gainMap, dolbyVisionProfile: 8)
+        let decoded = try JSONDecoder().decode(AssetMetadata.self, from: JSONEncoder().encode(record))
+        #expect(decoded == record)
     }
 
     // Validates: ENR-016
