@@ -14,9 +14,19 @@ nonisolated struct EnrichmentClaimRoom: Equatable, Sendable {
     let perRoot: Int
     /// Each root's claimed work the window counts.
     let claimed: [LibraryRootPath: Int]
+    /// The only roots a claim may take from, or nil for every root.
+    var reach: Set<LibraryRootPath>?
 
     func room(for root: LibraryRootPath) -> Int {
-        max(perRoot - claimed[root, default: 0], 0)
+        guard reach?.contains(root) != false else {
+            return 0
+        }
+        return max(perRoot - claimed[root, default: 0], 0)
+    }
+
+    /// The same room, for a claim that takes from `roots` alone.
+    func reaching(only roots: Set<LibraryRootPath>) -> EnrichmentClaimRoom {
+        EnrichmentClaimRoom(perRoot: perRoot, claimed: claimed, reach: roots)
     }
 
     /// The room across `roots`.

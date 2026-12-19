@@ -110,6 +110,13 @@ actor EnrichmentCoordinator: QuiescentOwner {
         let purpose: EnrichmentPurpose
     }
 
+    /// What a background claim that found nothing was asked at.
+    struct ExhaustedClaim {
+        let revision: UInt64
+        let videoFaces: VideoFacesAdmission
+        let room: EnrichmentClaimRoom
+    }
+
     nonisolated struct DownloadWork: Equatable, Sendable {
         let id: MediaAssetID
         let url: URL
@@ -241,7 +248,9 @@ actor EnrichmentCoordinator: QuiescentOwner {
     /// transaction, and an idle coordinator writes nothing (ADR 0009). The room is among them
     /// because the claim could not ask a root whose window was full, which may have rows once
     /// a demand of its own starts its transfer (`EnrichmentClaimRoom.opensARootFull`).
-    var exhaustedClaims: (revision: UInt64, videoFaces: VideoFacesAdmission, room: EnrichmentClaimRoom)?
+    var exhaustedClaims: ExhaustedClaim?
+    /// The same of the claim each pass makes of the connected cards and cameras alone.
+    var exhaustedRemovableClaims: ExhaustedClaim?
     /// What the next pass asks the Store of the demanded rows (`reconcileDemandSources`): the
     /// rows a membership change named or a deadline brought back from parking, and, after a
     /// change that named no rows, every active demand. A demand ends when its row does, not

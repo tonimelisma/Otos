@@ -12,9 +12,8 @@ nonisolated struct EnrichmentAdmissionPolicy: Equatable, Sendable {
     }
 
     struct Candidate: Equatable, Sendable {
-        var sourceSize: Int64?
         var isVideo: Bool
-        var isViewportOrDevice: Bool
+        var isOnScreen: Bool
     }
 
     enum Rejection: Error, Equatable, Hashable, CustomStringConvertible, Sendable {
@@ -48,27 +47,35 @@ nonisolated struct EnrichmentAdmissionPolicy: Equatable, Sendable {
         guard inFlight.enrichCount < enrichConcurrency else {
             return .failure(.enrichCountCap)
         }
-        // The video cap keeps background videos from filling the workers; a video on screen is
-        // not background work and never waits behind it.
-        if candidate.isVideo, !candidate.isViewportOrDevice, inFlight.videoEnrichCount >= videoEnrichCap,
-           inFlight.enrichCount > 0
-        {
+        // The video cap and the byte budget keep background work from filling the workers and
+        // the disk; a row on screen is not background work and never waits behind either.
+        guard !candidate.isOnScreen else {
+            return .success(())
+        }
+        if candidate.isVideo, inFlight.videoEnrichCount >= videoEnrichCap {
             return .failure(.videoEnrichCap)
         }
-        let size = estimatedBytes(candidate.sourceSize)
-        if inFlight.enrichCount > 0, inFlight.enrichBytes + size > enrichByteBudget {
-            if candidate.isViewportOrDevice, inFlight.enrichBytes == 0 {
-                return .success(())
-            }
+        // Asked of what is being read, never of what the candidate would add: a file larger than
+        // the room left, or than the whole budget, takes its turn and holds back what follows
+        // it. Asked to fit, it would wait while smaller files behind it kept a worker busy,
+        // for as long as there were any. The budget is passed by one file at most.
+        if inFlight.enrichBytes >= enrichByteBudget {
             return .failure(.enrichByteBudget)
         }
         return .success(())
     }
 
-    /// Unknown size remains a small unit so it cannot deadlock behind an unknown budget.
-    func estimatedBytes(_ sourceSize: Int64?) -> Int64 {
-        max(sourceSize ?? (4 * 1024 * 1024), 0)
+    /// What a read of `scope` is charged: the file for a rendering or a digest, which read all
+    /// of it, and one small unit for metadata and frames, which are read in ranges whatever the
+    /// file's size. An unknown size is that unit too.
+    func estimatedBytes(_ sourceSize: Int64?, scope: EnrichmentScope) -> Int64 {
+        guard let sourceSize else {
+            return Self.rangedReadBytes
+        }
+        return scope.isReadableInRanges ? min(max(sourceSize, 0), Self.rangedReadBytes) : max(sourceSize, 0)
     }
+
+    private static let rangedReadBytes: Int64 = 4 * 1024 * 1024
 }
 
 /// Bounds how many of enrichment's downloads wait in the materializer, not which run:

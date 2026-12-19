@@ -972,6 +972,123 @@ struct EnrichmentCoordinatorTests {
         await coordinator.shutdown()
     }
 
+    // Validates: ENR-009
+    /// A card's metadata pass reads a video's headers, not its bytes, so a video larger than
+    /// the whole byte budget starts beside other work, and leaves the budget to the rest. An
+    /// import waits on every row's metadata: one video held back holds the whole card.
+    @Test func aCardVideoLargerThanTheByteBudgetIsReadBesideOtherWork() async throws {
+        let card = try makeTestDirectory().appending(path: "CARD", directoryHint: .isDirectory)
+        let store = makeTestStore(location: .inMemory, scanner: fixedScanner([
+            ("a.jpg", 100, "public.jpeg"),
+            ("b.mov", 2 * EnrichmentAdmissionPolicy.production.enrichByteBudget, "public.mpeg-4"),
+            ("c.jpg", 100, "public.jpeg"),
+        ]))
+        try await store.start(scansSavedLibraries: false)
+        try await attachCard(at: card, to: store)
+        let coordinator = EnrichmentCoordinator(
+            store: store,
+            enricher: PathGateEnrichment().enricher(),
+            originalStatus: { _ in .materialized }
+        )
+
+        let started = await coordinator.dequeueEnrichmentWork()
+
+        #expect(started.map(\.id.relativePath.rawValue) == ["a.jpg", "b.mov", "c.jpg"])
+        await coordinator.shutdown()
+    }
+
+    // Validates: ENR-009
+    /// A library's video larger than the whole byte budget, read in full for its digest, starts
+    /// while the bytes being read are under the budget, and holds back what follows it. Waiting
+    /// for a moment with nothing in flight, it never started while a backlog kept a worker busy.
+    @Test func aLibraryVideoLargerThanTheByteBudgetTakesItsTurn() async throws {
+        let root = try makeTestDirectory().appending(path: "Pics", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let store = makeTestStore(location: .inMemory, scanner: fixedScanner([
+            ("a.jpg", 100, "public.jpeg"),
+            ("b.mov", 2 * EnrichmentAdmissionPolicy.production.enrichByteBudget, "public.mpeg-4"),
+            ("c.jpg", 100, "public.jpeg"),
+        ]))
+        try await store.start(scansSavedLibraries: false)
+        try await store.addLibrary(url: root)
+        _ = try await waitForCatalogStoreState(store) { !$0.isScanning && $0.testAssets.count == 3 }
+        let coordinator = EnrichmentCoordinator(
+            store: store,
+            enricher: PathGateEnrichment().enricher(),
+            originalStatus: { _ in .materialized }
+        )
+
+        let started = await coordinator.dequeueEnrichmentWork()
+
+        #expect(started.map(\.id.relativePath.rawValue) == ["a.jpg", "b.mov"])
+        await coordinator.shutdown()
+    }
+
+    // Validates: ENR-001, ENR-011
+    /// A card's rows that owe metadata take the next free worker, ahead of library files whose
+    /// downloads landed: a steady run of landings took every freed worker, and a card
+    /// attached meanwhile was not claimed until it ended.
+    @Test func aCardsMetadataGoesAheadOfDownloadsThatLanded() async throws {
+        let temp = try makeTestDirectory()
+        let root = temp.appending(path: "Pics", directoryHint: .isDirectory)
+        let card = temp.appending(path: "CARD", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: card, withIntermediateDirectories: true)
+        let cardRawPath = try CatalogPath.normalizedDirectoryPath(for: card).rawValue
+        let library = fixedScanner(["a.jpg", "b.jpg", "c.jpg", "d.jpg"])
+        let cardScanner = fixedScanner(["card.jpg"])
+        let store = makeTestStore(location: .inMemory, scanner: CatalogScanner { rootPath, cadence, batchHandler in
+            try await (rootPath.rawValue == cardRawPath ? cardScanner : library).scanRoot(rootPath, cadence, batchHandler)
+        })
+        try await store.start(scansSavedLibraries: false)
+        try await store.addLibrary(url: root)
+        _ = try await waitForCatalogStoreState(store) { !$0.isScanning && $0.testAssets.count == 4 }
+
+        let landed = Mutex<Set<String>>([])
+        let gate = PathGateEnrichment()
+        let coordinator = EnrichmentCoordinator(
+            store: store,
+            enricher: gate.enricher(),
+            materialize: { url in
+                landed.withLock { _ = $0.insert(url.lastPathComponent) }
+                return .testMaterialized
+            },
+            originalStatus: { url in
+                let isLocal = url.lastPathComponent == "card.jpg" || landed.withLock { $0.contains(url.lastPathComponent) }
+                return isLocal ? .materialized : .dataless
+            },
+            enrichConcurrency: 1
+        )
+        await coordinator.start()
+        await gate.waitForStartedCount(1)
+        // One landed file is being read and the other three wait for the one worker.
+        try await waitUntil { await coordinator.freshly.count == 3 }
+        try await attachCard(at: card, to: store)
+
+        let first = try #require(await gate.startedRelativePaths().first)
+        await gate.release(first)
+        await gate.waitForStartedCount(2)
+
+        #expect(await gate.startedRelativePaths() == [first, "card.jpg"])
+        await gate.releaseAll()
+        await coordinator.shutdown()
+    }
+
+    private func attachCard(at card: URL, to store: CatalogStore) async throws {
+        try FileManager.default.createDirectory(at: card, withIntermediateDirectories: true)
+        try await store.attachRemovableVolume(
+            mountURL: card,
+            identity: .volume(uuid: "test-card"),
+            displayName: "CARD",
+            isEjectable: true,
+            capabilities: .unknown
+        )
+        let cardPath = try CatalogPath.normalizedDirectoryPath(for: card)
+        _ = try await waitForCatalogStoreState(store) { state in
+            state.removableSources.contains { $0.path == cardPath && !$0.isScanning }
+        }
+    }
+
     // Validates: ENR-013, ENR-022
     /// `EnrichWork.scope` is the value the Store's claim decided
     /// (`ClaimedEnrichmentCandidate.scope`), not one the coordinator re-derives from its own
