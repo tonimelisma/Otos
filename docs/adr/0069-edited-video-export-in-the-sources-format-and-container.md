@@ -79,6 +79,12 @@ Re-encode the video alone and rewrite the source's container around it (`MediaFi
   track's boxes, lays the kept samples out in one new `mdat` chunk by chunk, and rewrites only
   the tables that change. Tables are kept as the file writes them (runs, chunks, one size for
   all samples), so a million-sample PCM track costs a few runs.
+- **What the file says it is** (`RecordedLogClaim`): a log clip is written as HLG, and the
+  camera's XML kept beside it would still say S-Log3. A reader that believes the XML converts
+  the picture a second time, so the three items that name the recording are rewritten to what
+  the maker's cameras write for HLG, and the box's sizes with them; the writer takes whole
+  replacement boxes by the original's offset. MediaMetadata also reports no log encoding from
+  that XML for a video whose colour tags name HLG or PQ, for files other software wrote.
 - **Trim without an edit**: the same rewrite of the original's samples, no re-encode.
 - **Remove location**: the same rewrite, dropping every box that can carry a place — `meta`,
   `udta` and `uuid` at any level, every track but video and sound (places ride in timed

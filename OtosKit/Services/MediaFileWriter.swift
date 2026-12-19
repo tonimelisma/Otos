@@ -9,10 +9,9 @@ import UniformTypeIdentifiers
 /// Writes a photo as Otos shows it, or a video's edited range, to a file for a hand-off
 /// (ADR 0037) or an export (ADR 0038). One owner, so both write the same file for the same
 /// photo:
-/// - a rendered image as JPEG or HEIC, carrying the original's Exif, GPS, TIFF and IPTC
-///   metadata except what rendering made untrue: the pixels are upright and may be
-///   cropped or scaled, so orientation and pixel size are reset rather than copied. An HDR
-///   photo's gain map goes with it in both forms an iPhone writes (`GainMap`, ADR 0087);
+/// - a rendered image as JPEG or HEIC, saying what its original says about itself but for
+///   what rendering made untrue (`WrittenPhotoMetadata`, MED-010). An HDR photo's gain map
+///   goes with it in both forms an iPhone writes (`GainMap`, ADR 0087);
 /// - a video: its range cut from the original's samples, or re-encoded through its edit in
 ///   the source's own format, in the source's container rewritten box by box (`writeVideo`).
 ///
@@ -40,39 +39,18 @@ nonisolated enum MediaFileWriter {
         guard type == .jpeg || type == .heic else {
             throw WriteError.unsupportedType
         }
-        var properties: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: quality]
-        if let source = CGImageSourceCreateWithURL(original as CFURL, nil),
-           let originalProperties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
-        {
-            var keys = [kCGImagePropertyExifDictionary, kCGImagePropertyTIFFDictionary, kCGImagePropertyIPTCDictionary]
-            if !removingLocation {
-                keys.append(kCGImagePropertyGPSDictionary)
-            }
-            for key in keys {
-                properties[key] = originalProperties[key]
-            }
+        var options: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: quality]
+        if removingLocation {
+            options[kCGImageMetadataShouldExcludeGPS] = true
         }
-        properties[kCGImagePropertyOrientation] = 1
-        var tiff = properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any] ?? [:]
-        if !tiff.isEmpty {
-            tiff[kCGImagePropertyTIFFOrientation] = 1
-        }
-        // Only a conversion kept in the library says it is one (ADR 0089): a copy made from it
-        // for elsewhere is a photo of its own.
-        if isRawConversion {
-            tiff[kCGImagePropertyTIFFSoftware] = RawConversionMark.software
-        } else if tiff[kCGImagePropertyTIFFSoftware] as? String == RawConversionMark.software {
-            tiff[kCGImagePropertyTIFFSoftware] = nil
-        }
-        properties[kCGImagePropertyTIFFDictionary] = tiff.isEmpty ? nil : tiff
-        if var exif = properties[kCGImagePropertyExifDictionary] as? [CFString: Any] {
-            exif.removeValue(forKey: kCGImagePropertyExifPixelXDimension)
-            exif.removeValue(forKey: kCGImagePropertyExifPixelYDimension)
-            properties[kCGImagePropertyExifDictionary] = exif
-        }
+        // The maker's notes are not the original's (`WrittenPhotoMetadata`): an HDR photo's
+        // are the two values its gain map is read with.
         if let gain {
-            properties[kCGImagePropertyMakerAppleDictionary] = gain.makerNotes
+            options[kCGImagePropertyMakerAppleDictionary] = gain.makerNotes
         }
+        let metadata = WrittenPhotoMetadata.tree(
+            of: original, for: image, removingLocation: removingLocation, isRawConversion: isRawConversion
+        )
         // Encoded into memory and then written, so the two can fail apart: Image I/O
         // reports only that a destination did not finalize, while the file write throws
         // the volume's own error (`ENOSPC` on a full disk).
@@ -80,7 +58,7 @@ nonisolated enum MediaFileWriter {
         guard let destination = CGImageDestinationCreateWithData(encoded as CFMutableData, type.identifier as CFString, 1, nil) else {
             throw WriteError.encodeFailed
         }
-        CGImageDestinationAddImage(destination, image, properties as CFDictionary)
+        CGImageDestinationAddImageAndMetadata(destination, image, metadata, options as CFDictionary)
         gain?.add(to: destination, as: GainMap.FileForm.allCases)
         guard CGImageDestinationFinalize(destination) else {
             throw WriteError.encodeFailed
@@ -332,7 +310,16 @@ nonisolated enum MediaFileWriter {
             let tracks = original.tracks.indices.compactMap { index -> MovieContainerWriter.Track? in
                 index == videoIndex ? replacement : MovieContainerWriter.Track(source: .original(index: index))
             }
-            try await rewrite(original, tracks: tracks, window: window, job: job)
+            // A log recording written converted to HLG no longer says it is that recording.
+            let convertedFromLog = facts.logEncoding != nil
+                && composition.colorTransferFunction == AVVideoTransferFunction_ITU_R_2100_HLG
+            let claims = convertedFromLog ? RecordedLogClaim.boxesSayingHLG(in: original) : [:]
+            try await rewrite(original, tracks: tracks, window: window, job: job, replacedBoxes: claims)
+            if convertedFromLog {
+                OtosLog.mediaIO.noticeOperation("video.write", phase: "logClaimRewritten", fields: [
+                    "name": job.original.lastPathComponent, "boxes": "\(claims.count)",
+                ])
+            }
             return "rewrite"
         } catch let refusal as MovieContainerRefusal {
             OtosLog.mediaIO.errorOperation("video.write", phase: "containerRefused", fields: [
@@ -458,10 +445,11 @@ nonisolated enum MediaFileWriter {
     /// Plans `tracks` of `container` (dropping timed metadata when removing location), checks
     /// room for the exact size, and writes the file.
     private static func rewrite(
-        _ container: MovieContainer, tracks: [MovieContainerWriter.Track], window: MovieWindow?, job: VideoJob
+        _ container: MovieContainer, tracks: [MovieContainerWriter.Track], window: MovieWindow?, job: VideoJob,
+        replacedBoxes: [Int: Data] = [:]
     ) async throws {
         let plan = try MovieContainerWriter.plan(container, MovieContainerWriter.Rewrite(
-            tracks: tracks, window: window, keepsMetadata: !job.removingLocation
+            tracks: tracks, window: window, keepsMetadata: !job.removingLocation, replacedBoxes: replacedBoxes
         ))
         try job.requireRoom(Int64(plan.outputSize))
         do {
