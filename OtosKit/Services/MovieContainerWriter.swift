@@ -36,6 +36,9 @@ nonisolated enum MovieContainerWriter {
         var window: MovieWindow?
         /// False drops every box that can carry a place.
         var keepsMetadata = true
+        /// Whole boxes that take the place of the original's, by the original's offset: a
+        /// top-level box, or a child of the movie box.
+        var replacedBoxes: [Int: Data] = [:]
     }
 
     struct Track: Sendable {
@@ -365,7 +368,10 @@ nonisolated enum MovieContainerWriter {
         // to place the media, then again with them.
         let movieSize = try builder.movie(mediaStart: 0, chunkPositions: media.chunkPositions).count
         let firstMedia = kept.firstIndex { $0.type == .mediaData }
-        let before = kept.prefix(firstMedia ?? kept.count).reduce(0) { $0 + ($1.type == .movie ? movieSize : $1.size) }
+        let replaced = builder.rewrite.replacedBoxes
+        let before = kept.prefix(firstMedia ?? kept.count).reduce(0) {
+            $0 + ($1.type == .movie ? movieSize : replaced[$1.offset]?.count ?? $1.size)
+        }
         let dataStart = before + media.headerSize
         guard allowsOverflow || dataStart + media.size <= Int(UInt32.max) else {
             return nil
@@ -378,6 +384,8 @@ nonisolated enum MovieContainerWriter {
             } else if index == firstMedia {
                 segments.append(.bytes(media.header))
                 segments.append(contentsOf: media.segments)
+            } else if let replacement = replaced[box.offset] {
+                segments.append(.bytes(replacement))
             } else if box.type != .mediaData {
                 segments.append(.source(0, box.offset ..< box.end))
             }
@@ -567,7 +575,7 @@ nonisolated enum MovieContainerWriter {
                     try body.append(track(tracks[index], chunks: tableChunks[index]))
                 default:
                     if keepsMetadataBox(child) {
-                        body.append(container.data(of: child))
+                        body.append(rewrite.replacedBoxes[child.offset] ?? container.data(of: child))
                     }
                 }
             }

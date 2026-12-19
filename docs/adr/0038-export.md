@@ -75,8 +75,12 @@ of the user-initiated file operations CLAUDE.md lists, beside import and reorgan
 - **What each item writes** (`MediaExporter`, one owner):
   - a photo as JPEG or HEIC: rendered from the original with its edit (RAW9 defaults for
     an unedited RAW), scaled down to the long edge when one is set, written by
-    `MediaFileWriter`, which a hand-off also uses. It keeps the original's Exif, TIFF,
-    IPTC and, unless removed, GPS metadata, with orientation and pixel size reset;
+    `MediaFileWriter`, which a hand-off also uses. It says everything the original says
+    about itself — Exif, its auxiliary block, TIFF, GPS, IPTC and XMP — but for what the
+    rendering made untrue (`WrittenPhotoMetadata`, MED-010): it is upright, names its own
+    size and colour space, is dated when it was written, and carries no place in the frame,
+    developer settings, thumbnail or maker's notes. Removing location removes the GPS fields
+    and every field that names a place;
   - a photo as Original: the original's bytes;
   - a video: the original's bytes, or, when it is trimmed or its location is removed,
     its range copied without re-encoding as a QuickTime movie (`AVAssetExportSession`

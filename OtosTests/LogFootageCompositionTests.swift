@@ -111,6 +111,56 @@ struct LogFootageCompositionTests {
         #expect(try await Self.transferFunction(of: edited) == (kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG as String))
     }
 
+    // Validates: MED-006
+    /// An edited log clip is written as HLG, so its file stops saying it holds the log
+    /// recording: a reader that believed the camera's XML would convert the picture again.
+    @Test func anEditedLogClipNoLongerSaysItIsTheLogRecording() async throws {
+        let original = try await Self.sonyClip()
+        #expect(MediaMetadataReader.read(url: original).video?.logEncoding == LogEncoding(curve: .sLog3, gamut: .sGamut3Cine))
+        let edited = try makeTestDirectory().appending(path: "edited.mov")
+        try await MediaFileWriter.writeVideo(original, recipe: EditRecipe(exposure: 0.5), removingLocation: false, to: edited)
+
+        let bytes = try Data(contentsOf: edited)
+        #expect(bytes.range(of: Data(#"<Item name="CaptureGammaEquation" value="rec2100-hlg"/>"#.utf8)) != nil)
+        #expect(bytes.range(of: Data(#"<Item name="CaptureColorPrimaries" value="rec2020"/>"#.utf8)) != nil)
+        #expect(bytes.range(of: Data("s-log3-cine".utf8)) == nil)
+        #expect(bytes.range(of: Data("s-gamut3-cine".utf8)) == nil)
+        let read = MediaMetadataReader.read(url: edited)
+        #expect(read.outcome == .parsed)
+        #expect(read.video?.logEncoding == nil)
+        // The file is still a movie of the clip's two frames, in HLG.
+        #expect(try await Self.transferFunction(of: edited) == (kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG as String))
+        let track = try #require(try await AVURLAsset(url: edited).loadTracks(withMediaType: .video).first)
+        #expect(try await track.load(.nominalFrameRate) > 0)
+    }
+
+    // Validates: MED-006
+    /// Only the three items that name the recording change, in a `meta` box whose sizes are
+    /// made to fit; a box that names no gamma is left alone.
+    @Test func onlyTheRecordingsItemsAreRewritten() throws {
+        let xml = """
+        <NonRealTimeMeta><Duration value="2"/><Group name="CameraUnitMetadataSet">
+        <Item name="CaptureGammaEquation" value="s-log3"/>
+        <Item name="CaptureColorPrimaries" value="s-gamut3"/>
+        <Item name="CodingEquations" value="rec709"/>
+        </Group><Device manufacturer="Testcam" modelName="T-1"/></NonRealTimeMeta>
+        """
+        let rewritten = try #require(RecordedLogClaim.sayingHLG(xml: xml))
+        #expect(rewritten == xml.replacingOccurrences(of: #"value="s-log3""#, with: #"value="rec2100-hlg""#)
+            .replacingOccurrences(of: #"value="s-gamut3""#, with: #"value="rec2020""#)
+            .replacingOccurrences(of: #"value="rec709""#, with: #"value="rec2020ncl""#))
+        #expect(RecordedLogClaim.sayingHLG(xml: #"<NonRealTimeMeta><Duration value="2"/></NonRealTimeMeta>"#) == nil)
+
+        let meta = LogClipFixtures.sonyNRTMMetaBox(gammaEquation: "s-log3", colorPrimaries: "s-gamut3")
+        let box = try #require(RecordedLogClaim.sayingHLG(meta, headerSize: 8))
+        #expect(box.count == meta.count + "rec2100-hlg".count - "s-log3".count + "rec2020".count - "s-gamut3".count)
+        #expect(box.prefix(4).reduce(0) { $0 << 8 | Int($1) } == box.count)
+        #expect(RecordedLogClaim.sayingHLG(meta.prefix(meta.count - 3), headerSize: 8) == nil)
+        var latin = meta
+        try latin.replaceSubrange(#require(latin.range(of: Data("<NonRealTimeMeta".utf8))), with: Data([0xE9]) + Data("NonRealTimeMeta".utf8))
+        #expect(RecordedLogClaim.sayingHLG(latin, headerSize: 8) == nil)
+    }
+
     // Validates: APP-103
     /// The Edit pane's frame — what the histogram, the white balance picker and the crop
     /// tool read — is a log clip's converted frame, as the player draws it: the grey and
