@@ -109,9 +109,8 @@ final class StillHDRTests: XCTestCase {
 
     // Validates: MM-059
     func testAVideoHasNoStillHDR() throws {
-        let fixtures = LogEncodingTests()
-        let colr = fixtures.box("colr", payload: Data("nclx".utf8) + Fixtures.be16(9) + Fixtures.be16(18) + Fixtures.be16(9) + Data([0]))
-        let result = try read(fixtures.movie(sampleEntryChildren: colr), extension: "mov")
+        let colr = MovieFixtures.box("colr", payload: Data("nclx".utf8) + Fixtures.be16(9) + Fixtures.be16(18) + Fixtures.be16(9) + Data([0]))
+        let result = try read(MovieFixtures.movie(sampleEntryChildren: colr), extension: "mov")
         XCTAssertNil(result.stillHDR)
         XCTAssertEqual(result.video?.hdrTransfer, .hlg)
     }

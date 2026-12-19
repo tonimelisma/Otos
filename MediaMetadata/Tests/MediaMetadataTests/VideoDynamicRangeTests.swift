@@ -103,16 +103,15 @@ final class VideoDynamicRangeTests: XCTestCase {
 
     // Validates: MM-058
     func testAVideoThatSaysHLGIsNotTheLogRecordingItsXMLStillNames() throws {
-        let fixtures = LogEncodingTests()
-        let sony = fixtures.sonyMeta(gamma: "s-log3-cine", primaries: "s-gamut3-cine")
-        let log = try read(fixtures.movie(sampleEntryChildren: colr("nclx", 1, 1, 1)) + sony)
+        let sony = MovieFixtures.sonyMeta(gamma: "s-log3-cine", primaries: "s-gamut3-cine")
+        let log = try read(MovieFixtures.movie(sampleEntryChildren: colr("nclx", 1, 1, 1)) + sony)
         XCTAssertEqual(log.video?.logEncoding, LogEncoding(curve: .sLog3, gamut: .sGamut3Cine))
         XCTAssertNil(log.video?.hdrTransfer)
-        let converted = try read(fixtures.movie(sampleEntryChildren: colr("nclx", 9, 18, 9)) + sony)
+        let converted = try read(MovieFixtures.movie(sampleEntryChildren: colr("nclx", 9, 18, 9)) + sony)
         XCTAssertNil(converted.video?.logEncoding)
         XCTAssertEqual(converted.video?.hdrTransfer, .hlg)
         // Apple's own tag sits in the sample entry beside colours that name no HDR.
-        let apple = try read(fixtures.movie(sampleEntryChildren: colr("nclc", 9, 2, 9) + fixtures.logs("com.apple.rec2020.apple-log")))
+        let apple = try read(MovieFixtures.movie(sampleEntryChildren: colr("nclc", 9, 2, 9) + MovieFixtures.logs("com.apple.rec2020.apple-log")))
         XCTAssertEqual(apple.video?.logEncoding?.curve, .appleLog)
     }
 
@@ -138,8 +137,7 @@ final class VideoDynamicRangeTests: XCTestCase {
     // MARK: - Fixtures
 
     private func video(_ sampleEntryChildren: Data, fourCC: String = "hvc1") throws -> VideoInfo {
-        let fixtures = LogEncodingTests()
-        let movie = fixtures.movie(rawSampleEntry: fixtures.sampleEntry(fourCC: fourCC, children: sampleEntryChildren))
+        let movie = MovieFixtures.movie(rawSampleEntry: MovieFixtures.sampleEntry(fourCC: fourCC, children: sampleEntryChildren))
         return try XCTUnwrap(read(movie).video)
     }
 
