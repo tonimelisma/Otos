@@ -41,6 +41,15 @@ struct MediaImportRecovery {
         for operation in operations {
             await recover(operation)
         }
+        // Every import an earlier run began has ended: the versions of the RAWs each brought
+        // may be let go (ADR 0091). A failure leaves them recorded as copying until the next launch.
+        do {
+            try await store.endRawVersionImports()
+        } catch {
+            OtosLog.catalog.errorOperation("mediaOperation.recover", phase: "rawVersionImportsNotEnded", fields: [
+                "error": String(describing: error),
+            ])
+        }
     }
 
     // MARK: - Import entries

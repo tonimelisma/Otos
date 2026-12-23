@@ -15,6 +15,8 @@ struct ProgressStatusBar: View {
     let total: Int
     /// The bar's fill, in items: `completed` plus the share of a long item done.
     var value: Double?
+    /// The button's title: `Cancel` but for a job that pauses (DES-094).
+    var actionTitle = "Cancel"
     let cancel: @MainActor () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
@@ -55,7 +57,7 @@ struct ProgressStatusBar: View {
                     .monospacedDigit()
             }
             .accessibilityElement(children: .combine)
-            Button("Cancel", action: cancel)
+            Button(actionTitle, action: cancel)
         }
         .frame(minHeight: Self.contentHeight, maxHeight: Self.contentHeight)
         .padding(.horizontal, 16)

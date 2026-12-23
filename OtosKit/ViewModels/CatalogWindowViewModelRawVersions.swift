@@ -1,21 +1,65 @@
 import Foundation
 import OSLog
 
-/// RAW versions in the window (ADR 0089)
+/// RAW versions in the window (ADR 0089, ADR 0091)
 ///
 /// Photo ▸ Manage RAW Versions… opens a sheet over the photos with a RAW among the current
-/// targets, says what its choices would do before they are done, and asks the Store for them;
-/// `RawVersionCoordinator` does the work, for the command and for imports alike. What it
-/// reports back is consumed here once: its progress is the status bar's, the files it lets go
-/// join the window's Move to Trash undo, one entry per command or import, and the photos it had
-/// to leave as they are become one alert.
+/// targets, says what its choices would do before they are done, and writes them to the Store
+/// as the photos' wishes; `RawVersionCoordinator` makes the files match, for the command and for
+/// imports alike. What it reports back is consumed here once: its progress is the status bar's,
+/// the files it lets go join the window's Move to Trash undo, one entry per command or import,
+/// and the photos it had to leave as they are become one alert.
 ///
-/// Opening, submitting and cancelling travel in one ordered stream with one consumer.
+/// Opening, submitting, pausing and resuming travel in one ordered stream with one consumer.
 nonisolated enum RawVersionIntent: Sendable {
     case open([MediaAssetID])
     case submit([MediaAssetID], RawVersionChoice, MediaTrashBatchID)
-    /// The status bar's Cancel: photos not yet decided keep every version.
-    case cancel
+    /// The status bar's Pause: every wish is kept, and none worked on.
+    case pause
+    case resume
+}
+
+/// The status bar while RAWs are converted (DES-094, APP-120): what it says and what its
+/// button does.
+nonisolated struct RawConversionBar: Equatable, Sendable {
+    nonisolated enum Action: Equatable, Sendable {
+        case pause
+        case resume
+
+        var title: String {
+            switch self {
+            case .pause: "Pause"
+            case .resume: "Resume"
+            }
+        }
+    }
+
+    let title: String
+    let detail: String?
+    let completed: Int
+    let total: Int
+    let action: Action
+
+    init(_ progress: RawVersionCoordinator.Progress) {
+        let converting = progress.total - progress.finished
+        if converting > 0 || progress.paused == 0 {
+            title = "Converting \(Self.photos(progress.total))"
+            detail = progress.paused > 0 ? "\(progress.paused.formatted()) more paused" : nil
+            completed = progress.finished
+            total = progress.total
+            action = .pause
+        } else {
+            title = "Converting paused"
+            detail = "\(Self.photos(progress.paused)) waiting"
+            completed = progress.finished
+            total = progress.finished + progress.paused
+            action = .resume
+        }
+    }
+
+    private static func photos(_ count: Int) -> String {
+        count == 1 ? "1 RAW photo" : "\(count.formatted()) RAW photos"
+    }
 }
 
 /// The sheet's subject and choices.
@@ -29,9 +73,15 @@ nonisolated struct RawVersionSheet: Equatable, Sendable {
         "Manage RAW Versions of \(shots.count == 1 ? "1 Photo" : "\(shots.count.formatted()) Photos")"
     }
 
-    /// The shots the choices do something to.
+    /// The shots the choices do something to: a photo still waiting to be converted is one, since
+    /// the choices take the place of its wish.
     var changed: [RawShot] {
-        shots.map(\.shot).filter { RawVersionPolicy.changes($0, choice) }
+        shots.filter { $0.isWaiting || RawVersionPolicy.changes($0.shot, choice) }.map(\.shot)
+    }
+
+    /// Waiting photos the choices leave as they are, which ends their wait.
+    private var keptAsTheyAre: Int {
+        shots.count { $0.isWaiting && !RawVersionPolicy.changes($0.shot, choice) }
     }
 
     var summary: RawVersionSummary {
@@ -39,7 +89,10 @@ nonisolated struct RawVersionSheet: Equatable, Sendable {
     }
 
     var actionTitle: String {
-        summary.converted > 0 || summary.trashed == 0 ? "Convert" : "Move to Trash"
+        if summary.converted == 0, summary.trashed == 0, keptAsTheyAre > 0 {
+            return "Keep As Is"
+        }
+        return summary.converted > 0 || summary.trashed == 0 ? "Convert" : "Move to Trash"
     }
 
     /// Edits that go to the Trash with their RAW, since no conversion shows them.
@@ -56,6 +109,11 @@ nonisolated struct RawVersionSheet: Equatable, Sendable {
         if shots.contains(where: { !$0.hasEdit && RawVersionPolicy.converts($0.shot, choice) }) {
             lines.append(look.map { "Unedited photos are converted with \($0.title) Auto." }
                 ?? "Unedited photos are converted without Auto.")
+        }
+        if keptAsTheyAre > 0 {
+            lines.append(keptAsTheyAre == 1
+                ? "1 photo waiting to be converted is kept as it is."
+                : "\(keptAsTheyAre.formatted()) photos waiting to be converted are kept as they are.")
         }
         if lostEdits > 0 {
             lines.append(lostEdits == 1
@@ -135,8 +193,9 @@ extension CatalogWindowViewModel {
         rawVersionContinuation.yield(.submit(raws, sheet.choice, MediaTrashBatchID()))
     }
 
-    func cancelRawVersions() {
-        rawVersionContinuation.yield(.cancel)
+    /// The converting bar's button.
+    func rawConversionBarAction(_ action: RawConversionBar.Action) {
+        rawVersionContinuation.yield(action == .pause ? .pause : .resume)
     }
 
     func dismissRawVersionReport() {
@@ -186,7 +245,7 @@ extension CatalogWindowViewModel {
                     }
                 case let .submit(raws, choice, batch):
                     do {
-                        try await catalogStore.requestRawVersions(raws, choice, trashBatch: batch)
+                        try await catalogStore.wishRawVersions(raws, choice, trashBatch: batch)
                         coordinator.kick()
                     } catch {
                         OtosLog.ui.errorOperation("rawVersions.submit", phase: "failed", fields: [
@@ -194,8 +253,10 @@ extension CatalogWindowViewModel {
                         ])
                         self?.report(Dictionary(uniqueKeysWithValues: raws.map { ($0, .notWritten) }))
                     }
-                case .cancel:
-                    await coordinator.cancel()
+                case .pause:
+                    await coordinator.pause()
+                case .resume:
+                    await coordinator.resume()
                 }
                 if self == nil {
                     return

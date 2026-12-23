@@ -255,7 +255,8 @@ nonisolated enum AssetRowSQL {
 
     static let pathOfSourceItemSQL = "SELECT relative_path FROM media_asset WHERE library_root_id = ? AND source_item_id = ?"
 
-    static let importBatchCountSQL = "SELECT COUNT(*) FROM media_asset WHERE import_batch_unix_ms = ?"
+    /// The copies an import brought: its RAWs' conversions take its batch too, and are no copies.
+    static let importBatchCountSQL = "SELECT COUNT(*) FROM media_asset WHERE import_batch_unix_ms = ? AND is_raw_conversion = 0"
 
     /// The rows of `count` source items (bound after the root) in one root.
     static func rowsOfSourceItemsSQL(count: Int) -> String {

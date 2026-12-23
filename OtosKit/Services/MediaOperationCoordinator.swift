@@ -93,6 +93,9 @@ actor MediaOperationCoordinator {
             && effectTasks.isEmpty
     }
 
+    /// The RAW version queue, told when recovery ends an earlier run's imports (ADR 0091).
+    private let rawVersions: RawVersionCoordinator?
+
     init(
         store: CatalogStore,
         preferencesDomain: PreferencesDomain,
@@ -113,6 +116,7 @@ actor MediaOperationCoordinator {
         self.cameraImport = cameraImport
         self.materializationRequester = materializationRequester
         self.autoEjectHandler = autoEjectHandler
+        self.rawVersions = rawVersions
         machine = ImportSessionMachine(
             destinationBySource: Self.loadDestinationMappings(from: preferences),
             unreadableRetryDelays: unreadableRetryDelays,
@@ -159,6 +163,8 @@ actor MediaOperationCoordinator {
             store: store,
             materializationRequester: materializationRequester
         ).run()
+        // Recovery ended the imports an earlier run left copying: their RAWs' versions may go.
+        rawVersions?.kick()
         // Subscribe before the first refresh: a change emitted while the refresh reads
         // the Store is then buffered and handled afterwards, never lost between the two.
         let changes = await store.planningChangeNotifications(deliveries: planningChangeDeliveries)

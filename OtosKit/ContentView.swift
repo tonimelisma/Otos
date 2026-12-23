@@ -481,13 +481,15 @@ struct DetailColumn: View {
                 TrashStatusBar(presentation: trashStatus, cancel: viewModel.cancelPendingTrash)
             }
             if let progress = viewModel.rawVersionProgress {
+                let bar = RawConversionBar(progress)
                 ProgressStatusBar(
-                    title: "Converting \(progress.total == 1 ? "1 RAW photo" : "\(progress.total.formatted()) RAW photos")",
-                    detail: nil,
-                    completed: progress.finished,
-                    total: progress.total,
-                    value: Double(progress.finished),
-                    cancel: viewModel.cancelRawVersions
+                    title: bar.title,
+                    detail: bar.detail,
+                    completed: bar.completed,
+                    total: bar.total,
+                    value: Double(bar.completed),
+                    actionTitle: bar.action.title,
+                    cancel: { viewModel.rawConversionBarAction(bar.action) }
                 )
             }
             if let handOff = viewModel.handOffProgress {

@@ -4007,48 +4007,36 @@ extension CatalogStore {
         try await setPendingTrash(ids, batch: nil, carrying: [], operation: "clear")
     }
 
-    // MARK: - RAW versions (ADR 0089)
+    // MARK: - RAW versions (ADR 0089, ADR 0091)
 
-    /// Keeps what `batch` does with its RAWs until its copies have settled. Written before the
-    /// first copy, so an import a crash ends still does it.
+    /// Keeps what `batch` wishes for the RAWs it brings while it copies, each RAW's wish written
+    /// as its copy settles. Written before the first copy, so an import a crash ends still does
+    /// it; recovery ends it at the next launch (`endRawVersionImports`).
     func beginRawVersionImport(_ batch: ImportBatchID, _ choice: RawVersionChoice) async throws {
-        try await database().write { db in try RawVersionSQL.beginImport(batch, choice, db: db) }
-        OtosLog.catalog.noticeOperation("rawVersions.import", phase: "begin", fields: [
-            "batch": "\(batch.unixMilliseconds)", "converts": choice.converts?.rawValue ?? "none", "keeps": choice.keeps.rawValue,
-        ])
-    }
-
-    /// Asks for the versions of every RAW `batch` brought in; returns how many it asked for.
-    func requestImportedRawVersions(_ batch: ImportBatchID) async throws -> Int {
         let trashBatch = MediaTrashBatchID()
-        let count = try await database().write { db in
-            try RawVersionSQL.requestImported(batch, trashBatch: trashBatch, db: db)
-        }
-        OtosLog.catalog.noticeOperation("rawVersions.import", phase: "requested", fields: [
-            "batch": "\(batch.unixMilliseconds)", "trashBatch": "\(trashBatch.unixMilliseconds)", "raws": "\(count)",
+        try await database().write { db in try RawVersionSQL.beginImport(batch, choice, trashBatch: trashBatch, db: db) }
+        OtosLog.catalog.noticeOperation("rawVersions.import", phase: "begin", fields: [
+            "batch": "\(batch.unixMilliseconds)", "trashBatch": "\(trashBatch.unixMilliseconds)",
+            "converts": choice.converts?.rawValue ?? "none", "keeps": choice.keeps.rawValue,
         ])
-        return count
     }
 
-    /// Forgets what `batch` was to do with its RAWs: its files stay as they were copied.
+    /// `batch` copies no more: the versions of the RAWs it brought may be let go.
     func endRawVersionImport(_ batch: ImportBatchID) async throws {
         try await database().write { db in try RawVersionSQL.endImport(batch, db: db) }
+        OtosLog.catalog.noticeOperation("rawVersions.import", phase: "end", fields: ["batch": "\(batch.unixMilliseconds)"])
     }
 
-    /// Asks for the versions of the RAWs whose import an earlier run, before `launch`, did not
-    /// finish: an import of this one still copying is not asked for early.
-    func requestInterruptedRawVersions(before launch: ImportBatchID) async throws -> Int {
-        try await ensureStartedForMutation()
-        let batches = try await database().write { db in try RawVersionSQL.openImports(before: launch, db: db) }
-        var count = 0
-        for batch in batches {
-            count += try await requestImportedRawVersions(batch)
-        }
-        return count
+    /// Ends every import still recorded as copying: what recovery does once an earlier run's
+    /// imports are settled, before this run starts one.
+    func endRawVersionImports() async throws {
+        let ended = try await database().write { db in try RawVersionSQL.endImports(db: db) }
+        OtosLog.catalog.noticeOperation("rawVersions.import", phase: "endedInterrupted", fields: ["imports": "\(ended)"])
     }
 
-    /// Asks for `choice` for each of `raws` a library holds, all under `trashBatch`.
-    func requestRawVersions(_ raws: [MediaAssetID], _ choice: RawVersionChoice, trashBatch: MediaTrashBatchID) async throws {
+    /// Wishes `choice` for each of `raws` a library holds, all under `trashBatch`, in place of
+    /// any wish they had.
+    func wishRawVersions(_ raws: [MediaAssetID], _ choice: RawVersionChoice, trashBatch: MediaTrashBatchID) async throws {
         let keys = raws.compactMap { id in
             roots[id.libraryRootPath].flatMap { state in
                 state.root.kind == .library ? AssetKey(rootID: state.rowID, path: id.relativePath) : nil
@@ -4056,34 +4044,36 @@ extension CatalogStore {
         }
         try await database().write { db in
             for key in keys {
-                try RawVersionSQL.request(key, choice, trashBatch: trashBatch, db: db)
+                try RawVersionSQL.wish(key, choice, trashBatch: trashBatch, db: db)
             }
         }
-        OtosLog.catalog.noticeOperation("rawVersions.request", phase: "finish", fields: [
+        OtosLog.catalog.noticeOperation("rawVersions.wish", phase: "finish", fields: [
             "trashBatch": "\(trashBatch.unixMilliseconds)", "raws": "\(keys.count)",
             "converts": choice.converts?.rawValue ?? "none", "keeps": choice.keeps.rawValue,
         ])
     }
 
-    /// Drops the requests of `importBatch`, or all of them when nil: their photos keep every
-    /// file. Returns the commands whose requests it dropped, each with its import.
-    func withdrawRawVersions(_ importBatch: ImportBatchID?) async throws -> [MediaTrashBatchID: ImportBatchID?] {
-        try await database().write { db in try RawVersionSQL.withdraw(importBatch, db: db) }
+    /// Pauses every wish, or resumes them all; returns how many changed.
+    @discardableResult
+    func setRawVersionsPaused(_ paused: Bool) async throws -> Int {
+        let changed = try await database().write { db in try RawVersionSQL.setPaused(paused, db: db) }
+        OtosLog.catalog.noticeOperation("rawVersions.wish", phase: paused ? "paused" : "resumed", fields: ["wishes": "\(changed)"])
+        return changed
     }
 
-    func rawVersionRequests(lane: CatalogReadLane) async throws -> [RawVersionRequest] {
+    func rawVersionWishes(lane: CatalogReadLane) async throws -> [RawVersionWish] {
         let paths = roots.pathsByRowID
-        return try await reader(for: lane).readFreeingConnection { db in try RawVersionSQL.requests(rootPaths: paths, db: db) }
+        return try await reader(for: lane).readFreeingConnection { db in try RawVersionSQL.wishes(rootPaths: paths, db: db) }
     }
 
-    /// The shot `request` is about as the catalog holds it now.
-    func rawShot(for request: RawVersionRequest, lane: CatalogReadLane) async throws -> RequestedRawShot {
-        guard let rootID = roots[request.raw.libraryRootPath]?.rowID else { return .withdrawn }
+    /// The shot `wish` is about as the catalog holds it now.
+    func rawShot(for wish: RawVersionWish, lane: CatalogReadLane) async throws -> WishedRawShot {
+        guard let rootID = roots[wish.raw.libraryRootPath]?.rowID else { return .withdrawn }
         return try await reader(for: lane).readFreeingConnection { db in
-            let key = AssetKey(rootID: rootID, path: request.raw.relativePath)
-            guard try RawVersionSQL.isOpen(key, trashBatch: request.trashBatch, db: db) else { return .withdrawn }
-            let shot = try RawVersionSQL.shot(of: key, root: request.raw.libraryRootPath, importBatch: request.importBatch, db: db)
-            return shot.map(RequestedRawShot.shot) ?? .none
+            let key = AssetKey(rootID: rootID, path: wish.raw.relativePath)
+            guard try RawVersionSQL.isOpen(key, trashBatch: wish.trashBatch, db: db) else { return .withdrawn }
+            let shot = try RawVersionSQL.shot(of: key, root: wish.raw.libraryRootPath, importBatch: wish.importBatch, db: db)
+            return shot.map(WishedRawShot.shot) ?? .none
         }
     }
 
@@ -4105,8 +4095,10 @@ extension CatalogStore {
                 folders[id.libraryRootPath, default: [:]][folder] = shots
                 let named = shots[id.relativePath] ?? shots.values.first { $0.camera.contains(id) || $0.conversions.contains(id) }
                 guard let shot = named, seen.insert(shot.raw).inserted else { continue }
-                let facts = try RawVersionSQL.rawFacts(AssetKey(rootID: rootID, path: shot.raw.relativePath), db: db)
-                managed.append(ManagedRawShot(shot: shot, hasEdit: facts.hasEdit, byteSize: facts.byteSize))
+                let key = AssetKey(rootID: rootID, path: shot.raw.relativePath)
+                let facts = try RawVersionSQL.rawFacts(key, db: db)
+                let isWaiting = try RawVersionSQL.isWished(key, db: db)
+                managed.append(ManagedRawShot(shot: shot, hasEdit: facts.hasEdit, byteSize: facts.byteSize, isWaiting: isWaiting))
             }
             return managed
         }
@@ -4149,13 +4141,13 @@ extension CatalogStore {
         requestReconcile()
     }
 
-    /// Ends `request`: hides `letGo` behind its Move to Trash, with the person's choice and tags
-    /// carried to `kept`, and drops the request, in one transaction, so a photo is either still
-    /// to be decided or decided whole. Returns the files it hid.
+    /// Meets `wish`: hides `letGo` behind its Move to Trash, with the person's choice and tags
+    /// carried to `kept`, and ends the wish, in one transaction, so a photo is either still
+    /// wished for or decided whole. Returns the files it hid.
     func settleRawVersions(
-        _ request: RawVersionRequest, lettingGo letGo: [MediaAssetID], keeping kept: MediaAssetID?
+        _ wish: RawVersionWish, lettingGo letGo: [MediaAssetID], keeping kept: MediaAssetID?
     ) async throws -> [MediaAssetID] {
-        guard let rootID = roots[request.raw.libraryRootPath]?.rowID else { return [] }
+        guard let rootID = roots[wish.raw.libraryRootPath]?.rowID else { return [] }
         let finish: @Sendable (Database) throws -> Void = { db in
             if let kept {
                 let keptKey = AssetKey(rootID: rootID, path: kept.relativePath)
@@ -4165,7 +4157,7 @@ extension CatalogStore {
                     try RawVersionSQL.rememberLetGo(key, keeping: keptKey, db: db)
                 }
             }
-            try RawVersionSQL.finishRequest(AssetKey(rootID: rootID, path: request.raw.relativePath), db: db)
+            try RawVersionSQL.finishWish(AssetKey(rootID: rootID, path: wish.raw.relativePath), trashBatch: wish.trashBatch, db: db)
         }
         guard let kept, !letGo.isEmpty else {
             try await database().write(finish)
@@ -4173,7 +4165,7 @@ extension CatalogStore {
         }
         return try await setPendingTrash(
             letGo,
-            batch: request.trashBatch,
+            batch: wish.trashBatch,
             carrying: letGo.map { DuplicateCarry(from: $0, to: kept, work: .choice) },
             operation: "rawVersions",
             alongside: finish

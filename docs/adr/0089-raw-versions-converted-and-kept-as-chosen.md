@@ -1,7 +1,8 @@
 # 0089. RAW versions: converted and kept as the person chooses
 
 - Status: accepted; where the choices are and how they are worded, by
-  [0090](0090-raw-settings-in-one-tab.md)
+  [0090](0090-raw-settings-in-one-tab.md); requests, the order, imports and cancelling superseded by
+  [0091](0091-raw-versions-as-wishes-reconciled-with-the-files.md)
 - Date: 2026-12-17
 
 ## Context and problem

@@ -60,6 +60,52 @@ struct CatalogWindowViewModelRawVersionsTests {
     }
 
     // Validates: APP-118
+    /// A photo still waiting to be converted is one the sheet changes even with a choice that
+    /// changes nothing else: it ends the wait and keeps the photo as it is.
+    @Test func theSheetKeepsAWaitingPhotoAsItIs() {
+        var sheet = RawVersionSheet(
+            shots: [
+                ManagedRawShot(shot: RawShot(raw: Self.id("1.ARW"), camera: [Self.id("1.JPG")]), hasEdit: false, byteSize: 10, isWaiting: true),
+                ManagedRawShot(shot: RawShot(raw: Self.id("2.ARW")), hasEdit: false, byteSize: 10),
+            ],
+            download: nil,
+            choice: RawVersionChoice(converts: nil, keeps: .all)
+        )
+        let changed = sheet.changed.map(\.raw)
+        #expect(changed == [Self.id("1.ARW")])
+        #expect(sheet.actionTitle == "Keep As Is")
+        #expect(sheet.notes(look: .normal) == ["1 photo waiting to be converted is kept as it is."])
+        sheet.choice.converts = .heif
+        #expect(sheet.actionTitle == "Convert")
+        #expect(sheet.notes(look: .normal) == ["Unedited photos are converted with Normal Auto."])
+    }
+
+    // Validates: APP-120
+    /// The status bar while RAWs convert offers Pause; once every one left is paused it says
+    /// how many wait, and offers Resume.
+    @Test func theConvertingBarPausesAndResumes() {
+        let running = RawConversionBar(RawVersionCoordinator.Progress(finished: 2, total: 280, paused: 0))
+        #expect(running.title == "Converting 280 RAW photos")
+        #expect(running.detail == nil)
+        #expect(running.action == .pause)
+        #expect(running.action.title == "Pause")
+
+        let one = RawConversionBar(RawVersionCoordinator.Progress(finished: 0, total: 1, paused: 0))
+        #expect(one.title == "Converting 1 RAW photo")
+
+        let paused = RawConversionBar(RawVersionCoordinator.Progress(finished: 2, total: 2, paused: 278))
+        #expect(paused.title == "Converting paused")
+        #expect(paused.detail == "278 RAW photos waiting")
+        #expect(paused.action == .resume)
+        #expect(paused.action.title == "Resume")
+        #expect(paused.completed == 2 && paused.total == 280)
+
+        let mixed = RawConversionBar(RawVersionCoordinator.Progress(finished: 1, total: 3, paused: 5))
+        #expect(mixed.action == .pause, "photos still converting come first")
+        #expect(mixed.detail == "5 more paused")
+    }
+
+    // Validates: APP-118
     /// The command reaches the shots behind the photos chosen, moves what is not kept to the
     /// Trash it was given, and one undo brings it back.
     @Test func whatTheCommandMovedIsOneUndo() async throws {

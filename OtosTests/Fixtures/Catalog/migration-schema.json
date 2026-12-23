@@ -850,5 +850,13 @@
     "tables": {
       "default_auto": "CREATE TABLE default_auto (\n    raw_auto TEXT CHECK (raw_auto IN ('normal', 'vivid')),\n    videos INTEGER NOT NULL CHECK (videos IN (0, 1))\n)"
     }
+  },
+  {
+    "migration": "v99_raw_version_wishes",
+    "tables": {
+      "raw_version_import": "CREATE TABLE \"raw_version_import\" (\n    import_batch_unix_ms INTEGER PRIMARY KEY,\n    converts_to TEXT CHECK (converts_to IN ('heif', 'jpeg')),\n    keeps TEXT NOT NULL CHECK (keeps IN ('all', 'raw', 'processed')),\n    trash_batch_unix_ms INTEGER NOT NULL\n)",
+      "raw_version_request": null,
+      "raw_version_wish": "CREATE TABLE \"raw_version_wish\" (\n    library_root_id INTEGER NOT NULL,\n    relative_path TEXT NOT NULL,\n    converts_to TEXT CHECK (converts_to IN ('heif', 'jpeg')),\n    keeps TEXT NOT NULL CHECK (keeps IN ('all', 'raw', 'processed')),\n    import_batch_unix_ms INTEGER,\n    trash_batch_unix_ms INTEGER NOT NULL, paused INTEGER NOT NULL DEFAULT 0 CHECK (paused IN (0, 1)),\n    PRIMARY KEY (library_root_id, relative_path),\n    FOREIGN KEY (library_root_id, relative_path)\n        REFERENCES media_asset(library_root_id, relative_path)\n        ON DELETE CASCADE ON UPDATE CASCADE\n) WITHOUT ROWID"
+    }
   }
 ]

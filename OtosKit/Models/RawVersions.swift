@@ -163,15 +163,19 @@ nonisolated struct RawVersionSummary: Equatable, Sendable {
     }
 }
 
-/// One RAW whose versions are still to be made or let go, as the catalog holds it until it is
-/// done. `trashBatch` is the Move to Trash command everything it lets go belongs to, one per
-/// import or command, so one undo brings it all back.
-nonisolated struct RawVersionRequest: Equatable, Sendable {
+/// What the person wished for one RAW's versions, kept until its files match it (ADR 0091).
+/// `trashBatch` is the Move to Trash command everything it lets go belongs to, one per import
+/// or command, so one undo brings it all back.
+nonisolated struct RawVersionWish: Equatable, Sendable {
     let raw: MediaAssetID
     let choice: RawVersionChoice
-    /// The import that asked, which decides only about files it brought in itself.
+    /// The import that wished it, which decides only about files it brought in itself.
     let importBatch: ImportBatchID?
     let trashBatch: MediaTrashBatchID
+    /// Paused by the person: kept, and not worked on until resumed.
+    var paused = false
+    /// Its import is still copying: the RAW may be converted, but nothing is let go yet.
+    var importCopying = false
 }
 
 /// A shot the user may manage, with what the sheet warns about.
@@ -180,6 +184,8 @@ nonisolated struct ManagedRawShot: Equatable, Sendable {
     /// Whether the RAW holds an edit the person made, which goes with it.
     let hasEdit: Bool
     let byteSize: Int64?
+    /// A wish for it is not yet met: a choice that changes nothing ends it.
+    var isWaiting = false
 }
 
 /// A file on a card as an import knows it again: its path there, its size and its date.
@@ -200,11 +206,11 @@ nonisolated struct LandedRawConversion: Sendable {
     let recipe: EditRecipe
 }
 
-/// What the catalog holds for a request.
-nonisolated enum RequestedRawShot: Equatable, Sendable {
+/// What the catalog holds for a wish.
+nonisolated enum WishedRawShot: Equatable, Sendable {
     case shot(RawShot)
     /// The RAW is gone, or another RAW shares its name: there is no photo to decide on.
     case none
-    /// Nobody asks for it any more.
+    /// The wish is met, replaced or paused.
     case withdrawn
 }

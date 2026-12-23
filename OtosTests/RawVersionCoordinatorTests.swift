@@ -29,7 +29,7 @@ struct RawVersionCoordinatorTests {
         #expect(try converted.fileURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate == taken)
         let asset = try #require(try await library.store.windowReads.mediaAssets(for: [converted])[converted])
         #expect(asset.mediaChoice == .liked)
-        #expect(try await library.store.windowReads.rawVersionRequests().isEmpty)
+        #expect(try await library.store.windowReads.rawVersionWishes().isEmpty)
         await library.close()
     }
 
@@ -87,40 +87,62 @@ struct RawVersionCoordinatorTests {
     @Test func anImportLetsGoOnlyOfWhatItBrought() async throws {
         let library = try await Library.make(["a/DSC1.ARW", "a/DSC1.JPG", "a/DSC2.ARW", "a/DSC2.JPG"])
         let batch = ImportBatchID()
-        try await library.write { db in
-            try db.execute(
-                sql: "UPDATE media_asset SET import_batch_unix_ms = ? WHERE relative_path <> 'a/DSC1.JPG'",
-                arguments: [batch.unixMilliseconds]
-            )
-        }
         try await library.store.beginRawVersionImport(batch, .init(converts: .heif, keeps: .processed))
+        try await library.landAsImported(batch, ["a/DSC1.ARW", "a/DSC2.ARW", "a/DSC2.JPG"])
+        try await library.store.endRawVersionImport(batch)
         await library.coordinator.start()
-        let outcome = try #require(await library.coordinator.settleImport(batch))
+        let outcome = try #require(await library.nextOutcome())
         #expect(outcome.importBatch == batch)
         #expect(outcome.converted == 2)
         #expect(Set(outcome.trashed) == [library.id("a/DSC1.ARW"), library.id("a/DSC2.ARW"), library.id("a/DSC2.JPG")])
         await library.close()
     }
 
-    // Validates: MED-008
-    /// What an earlier run left, its import's copies settled or not, is done at the next launch.
-    @Test func anInterruptedImportIsFinishedAtTheNextLaunch() async throws {
+    // Validates: MED-007
+    /// A RAW is converted as soon as its copy lands, while its bytes are here, and nothing is
+    /// let go until every copy of its import has: the camera's file may still be on its way.
+    @Test func aRawIsConvertedWhileItsImportCopiesAndLetGoOnceTheCopiesAreDone() async throws {
+        let library = try await Library.make(["a/DSC1.ARW", "a/DSC1.JPG"])
+        let raw = library.id("a/DSC1.ARW"), camera = library.id("a/DSC1.JPG")
         let batch = ImportBatchID()
-        let library = try await Library.make(["a/DSC1.ARW"])
-        try await library.write { db in
-            try db.execute(sql: "UPDATE media_asset SET import_batch_unix_ms = ?", arguments: [batch.unixMilliseconds])
-        }
-        try await library.store.beginRawVersionImport(batch, .init(converts: .heif, keeps: .all))
+        try await library.store.beginRawVersionImport(batch, .init(converts: .heif, keeps: .processed))
+        try await library.landAsImported(batch, ["a/DSC1.ARW"])
         await library.coordinator.start()
-        let outcome = await library.nextOutcome()
-        #expect(outcome?.converted == 1)
-        #expect(try library.files() == ["DSC1 (Otos).heic", "DSC1.ARW"])
+        let converted = await library.nextConverted()
+        #expect(converted == 1, "converted before the import's copies are done")
+        #expect(try library.files() == ["DSC1 (Otos).heic", "DSC1.ARW", "DSC1.JPG"])
+        #expect(try await library.pending().isEmpty, "nothing is let go while the import copies")
+
+        try await library.landAsImported(batch, ["a/DSC1.JPG"])
+        try await library.store.endRawVersionImport(batch)
+        library.coordinator.kick()
+        let outcome = try #require(await library.nextOutcome())
+        #expect(outcome.converted == 1)
+        #expect(Set(outcome.trashed) == [raw, camera])
+        #expect(try library.files() == ["DSC1 (Otos).heic", "DSC1.ARW", "DSC1.JPG"], "converted once")
         await library.close()
     }
 
     // Validates: MED-008
-    /// A cancel while a photo is developed leaves it, and every photo after it, as it was.
-    @Test func aCancelLeavesPhotosNotYetConvertedWhole() async throws {
+    /// An import a crash ended is ended by the next launch's recovery: what it copied is
+    /// converted, and its versions let go, as if it had finished.
+    @Test func anImportACrashEndedIsFinishedAtTheNextLaunch() async throws {
+        let batch = ImportBatchID()
+        let library = try await Library.make(["a/DSC1.ARW", "a/DSC1.JPG"])
+        try await library.store.beginRawVersionImport(batch, .init(converts: .heif, keeps: .processed))
+        try await library.landAsImported(batch, ["a/DSC1.ARW", "a/DSC1.JPG"])
+        await MediaImportRecovery(store: library.store, materializationRequester: nil).run()
+        await library.coordinator.start()
+        let outcome = try #require(await library.nextOutcome())
+        #expect(outcome.converted == 1)
+        #expect(Set(outcome.trashed) == [library.id("a/DSC1.ARW"), library.id("a/DSC1.JPG")])
+        await library.close()
+    }
+
+    // Validates: MED-008
+    /// Pause leaves the photo being developed, and every one after it, as it was, and keeps
+    /// what was wished for them through a relaunch; Resume converts them.
+    @Test func aPauseKeepsTheWishesAndResumeFinishesThem() async throws {
         let (developing, began) = AsyncStream<Void>.makeStream()
         let (release, go) = AsyncStream<Void>.makeStream()
         let library = try await Library.make(["a/DSC1.ARW", "a/DSC2.ARW"]) { raw, recipe, format, url in
@@ -130,18 +152,49 @@ struct RawVersionCoordinatorTests {
             }
             try await Library.still(raw, recipe, format, url)
         }
-        try await library.request([library.id("a/DSC1.ARW"), library.id("a/DSC2.ARW")], .init(converts: .heif, keeps: .processed))
+        let first = library.id("a/DSC1.ARW"), second = library.id("a/DSC2.ARW")
+        try await library.request([first, second], .init(converts: .heif, keeps: .all))
         await library.coordinator.start()
         for await _ in developing {
             break
         }
-        await library.coordinator.cancel()
+        await library.coordinator.pause()
         go.finish()
-        let outcome = await library.nextOutcome()
-        #expect(outcome?.stopped == true)
-        #expect(outcome?.converted == 0)
+        #expect(await library.nextProgress { $0.paused == 2 } != nil)
         #expect(try library.files() == ["DSC1.ARW", "DSC2.ARW"])
-        #expect(try await library.pending().isEmpty)
+        let wishes = try await library.store.windowReads.rawVersionWishes()
+        let wished = Set(wishes.map(\.raw))
+        let allPaused = wishes.allSatisfy(\.paused)
+        #expect(wished == [first, second])
+        #expect(allPaused)
+        await library.coordinator.shutdown()
+
+        let relaunched = library.relaunched()
+        await relaunched.coordinator.start()
+        #expect(await relaunched.nextProgress { $0.paused == 2 } != nil, "a relaunch leaves a pause as it is")
+        #expect(try relaunched.files() == ["DSC1.ARW", "DSC2.ARW"])
+        await relaunched.coordinator.resume()
+        let outcome = try #require(await relaunched.nextOutcome())
+        #expect(outcome.converted == 2)
+        #expect(try relaunched.files() == ["DSC1 (Otos).heic", "DSC1.ARW", "DSC2 (Otos).heic", "DSC2.ARW"])
+        #expect(try await relaunched.store.windowReads.rawVersionWishes().isEmpty)
+        await relaunched.close()
+    }
+
+    // Validates: MED-008
+    /// A wish replaced by a choice that changes nothing ends: the photo stays as it is.
+    @Test func aWishThatChangesNothingEndsAndLeavesThePhoto() async throws {
+        let library = try await Library.make(["a/DSC1.ARW", "a/DSC1.JPG"])
+        let raw = library.id("a/DSC1.ARW")
+        try await library.request([raw], .init(converts: .heif, keeps: .processed))
+        await library.coordinator.pause()
+        try await library.request([raw], .init(converts: nil, keeps: .all))
+        await library.coordinator.start()
+        let outcome = try #require(await library.nextOutcome())
+        #expect(outcome.converted == 0)
+        #expect(outcome.trashed.isEmpty)
+        #expect(try library.files() == ["DSC1.ARW", "DSC1.JPG"])
+        #expect(try await library.store.windowReads.rawVersionWishes().isEmpty)
         await library.close()
     }
 
@@ -166,10 +219,15 @@ struct RawVersionCoordinatorTests {
     }
 
     // Validates: MED-009
-    /// A card is erased only once its photos are converted: one that could not be stays on it,
-    /// and what the library let go is known the next time the card comes.
-    @Test func aCardKeepsAPhotoThatCouldNotBeConverted() async throws {
+    /// A card is erased as its copies are proven, while its RAWs are still converted: a photo
+    /// that could not be converted keeps every file in the library, and what the library let go
+    /// is known the next time the card comes.
+    @Test func aCardIsErasedWhileItsRawsAreStillConverted() async throws {
+        let (release, go) = AsyncStream<Void>.makeStream()
         let library = try await Library.make(["a/old.jpg"]) { raw, recipe, format, url in
+            for await _ in release {
+                break
+            }
             guard raw.lastPathComponent != "DSC2.ARW" else { throw ImageRenderer.RenderError.unreadable }
             try await Library.still(raw, recipe, format, url)
         }
@@ -180,10 +238,17 @@ struct RawVersionCoordinatorTests {
             Issue.record("the import did not complete: \(result)")
             return
         }
-        #expect(erase?.deletedCount == 2)
-        #expect(erase?.failedCount == 1)
-        #expect(try card.files() == ["DSC2.ARW"])
+        #expect(erase?.deletedCount == 3, "erased before any conversion is done")
+        #expect(erase?.failedCount == 0)
+        #expect(try card.files().isEmpty)
+
+        go.finish()
+        let outcome = try #require(await library.nextOutcome())
+        #expect(outcome.converted == 1)
+        let failed = outcome.failures.keys.map(\.relativePath.rawValue)
+        #expect(failed == ["DSC2.ARW"])
         #expect(try await library.pending() == [library.id("DSC1.ARW"), library.id("DSC1.JPG")])
+        #expect(FileManager.default.fileExists(atPath: library.id("DSC2.ARW").fileURL.path))
         let again = try #require(try await library.store.windowReads.importPlanningSnapshot(
             source: card.root, destination: library.root, policy: card.policy, generation: 2
         ))
@@ -191,9 +256,10 @@ struct RawVersionCoordinatorTests {
         await library.close()
     }
 
-    // Validates: MED-009
-    /// Cancelling while the card's photos are converted leaves the card and the copies whole.
-    @Test func aCancelledImportErasesNothing() async throws {
+    // Validates: MED-008
+    /// Cancelling an import stops its copies; what it already copied keeps its wish and is
+    /// converted.
+    @Test func aCancelledImportKeepsTheWishesOfWhatItCopied() async throws {
         let (developing, began) = AsyncStream<Void>.makeStream()
         let (release, go) = AsyncStream<Void>.makeStream()
         let library = try await Library.make(["a/old.jpg"]) { raw, recipe, format, url in
@@ -203,21 +269,18 @@ struct RawVersionCoordinatorTests {
             }
             try await Library.still(raw, recipe, format, url)
         }
-        let card = try await library.card(["DSC1.ARW", "DSC1.JPG"])
+        let card = try await library.card(["DSC1.ARW"])
         await library.coordinator.start()
-        async let result = card.run(card.executor, .init(converts: .heif, keeps: .processed))
+        async let result = card.run(card.executor, .init(converts: .heif, keeps: .all))
         for await _ in developing {
             break
         }
         card.executor.cancel()
-        while try await !library.store.windowReads.rawVersionRequests().isEmpty {
-            await Task.yield()
-        }
-        go.finish()
         _ = await result
-        #expect(try card.files() == ["DSC1.ARW", "DSC1.JPG"])
-        #expect(try await library.pending().isEmpty)
-        #expect(!FileManager.default.fileExists(atPath: library.id("DSC1 (Otos).heic").fileURL.path))
+        go.finish()
+        let outcome = try #require(await library.nextOutcome())
+        #expect(outcome.converted == 1)
+        #expect(FileManager.default.fileExists(atPath: library.id("DSC1 (Otos).heic").fileURL.path))
         await library.close()
     }
 }
@@ -245,7 +308,7 @@ private struct Library {
     let store: CatalogStore
     let coordinator: RawVersionCoordinator
     let root: LibraryRootPath
-    private let databaseURL: URL
+    let databaseURL: URL
 
     static func make(
         _ files: [String], convert: @escaping RawVersionCoordinator.Converter = Library.still
@@ -326,7 +389,51 @@ private struct Library {
     }
 
     func request(_ raws: [MediaAssetID], _ choice: RawVersionChoice) async throws {
-        try await store.requestRawVersions(raws, choice, trashBatch: MediaTrashBatchID())
+        try await store.wishRawVersions(raws, choice, trashBatch: MediaTrashBatchID())
+    }
+
+    /// Marks `paths` as `batch` brought them in, and writes each RAW's wish as an import's
+    /// settle does.
+    func landAsImported(_ batch: ImportBatchID, _ paths: [String]) async throws {
+        try await write { db in
+            for path in paths {
+                try db.execute(
+                    sql: "UPDATE media_asset SET import_batch_unix_ms = ? WHERE relative_path = ?",
+                    arguments: [batch.unixMilliseconds, path]
+                )
+                let rootID = try #require(
+                    try Int64.fetchOne(db, sql: "SELECT library_root_id FROM media_asset WHERE relative_path = ?", arguments: [path])
+                )
+                try RawVersionSQL.wishImported(AssetKey(rootID: rootID, path: MediaRelativePath(rawValue: path)), batch: batch, db: db)
+            }
+        }
+    }
+
+    /// The same catalog with a queue of its own, as the next launch has.
+    func relaunched() -> Library {
+        Library(
+            store: store,
+            coordinator: RawVersionCoordinator(
+                store: store, materialization: LocalOriginals(), volumeCapacity: ampleVolumeCapacity,
+                convert: Library.still, readAuto: { _ in nil }, trashKick: {}
+            ),
+            root: root,
+            databaseURL: databaseURL
+        )
+    }
+
+    /// How many photos the queue has finished, once its progress says one is.
+    func nextConverted() async -> Int? {
+        await nextProgress { $0.finished > 0 }?.finished
+    }
+
+    func nextProgress(where matches: (RawVersionCoordinator.Progress) -> Bool) async -> RawVersionCoordinator.Progress? {
+        for await event in coordinator.events {
+            if case let .progress(progress?) = event, matches(progress) {
+                return progress
+            }
+        }
+        return nil
     }
 
     func run(_ raws: [MediaAssetID], _ choice: RawVersionChoice) async throws -> RawVersionCoordinator.Outcome {
