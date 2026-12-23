@@ -190,6 +190,11 @@ extension CatalogStore {
                 + AssetKey(rootID: destinationRootID, path: relativePath).arguments
         )
         try writeLandedProducts(landed, db: db)
+        // A RAW's wish is written with its copy, so the queue may convert it while its bytes
+        // are here (ADR 0091).
+        try RawVersionSQL.wishImported(
+            AssetKey(rootID: destinationRootID, path: relativePath), batch: operation.importBatch, db: db
+        )
         // A rendering was drawn with the source's last rendered edit; an edit saved after
         // it is enrichment's to render for the copy (ADR 0036).
         try releaseUnrenderedEdits(db: db, rootID: destinationRootID, relativePath: relativePath)

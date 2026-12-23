@@ -2,27 +2,35 @@ import Foundation
 import OSLog
 import Synchronization
 
-/// RAW version queue guide (ADR 0089)
+/// RAW version reconciler guide (ADR 0089, ADR 0091)
 ///
-/// Converts RAWs and lets go of the versions of a photo that are not kept. What to do is
-/// durable: a row per RAW in the Store (`raw_version_request`), written by an import once its
-/// copies have settled or by Manage RAW Versions…, and drained here one photo at a time.
-/// `start()` resumes what an earlier run left.
+/// Makes each RAW's files match what the person wished for them: converts the RAW, and lets go
+/// of the versions of its photo that are not kept. The wish is durable, a row per RAW in the
+/// Store (`raw_version_wish`), written by an import as each RAW's copy settles or by Manage RAW
+/// Versions…, and kept until the files match it, through a pause, a quit or a crash. The files
+/// are the truth: a conversion is known by the mark in its file, and a photo whose files already
+/// match is decided with nothing to do, so reconciling a wish again never repeats work.
 ///
 /// Per photo, in this order, so a stop at any point loses nothing:
 /// 1. read the shot as the catalog holds it now;
-/// 2. bring the RAW's bytes here, develop it with its edit (Auto's when Settings applies it and
-///    there is none) and write the still in a scratch folder: no lease held;
-/// 3. under the library's namespace lease, publish it beside the RAW, never over another file,
-///    read it back, and write its row;
-/// 4. hide what is not kept behind the request's Move to Trash and drop the request, in one
+/// 2. when a conversion is due, bring the RAW's bytes here, develop it with its edit (Auto's when
+///    Settings applies it and there is none) and write the still in a scratch folder, with no
+///    lease held; then, under the library's namespace lease, publish it beside the RAW, never
+///    over another file, read it back, and write its row;
+/// 3. while the import that wished it still copies, stop there: the shot's other files may be
+///    on their way. Once its copies are done (`raw_version_import` ends), go on;
+/// 4. hide what is not kept behind the wish's Move to Trash and end the wish, in one
 ///    transaction; `MediaTrashCoordinator` moves the files, and its undo brings them back.
 ///
-/// A photo that cannot be converted keeps every version it has: its request is dropped and it is
-/// counted in the outcome. Nothing is retried behind the user's back.
+/// Up to `inFlight` photos are worked on at once: the render lane develops one RAW at a time, so
+/// the others bring their bytes here and read their Auto meanwhile. A RAW is wished for as its
+/// copy lands, so it is usually converted while its bytes are still on this Mac.
 ///
-/// A cancel withdraws the requests: a photo already past its publication is finished, and one
-/// being developed finds its request gone before it is published and is left as it was.
+/// A photo that cannot be converted keeps every version it has: its wish ends and it is counted
+/// in the outcome. Nothing is retried behind the person's back.
+///
+/// Pause keeps every wish and works on none until Resume: a photo being developed finds its wish
+/// paused before it is published and is left as it was.
 actor RawVersionCoordinator {
     /// Why a photo kept every version it has.
     nonisolated enum Failure: String, Error, Equatable, Sendable {
@@ -32,7 +40,7 @@ actor RawVersionCoordinator {
         case notWritten
     }
 
-    /// What one import or command came to, once every photo it asked for is decided.
+    /// What one import or command came to, once every photo it wished for is decided.
     nonisolated struct Outcome: Equatable, Sendable {
         let trashBatch: MediaTrashBatchID
         let importBatch: ImportBatchID?
@@ -42,21 +50,22 @@ actor RawVersionCoordinator {
         /// The person's choices those files left on the version kept, which a redo leaves again.
         var carries: [DuplicateCarry] = []
         var failures: [MediaAssetID: Failure] = [:]
-        /// Cancelled, or ended by the app quitting: photos not reached keep every version.
-        var stopped = false
     }
 
+    /// The photos worked on since the queue was last empty: `finished` of `total` that are not
+    /// paused, and how many more wait paused.
     nonisolated struct Progress: Equatable, Sendable {
         var finished: Int
         var total: Int
+        var paused = 0
     }
 
     nonisolated enum Event: Equatable, Sendable {
-        /// Photos decided of those asked for since the queue was last empty; nil when it is, or
-        /// when none of them is to be converted, which leaves only the Trash's own progress.
+        /// The progress of the photos wished for; nil when none is, or when none of them is to be
+        /// converted, which leaves only the Trash's own progress.
         case progress(Progress?)
-        /// The RAWs whose requests ask for a conversion not yet made, the one being developed
-        /// included: what the tiles mark as waiting (APP-119). Empty once none is.
+        /// The RAWs whose wishes ask for a conversion not yet made, paused ones and the one being
+        /// developed included: what the tiles mark as waiting (APP-119). Empty once none is.
         case waiting(Set<MediaAssetID>)
         /// Files hidden behind `batch`, for the window that keeps its undo.
         case letGo(batch: MediaTrashBatchID, ids: [MediaAssetID])
@@ -67,6 +76,10 @@ actor RawVersionCoordinator {
     /// no RAW may be checked in.
     typealias Converter = @Sendable (_ raw: URL, _ recipe: EditRecipe, _ format: RAWHandOffFormat, _ to: URL) async throws -> Void
     typealias AutoReader = @Sendable (_ raw: URL) async throws -> EditRecipe?
+
+    /// Photos worked on at once: one developing on the render lane, which takes one RAW at a
+    /// time, while the others bring their bytes and read their Auto.
+    static let inFlight = 3
 
     private let store: CatalogStore
     private let materialization: any MaterializationRequesting
@@ -81,19 +94,19 @@ actor RawVersionCoordinator {
     private let wakeContinuation: AsyncStream<Void>.Continuation
     private var drainTask: Task<Void, Never>?
     private var isShuttingDown = false
-    /// Imports begun before this were an earlier run's.
-    private let launch = ImportBatchID()
-    /// Imports whose copies have settled and whose requests are not yet written.
-    private nonisolated let copied = Mutex<[ImportBatchID]>([])
     private var outcomes: [MediaTrashBatchID: Outcome] = [:]
     private var finishedInRun = 0
     /// The waiting RAWs last reported (`Event.waiting`).
     private var published: Set<MediaAssetID> = []
-    private var importWaiters: [ImportBatchID: [CheckedContinuation<Outcome?, Never>]] = [:]
-    /// Imports whose requests are written and not all decided.
-    private var requestedImports: Set<ImportBatchID> = []
-    /// Imports cancelled before their requests were written.
-    private var cancelledImports: Set<ImportBatchID> = []
+    /// The progress last reported.
+    private var publishedProgress: Progress??
+    /// RAWs worked on as far as they go while their import still copies: left until its copies
+    /// are done.
+    private var parked: Set<MediaAssetID> = []
+    /// The conversions made for parked RAWs, which their photo's decision counts as made for it.
+    private var madeWhileCopying: [MediaAssetID: MediaAssetID] = [:]
+    /// Wishes paused, as last read.
+    private var pausedNow = 0
 
     init(
         store: CatalogStore,
@@ -120,7 +133,6 @@ actor RawVersionCoordinator {
         let wakes = wakeStream
         wakeContinuation.yield()
         drainTask = Task { [weak self] in
-            await self?.resumeInterruptedImports()
             for await _ in wakes {
                 guard let self else { return }
                 await drain()
@@ -135,141 +147,130 @@ actor RawVersionCoordinator {
         // The drain may wait for a root another owner holds, which only a release would end.
         await store.wakeNamespaceLeaseWaiters()
         await drainTask?.value
-        releaseImportWaiters()
         eventContinuation.finish()
     }
 
-    /// New requests exist. Coalesced.
+    /// Wishes were written, an import's copies are done, or a pause ended. Coalesced.
     nonisolated func kick() {
         wakeContinuation.yield()
     }
 
-    /// The copies of `batch` have settled: what it asked for its RAWs can begin.
-    nonisolated func importCopied(_ batch: ImportBatchID) {
-        copied.withLock { $0.append(batch) }
-        kick()
-    }
-
-    /// Leaves every photo not yet decided as it is: those `importBatch` asked for, or all.
-    func cancel(_ importBatch: ImportBatchID? = nil) async {
-        if let importBatch, !requestedImports.contains(importBatch) {
-            cancelledImports.insert(importBatch)
-        }
+    /// Keeps every wish and works on none: the status bar's Pause.
+    func pause() async {
         do {
-            let withdrawn = try await store.withdrawRawVersions(importBatch)
-            for (trashBatch, batch) in withdrawn {
-                outcomes[trashBatch, default: Outcome(trashBatch: trashBatch, importBatch: batch)].stopped = true
-            }
-            OtosLog.mediaIO.noticeOperation("rawVersions.queue", phase: "cancelled", fields: ["commands": "\(withdrawn.count)"])
+            try await store.setRawVersionsPaused(true)
         } catch {
-            log("cancelFailed", error)
+            log("pauseFailed", error)
         }
         kick()
     }
 
-    /// What an import's versions came to, once every one of its photos is decided: what erasing
-    /// its card waits for. Nil when that could not be known (the app is quitting, or the catalog
-    /// could not take the requests), which proves nothing about any photo.
-    func settleImport(_ batch: ImportBatchID) async -> Outcome? {
-        guard !isShuttingDown else { return nil }
-        return await withCheckedContinuation { continuation in
-            importWaiters[batch, default: []].append(continuation)
-            importCopied(batch)
-        }
-    }
-
-    // MARK: - Draining
-
-    private func resumeInterruptedImports() async {
+    /// The status bar's Resume.
+    func resume() async {
         do {
-            _ = try await store.requestInterruptedRawVersions(before: launch)
+            try await store.setRawVersionsPaused(false)
         } catch {
             log("resumeFailed", error)
         }
+        kick()
     }
 
-    private func requestCopiedImports() async {
-        for batch in copied.withLock({ batches in
-            defer { batches = [] }
-            return batches
-        }) {
-            do {
-                let requested = try await store.requestImportedRawVersions(batch)
-                guard requested > 0 else {
-                    // It brought no RAW: it asks for nothing.
-                    let nothing = Outcome(trashBatch: MediaTrashBatchID(), importBatch: batch)
-                    importWaiters.removeValue(forKey: batch)?.forEach { $0.resume(returning: nothing) }
-                    continue
-                }
-                requestedImports.insert(batch)
-                if cancelledImports.remove(batch) != nil {
-                    await cancel(batch)
-                }
-            } catch {
-                // The import's own row stands, and the next launch asks again.
-                log("importRequestFailed", error)
-                importWaiters.removeValue(forKey: batch)?.forEach { $0.resume(returning: nil) }
-            }
-        }
-    }
+    // MARK: - Reconciling
 
     private func drain() async {
         while !isShuttingDown {
-            await requestCopiedImports()
-            let requests: [RawVersionRequest]
+            let wishes: [RawVersionWish]
             do {
-                requests = try await store.backgroundReads.rawVersionRequests()
+                wishes = try await store.backgroundReads.rawVersionWishes()
             } catch {
-                // Not an empty queue: the requests stand, and the next wake reads them again.
+                // Not an empty queue: the wishes stand, and the next wake reads them again.
                 log("readFailed", error)
-                releaseImportWaiters()
                 return
             }
-            finishOutcomes(besides: Set(requests.map(\.trashBatch)))
-            let waiting = Set(requests.filter { $0.choice.converts != nil }.map(\.raw))
-            if waiting != published {
-                published = waiting
-                eventContinuation.yield(.waiting(waiting))
-            }
-            guard let request = requests.first else {
-                finishedInRun = 0
-                eventContinuation.yield(.progress(nil))
-                return
-            }
-            let converts = requests.contains { $0.choice.converts != nil }
-            eventContinuation.yield(.progress(
-                converts ? Progress(finished: finishedInRun, total: finishedInRun + requests.count) : nil
-            ))
-            switch await decide(request) {
-            case .decided:
-                finishedInRun += 1
-            case .again:
-                continue
-            case .blocked:
-                releaseImportWaiters()
-                return
-            }
+            let runnable = settle(wishes)
+            guard !runnable.isEmpty else { return }
+            guard await work(on: runnable) else { return }
         }
     }
 
-    /// Answers every waiting import that its versions are not known: its card keeps its files.
-    private func releaseImportWaiters() {
-        let waiters = importWaiters.values.flatMap(\.self)
-        importWaiters.removeAll()
-        waiters.forEach { $0.resume(returning: nil) }
+    /// Brings what this queue holds in step with `wishes` as the catalog holds them now, says
+    /// so, and returns the wishes to work on.
+    private func settle(_ wishes: [RawVersionWish]) -> [RawVersionWish] {
+        let byRaw = Dictionary(wishes.map { ($0.raw, $0) }, uniquingKeysWith: { $1 })
+        // A parked photo goes on once its import's copies are done, or its wish is gone.
+        parked = parked.filter { byRaw[$0]?.importCopying == true }
+        madeWhileCopying = madeWhileCopying.filter { byRaw[$0.key] != nil }
+        finishOutcomes(besides: Set(wishes.map(\.trashBatch)))
+        let waiting = Set(wishes.filter { $0.choice.converts != nil && !parked.contains($0.raw) }.map(\.raw))
+        if waiting != published {
+            published = waiting
+            eventContinuation.yield(.waiting(waiting))
+        }
+        let runnable = wishes.filter { !$0.paused && !parked.contains($0.raw) }
+        pausedNow = wishes.count(where: \.paused)
+        if runnable.isEmpty, parked.isEmpty, pausedNow == 0 {
+            finishedInRun = 0
+        }
+        report(wishes.contains { $0.choice.converts != nil } || finishedInRun > 0
+            ? Progress(finished: finishedInRun, total: finishedInRun + runnable.count, paused: pausedNow)
+            : nil)
+        return runnable
     }
 
-    private enum Decision {
+    private func report(_ progress: Progress?) {
+        let shown = progress.flatMap { $0.total == 0 && $0.paused == 0 ? nil : $0 }
+        guard publishedProgress != .some(shown) else { return }
+        publishedProgress = .some(shown)
+        eventContinuation.yield(.progress(shown))
+    }
+
+    /// Works on `wishes`, `inFlight` at a time, in their order. False when the catalog could not
+    /// take a decision: the wishes wait for the next wake or launch.
+    private func work(on wishes: [RawVersionWish]) async -> Bool {
+        await withTaskGroup(of: Decision.self, returning: Bool.self) { group in
+            var queue = wishes[...]
+            var running = 0
+            var blocked = false
+            while running < Self.inFlight, let next = queue.popFirst() {
+                group.addTask { await self.decide(next) }
+                running += 1
+            }
+            for await decision in group {
+                running -= 1
+                switch decision {
+                case .decided, .parked:
+                    finishedInRun += 1
+                    report(Progress(finished: finishedInRun, total: finishedInRun + running + queue.count, paused: pausedNow))
+                case .again:
+                    break
+                case .blocked:
+                    blocked = true
+                }
+                guard !blocked, !isShuttingDown else { continue }
+                if let next = queue.popFirst() {
+                    group.addTask { await self.decide(next) }
+                    running += 1
+                }
+            }
+            return !blocked
+        }
+    }
+
+    private enum Decision: Sendable {
         case decided
-        /// The photo changed while it was developed: it is read and decided again.
+        /// Converted, or nothing to convert, while its import still copies: what is not kept
+        /// waits for the copies to be done.
+        case parked
+        /// The photo changed or its wish was paused or replaced while it was worked on: it is
+        /// read again.
         case again
-        /// The catalog could not take the decision: the request waits for the next wake or launch.
+        /// The catalog could not take the decision: the wish waits for the next wake or launch.
         case blocked
     }
 
     private struct ShotChanged: Error {}
 
-    /// Reports each batch none of whose photos is left to decide.
+    /// Reports each command none of whose photos is still wished for.
     private func finishOutcomes(besides open: Set<MediaTrashBatchID>) {
         for (batch, outcome) in outcomes where !open.contains(batch) {
             outcomes[batch] = nil
@@ -277,82 +278,96 @@ actor RawVersionCoordinator {
                 "trashBatch": "\(batch.unixMilliseconds)",
                 "importBatch": outcome.importBatch.map { "\($0.unixMilliseconds)" } ?? "none",
                 "converted": "\(outcome.converted)", "trashed": "\(outcome.trashed.count)",
-                "failed": "\(outcome.failures.count)", "stopped": "\(outcome.stopped)",
+                "failed": "\(outcome.failures.count)",
                 "reasons": Set(outcome.failures.values.map(\.rawValue)).sorted().joined(separator: ","),
             ])
             eventContinuation.yield(.finished(outcome))
-            if let importBatch = outcome.importBatch {
-                requestedImports.remove(importBatch)
-                importWaiters.removeValue(forKey: importBatch)?.forEach { $0.resume(returning: outcome) }
-            }
         }
     }
 
-    private func decide(_ request: RawVersionRequest) async -> Decision {
-        var outcome = outcomes[request.trashBatch] ?? Outcome(trashBatch: request.trashBatch, importBatch: request.importBatch)
+    private func decide(_ wish: RawVersionWish) async -> Decision {
         do {
             var failure: Failure?
             var converted = false
             var hidden: [MediaAssetID] = []
             var carries: [DuplicateCarry] = []
-            switch try await store.backgroundReads.rawShot(for: request) {
+            switch try await store.backgroundReads.rawShot(for: wish) {
             case let .shot(shot):
                 do {
-                    let conversion = try await conversionDue(for: shot, request)
-                    converted = conversion != nil
-                    let letGo = RawVersionPolicy.letGo(shot, request.choice, converted: conversion)
+                    let made = try await conversionDue(for: shot, wish)
+                    converted = made != nil
+                    if wish.importCopying {
+                        parked.insert(wish.raw)
+                        if let made {
+                            madeWhileCopying[wish.raw] = made
+                        }
+                        record(wish, converted: converted)
+                        OtosLog.mediaIO.noticeOperation("rawVersions.queue", phase: "parked", fields: [
+                            "id": wish.raw.relativePath.rawValue, "converted": "\(converted)",
+                        ])
+                        return .parked
+                    }
+                    // A conversion made while its import copied counts for the photo it was made for.
+                    let conversion = made ?? madeWhileCopying.removeValue(forKey: wish.raw)
+                    let letGo = RawVersionPolicy.letGo(shot, wish.choice, converted: conversion)
                     let kept = RawVersionPolicy.kept(shot, lettingGo: letGo, converted: conversion)
                     if !letGo.isEmpty, kept.map(Self.isInLibrary) != true {
                         throw Failure.unavailable
                     }
-                    hidden = try await store.settleRawVersions(request, lettingGo: letGo, keeping: kept)
+                    hidden = try await store.settleRawVersions(wish, lettingGo: letGo, keeping: kept)
                     if let kept {
                         carries = hidden.map { DuplicateCarry(from: $0, to: kept, work: .choice) }
                     }
                 } catch let caught as Failure {
                     failure = caught
-                    _ = try await store.settleRawVersions(request, lettingGo: [], keeping: nil)
+                    _ = try await store.settleRawVersions(wish, lettingGo: [], keeping: nil)
                 }
             case .none:
-                // Gone since it was asked for, or two RAWs of its folder share its name.
+                // Gone since it was wished for, or two RAWs of its folder share its name.
                 OtosLog.mediaIO.noticeOperation("rawVersions.queue", phase: "noShot", fields: [
-                    "id": request.raw.relativePath.rawValue,
+                    "id": wish.raw.relativePath.rawValue,
                 ])
-                _ = try await store.settleRawVersions(request, lettingGo: [], keeping: nil)
+                _ = try await store.settleRawVersions(wish, lettingGo: [], keeping: nil)
             case .withdrawn:
                 return .again
             }
-            // The outcome is read again: a cancel may have marked it while this photo was made.
-            outcome = outcomes[request.trashBatch] ?? outcome
-            outcome.converted += converted ? 1 : 0
-            outcome.failures[request.raw] = failure
-            outcome.trashed += hidden
-            outcome.carries += carries
-            outcomes[request.trashBatch] = outcome
+            record(wish, converted: converted, failure: failure, hidden: hidden, carries: carries)
             if !hidden.isEmpty {
-                eventContinuation.yield(.letGo(batch: request.trashBatch, ids: hidden))
+                eventContinuation.yield(.letGo(batch: wish.trashBatch, ids: hidden))
                 trashKick()
             }
             return .decided
         } catch is ShotChanged {
             return .again
         } catch is CancellationError {
-            // Withdrawn while it was developed, or the queue is ending; `cancel` recorded which
-            // command stopped.
+            // Paused or replaced while it was developed, or the queue is ending.
             return isShuttingDown ? .blocked : .again
         } catch {
-            log("decideFailed", error, request.raw)
+            log("decideFailed", error, wish.raw)
             return .blocked
         }
     }
 
+    /// Adds what was done for `wish` to its command's outcome.
+    private func record(
+        _ wish: RawVersionWish, converted: Bool, failure: Failure? = nil,
+        hidden: [MediaAssetID] = [], carries: [DuplicateCarry] = []
+    ) {
+        var outcome = outcomes[wish.trashBatch] ?? Outcome(trashBatch: wish.trashBatch, importBatch: wish.importBatch)
+        outcome.converted += converted ? 1 : 0
+        outcome.failures[wish.raw] = failure
+        outcome.trashed += hidden
+        outcome.carries += carries
+        outcomes[wish.trashBatch] = outcome
+    }
+
     // MARK: - Converting
 
-    /// The conversion `request` asks for, made and catalogued; nil when none is due.
+    /// The conversion `wish` asks for, made and catalogued; nil when none is due.
     private func conversionDue(
-        for shot: RawShot, _ request: RawVersionRequest
+        for shot: RawShot, _ wish: RawVersionWish
     ) async throws -> MediaAssetID? {
-        guard let format = request.choice.converts, RawVersionPolicy.converts(shot, request.choice) else { return nil }
+        guard let format = wish.choice.converts, RawVersionPolicy.converts(shot, wish.choice) else { return nil }
         let start = ContinuousClock.now
         let raw = shot.raw
         let root = raw.libraryRootPath.url
@@ -395,12 +410,17 @@ actor RawVersionCoordinator {
         }
         let result: Result<MediaAssetID, any Error>
         do {
-            // Its library may have been renamed or reorganized, or the user may have cancelled,
-            // while this photo was developed.
-            let current = try await store.backgroundReads.rawShot(for: request)
+            // Its library may have been renamed or reorganized, or the person may have paused or
+            // replaced the wish, while this photo was developed. Its import may have brought the
+            // camera's file since, which the conversion does not depend on.
+            let current = try await store.backgroundReads.rawShot(for: wish)
             guard current != .withdrawn else { throw CancellationError() }
-            guard current == .shot(shot) else { throw ShotChanged() }
-            result = try await .success(publish(staged, of: shot, format: format, recipe: recipe, under: lease))
+            guard case let .shot(now) = current, now.raw == shot.raw, now.conversions == shot.conversions,
+                  now.editedSinceConversion == shot.editedSinceConversion
+            else {
+                throw ShotChanged()
+            }
+            result = try await .success(publish(staged, of: now, format: format, recipe: recipe, under: lease))
         } catch {
             result = .failure(error)
         }

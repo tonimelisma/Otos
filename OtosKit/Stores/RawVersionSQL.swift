@@ -1,119 +1,136 @@
 import Foundation
 import GRDB
 
-/// RAW version SQL guide (ADR 0089)
+/// RAW version SQL guide (ADR 0089, ADR 0091)
 ///
 /// The catalog's part in converting RAWs and keeping only some versions of a photo:
-/// - `raw_version_import` and `raw_version_request`, the durable queue `RawVersionCoordinator`
-///   drains. An import writes one row before it copies, which becomes a request per RAW once
-///   its copies have settled, so no version is decided on before the others are there;
+/// - `raw_version_wish`, one row per RAW: what the person wished for its versions, kept until
+///   its files match it, through a pause, a quit or a crash. `RawVersionCoordinator` reconciles
+///   the files with it. An import writes a RAW's wish in the transaction that settles its copy;
+///   Manage RAW Versions… writes the wishes of the photos it is given;
+/// - `raw_version_import`, the imports still copying: what each wishes for the RAWs it brings,
+///   and the Move to Trash command they share. While its row stands, a RAW it brought may be
+///   converted, but nothing of its shot is let go: the shot's other files may still be coming;
 /// - a shot's files, read from its folder by the rule the stacks use (`PhotoStackCandidate`);
 /// - a conversion's row, written whole with the file's own metadata, so the photo is one photo
 ///   in the first publication that shows it;
 /// - `import_version_let_go`, which keeps an import from bringing back what it let go.
 nonisolated enum RawVersionSQL {
-    // MARK: Requests
+    // MARK: Imports
 
-    static func beginImport(_ batch: ImportBatchID, _ choice: RawVersionChoice, db: Database) throws {
-        try db.execute(
-            sql: "INSERT OR REPLACE INTO raw_version_import (import_batch_unix_ms, converts_to, keeps) VALUES (?, ?, ?)",
-            arguments: [batch.unixMilliseconds, choice.converts?.rawValue, choice.keeps.rawValue]
-        )
-    }
-
-    /// Turns what `batch` was to do into a request for each RAW it brought in, all under the
-    /// Trash command `trashBatch`; returns how many.
-    static func requestImported(_ batch: ImportBatchID, trashBatch: MediaTrashBatchID, db: Database) throws -> Int {
+    static func beginImport(_ batch: ImportBatchID, _ choice: RawVersionChoice, trashBatch: MediaTrashBatchID, db: Database) throws {
         try db.execute(
             sql: """
-            INSERT OR REPLACE INTO raw_version_request (
-                library_root_id, relative_path, converts_to, keeps, import_batch_unix_ms, trash_batch_unix_ms
-            )
-            SELECT m.library_root_id, m.relative_path, i.converts_to, i.keeps, i.import_batch_unix_ms, ?
-            FROM raw_version_import AS i
-            JOIN media_asset AS m ON m.import_batch_unix_ms = i.import_batch_unix_ms
-            WHERE i.import_batch_unix_ms = ? AND m.best_kind = 'raw' AND \(CatalogVisibilitySQL.isPresent("m"))
+            INSERT OR REPLACE INTO raw_version_import (import_batch_unix_ms, converts_to, keeps, trash_batch_unix_ms)
+            VALUES (?, ?, ?, ?)
             """,
-            arguments: [trashBatch.unixMilliseconds, batch.unixMilliseconds]
+            arguments: [batch.unixMilliseconds, choice.converts?.rawValue, choice.keeps.rawValue, trashBatch.unixMilliseconds]
         )
-        let count = db.changesCount
-        try endImport(batch, db: db)
-        return count
     }
 
+    /// Writes the wish of the RAW at `key`, which `batch` just copied, as the import wishes it.
+    /// Nothing when the file is no RAW or the import wishes nothing for its RAWs.
+    static func wishImported(_ key: AssetKey, batch: ImportBatchID, db: Database) throws {
+        try db.execute(
+            sql: """
+            INSERT OR REPLACE INTO raw_version_wish (
+                library_root_id, relative_path, converts_to, keeps, import_batch_unix_ms, trash_batch_unix_ms, paused
+            )
+            SELECT m.library_root_id, m.relative_path, i.converts_to, i.keeps, i.import_batch_unix_ms, i.trash_batch_unix_ms, 0
+            FROM raw_version_import AS i
+            JOIN media_asset AS m ON m.library_root_id = ? AND m.relative_path = ?
+            WHERE i.import_batch_unix_ms = ? AND m.best_kind = 'raw' AND \(CatalogVisibilitySQL.isPresent("m"))
+            """,
+            arguments: key.arguments + [batch.unixMilliseconds]
+        )
+    }
+
+    /// The import's copies are done, or it ended: its RAWs' versions may be let go.
     static func endImport(_ batch: ImportBatchID, db: Database) throws {
         try db.execute(sql: "DELETE FROM raw_version_import WHERE import_batch_unix_ms = ?", arguments: [batch.unixMilliseconds])
     }
 
-    /// The imports begun before `launch` whose copies never settled.
-    static func openImports(before launch: ImportBatchID, db: Database) throws -> [ImportBatchID] {
-        try Int64.fetchAll(
-            db,
-            sql: "SELECT import_batch_unix_ms FROM raw_version_import WHERE import_batch_unix_ms < ? ORDER BY 1",
-            arguments: [launch.unixMilliseconds]
-        ).map(ImportBatchID.init(unixMilliseconds:))
+    /// Ends every import: what recovery does once the imports an earlier run left are settled.
+    static func endImports(db: Database) throws -> Int {
+        try db.execute(sql: "DELETE FROM raw_version_import")
+        return db.changesCount
     }
 
-    static func request(_ key: AssetKey, _ choice: RawVersionChoice, trashBatch: MediaTrashBatchID, db: Database) throws {
+    // MARK: Wishes
+
+    static func wish(_ key: AssetKey, _ choice: RawVersionChoice, trashBatch: MediaTrashBatchID, db: Database) throws {
         try db.execute(
             sql: """
-            INSERT OR REPLACE INTO raw_version_request (
-                library_root_id, relative_path, converts_to, keeps, import_batch_unix_ms, trash_batch_unix_ms
+            INSERT OR REPLACE INTO raw_version_wish (
+                library_root_id, relative_path, converts_to, keeps, import_batch_unix_ms, trash_batch_unix_ms, paused
             )
-            SELECT library_root_id, relative_path, ?, ?, NULL, ? FROM media_asset
+            SELECT library_root_id, relative_path, ?, ?, NULL, ?, 0 FROM media_asset
             WHERE \(AssetKey.exactText()) AND best_kind = 'raw' AND \(CatalogVisibilitySQL.isPresent("media_asset"))
             """,
             arguments: [choice.converts?.rawValue, choice.keeps.rawValue, trashBatch.unixMilliseconds] + key.arguments
         )
     }
 
-    /// Every open request, one command after another and in path order inside one.
-    static func requests(rootPaths: [Int64: LibraryRootPath], db: Database) throws -> [RawVersionRequest] {
+    /// Every wish, one command after another and in path order inside one.
+    static func wishes(rootPaths: [Int64: LibraryRootPath], db: Database) throws -> [RawVersionWish] {
         try Row.fetchAll(
             db,
             sql: """
-            SELECT library_root_id, relative_path, converts_to, keeps, import_batch_unix_ms, trash_batch_unix_ms
-            FROM raw_version_request ORDER BY trash_batch_unix_ms, library_root_id, relative_path
+            SELECT w.library_root_id, w.relative_path, w.converts_to, w.keeps, w.import_batch_unix_ms,
+                   w.trash_batch_unix_ms, w.paused, i.import_batch_unix_ms IS NOT NULL AS copying
+            FROM raw_version_wish AS w
+            LEFT JOIN raw_version_import AS i ON i.import_batch_unix_ms = w.import_batch_unix_ms
+            ORDER BY w.trash_batch_unix_ms, w.library_root_id, w.relative_path
             """
         ).compactMap { row in
             // The columns' CHECKs admit only the cases there are.
             guard let root = rootPaths[row["library_root_id"]], let keeps = KeptVersions(rawValue: row["keeps"]) else { return nil }
-            return RawVersionRequest(
+            return RawVersionWish(
                 raw: MediaAssetID(libraryRootPath: root, relativePath: MediaRelativePath(rawValue: row["relative_path"])),
                 choice: RawVersionChoice(converts: (row["converts_to"] as String?).flatMap(RAWHandOffFormat.init), keeps: keeps),
                 importBatch: (row["import_batch_unix_ms"] as Int64?).map(ImportBatchID.init(unixMilliseconds:)),
-                trashBatch: MediaTrashBatchID(unixMilliseconds: row["trash_batch_unix_ms"])
+                trashBatch: MediaTrashBatchID(unixMilliseconds: row["trash_batch_unix_ms"]),
+                paused: row["paused"],
+                importCopying: row["copying"]
             )
         }
     }
 
-    static func finishRequest(_ key: AssetKey, db: Database) throws {
-        try db.execute(sql: "DELETE FROM raw_version_request WHERE \(AssetKey.exactText())", arguments: key.arguments)
+    /// Ends the wish at `key` that `trashBatch` made; a wish another command made since stands.
+    static func finishWish(_ key: AssetKey, trashBatch: MediaTrashBatchID, db: Database) throws {
+        try db.execute(
+            sql: "DELETE FROM raw_version_wish WHERE \(AssetKey.exactText()) AND trash_batch_unix_ms = ?",
+            arguments: key.arguments + [trashBatch.unixMilliseconds]
+        )
     }
 
-    /// Whether `trashBatch` still asks for the RAW at `key`: false once it is decided or withdrawn.
+    /// Whether `trashBatch`'s wish for the RAW at `key` still stands and is not paused: false once
+    /// it is met, replaced or paused.
     static func isOpen(_ key: AssetKey, trashBatch: MediaTrashBatchID, db: Database) throws -> Bool {
         try Bool.fetchOne(
             db,
-            sql: "SELECT EXISTS (SELECT 1 FROM raw_version_request WHERE \(AssetKey.exactText()) AND trash_batch_unix_ms = ?)",
+            sql: """
+            SELECT EXISTS (
+                SELECT 1 FROM raw_version_wish WHERE \(AssetKey.exactText()) AND trash_batch_unix_ms = ? AND paused = 0
+            )
+            """,
             arguments: key.arguments + [trashBatch.unixMilliseconds]
         ) ?? false
     }
 
-    /// Drops every request of `importBatch`, or every request when nil; returns the commands
-    /// whose requests it dropped, each with its import.
-    static func withdraw(_ importBatch: ImportBatchID?, db: Database) throws -> [MediaTrashBatchID: ImportBatchID?] {
-        try Row.fetchAll(
+    /// Whether the RAW at `key` has a wish, paused or not.
+    static func isWished(_ key: AssetKey, db: Database) throws -> Bool {
+        try Bool.fetchOne(
             db,
-            sql: """
-            DELETE FROM raw_version_request WHERE ?1 IS NULL OR import_batch_unix_ms = ?1
-            RETURNING trash_batch_unix_ms, import_batch_unix_ms
-            """,
-            arguments: [importBatch?.unixMilliseconds]
-        ).reduce(into: [:]) { withdrawn, row in
-            withdrawn[MediaTrashBatchID(unixMilliseconds: row["trash_batch_unix_ms"])] =
-                .some((row["import_batch_unix_ms"] as Int64?).map(ImportBatchID.init(unixMilliseconds:)))
-        }
+            sql: "SELECT EXISTS (SELECT 1 FROM raw_version_wish WHERE \(AssetKey.exactText()))",
+            arguments: key.arguments
+        ) ?? false
+    }
+
+    /// Pauses every wish, or takes every pause off; returns how many changed.
+    static func setPaused(_ paused: Bool, db: Database) throws -> Int {
+        try db.execute(sql: "UPDATE raw_version_wish SET paused = ? WHERE paused <> ?", arguments: [paused, paused])
+        return db.changesCount
     }
 
     // MARK: Shots

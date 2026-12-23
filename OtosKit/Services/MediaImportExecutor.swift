@@ -139,8 +139,7 @@ actor MediaImportExecutor: ImportExecuting {
     private let cancelFlag = CancelFlag()
     /// Converts the RAWs a run brings in and lets go of the versions not kept (ADR 0089).
     private let rawVersions: RawVersionCoordinator?
-    /// The batch whose versions the run waits for before it erases the card.
-    private let awaitedVersions = Mutex<ImportBatchID?>(nil)
+    // The batch whose versions the run waits for before it erases the card.
 
     /// Where the run's copies got each product, counted by origin (ADR 0009).
     private struct ProductOriginSummary: Sendable {
@@ -216,7 +215,6 @@ actor MediaImportExecutor: ImportExecuting {
         /// non-per-file way) from an ordinary per-file one.
         let failureReasons: [EntryFailure]
         let eraseOutcome: EraseOutcome
-        let settled: SettledVersions
     }
 
     private struct EntryExecutionContext: Sendable {
@@ -232,19 +230,6 @@ actor MediaImportExecutor: ImportExecuting {
         /// `.import` and extracted this; re-deriving it here would just re-run
         /// an already-answered guard.
         let destinationRoot: LibraryRootPath
-        /// Whether the photos' versions are decided once the copies have settled (ADR 0089).
-        let decidesVersions: Bool
-    }
-
-    /// What deciding the versions of a run's photos left, before its card is erased.
-    private struct SettledVersions: Sendable {
-        /// The batch's rows, counted before any version was made or let go; nil when the run
-        /// decides none, or the count could not be read.
-        var batchCount: Int?
-        var decided = false
-        /// Copied entries whose photo could not be converted, or whose outcome is not known: the
-        /// card keeps their files.
-        var held: Set<MediaRelativePath> = []
     }
 
     /// Copies one removable-volume file into its staging path. The OS copy is
@@ -281,15 +266,6 @@ actor MediaImportExecutor: ImportExecuting {
 
     nonisolated func cancel() {
         cancelFlag.cancel()
-        cancelAwaitedVersions()
-    }
-
-    /// Ends the run's wait for its photos' versions: those not decided keep every file, and the
-    /// card keeps its own. The cancel itself is already recorded in `cancelFlag`; this only wakes
-    /// the queue the run waits on.
-    private nonisolated func cancelAwaitedVersions() {
-        guard let rawVersions, let batch = awaitedVersions.withLock({ $0 }) else { return }
-        Task { await rawVersions.cancel(batch) }
     }
 
     func execute(
@@ -368,7 +344,8 @@ actor MediaImportExecutor: ImportExecuting {
         // across a full card's copy suppressed the source root's filesystem
         // reconcile and scan scheduling for the whole batch, and a momentarily
         // busy source aborted the import before a single byte moved.
-        // Kept before the first copy, so a run that a crash ends still does what it was asked.
+        // Kept before the first copy, so a run that a crash ends still does what it was asked:
+        // each RAW's wish is written as its copy settles (ADR 0091).
         let decidesVersions = rawVersions != nil && !choice.changesNothing && !copyEntries.isEmpty
         if decidesVersions {
             do {
@@ -402,8 +379,7 @@ actor MediaImportExecutor: ImportExecuting {
             sourceDeviceIdentity: sourceDeviceIdentity,
             allowSourceDeletion: allowSourceDeletion,
             namespaceLease: namespaceLease,
-            destinationRoot: destination,
-            decidesVersions: decidesVersions
+            destinationRoot: destination
         )
         // A run that continues a batch finds rows in it already; what it adds is what it checks.
         let batchCountBefore = await batchAssetCount(batch, runID: runID)
@@ -420,9 +396,7 @@ actor MediaImportExecutor: ImportExecuting {
         // count that could not be read proves nothing either way, so it is logged and the
         // run's outcome stands on what the run itself observed.
         var batchIntegrityMismatch = false
-        let settledVersions = entryTotals.settled
-        let countAfter = settledVersions.decided ? settledVersions.batchCount : await batchAssetCount(batch, runID: runID)
-        if let batchCountBefore, let storedBatchCount = countAfter {
+        if let batchCountBefore, let storedBatchCount = await batchAssetCount(batch, runID: runID) {
             batchIntegrityMismatch = storedBatchCount - batchCountBefore != entryTotals.landedCount
             OtosLog.catalog.notice(
                 "op=mediaOperation.batch phase=verified run=\(runID, privacy: .public) batch=\(batch.unixMilliseconds, privacy: .public) landed=\(entryTotals.landedCount, privacy: .public) published=\(entryTotals.publishedCount, privacy: .public) batchCountBefore=\(batchCountBefore, privacy: .public) storedBatchCount=\(storedBatchCount, privacy: .public) skippedPreexisting=\(plan.totals.skipCount, privacy: .public) skippedForeign=\(entryTotals.skippedForeignCount, privacy: .public) failed=\(entryTotals.failedCount, privacy: .public) blocked=\(plan.totals.blockedCount, privacy: .public)"
@@ -432,6 +406,9 @@ actor MediaImportExecutor: ImportExecuting {
                     "op=mediaOperation.batch phase=integrityMismatch run=\(runID, privacy: .public) batch=\(batch.unixMilliseconds, privacy: .public) landed=\(entryTotals.landedCount, privacy: .public) batchCountBefore=\(batchCountBefore, privacy: .public) storedBatchCount=\(storedBatchCount, privacy: .public)"
                 )
             }
+        }
+        if decidesVersions {
+            await endVersionImport(batch, runID: runID)
         }
         OtosLog.catalog.notice(
             "op=mediaOperation.batch phase=products run=\(runID, privacy: .public) batch=\(batch.unixMilliseconds, privacy: .public) metadata=\(ProductOriginSummary.describe(entryTotals.productOrigins.metadata), privacy: .public) rendering=\(ProductOriginSummary.describe(entryTotals.productOrigins.rendering), privacy: .public)"
@@ -482,6 +459,20 @@ actor MediaImportExecutor: ImportExecuting {
     }
 
     /// The batch's rows in the catalog, or `nil`, logged, when they cannot be counted.
+    /// The run copies no more, finished, stopped or cancelled: the versions of the RAWs it
+    /// brought may be let go (ADR 0091). A failure leaves the import recorded as copying, which
+    /// the next launch's recovery ends; it is logged.
+    private func endVersionImport(_ batch: ImportBatchID, runID: String) async {
+        do {
+            try await store.endRawVersionImport(batch)
+        } catch {
+            OtosLog.mediaIO.errorOperation("rawVersions.import", phase: "endFailed", fields: [
+                "run": runID, "error": String(describing: error),
+            ])
+        }
+        rawVersions?.kick()
+    }
+
     private func batchAssetCount(_ batch: ImportBatchID, runID: String) async -> Int? {
         do {
             return try await store.backgroundReads.importBatchAssetCount(batch)
@@ -525,14 +516,12 @@ actor MediaImportExecutor: ImportExecuting {
         // still erases what landed. One consumer takes them in settle order, each under
         // the card's namespace lease and journaled; the run waits for it before the sweep.
         let (landedSources, landedSink) = AsyncStream<MediaOperationPlanEntry>.makeStream(bufferingPolicy: .unbounded)
-        // A run that decides versions erases after they are decided: a photo that could not be
-        // converted keeps its files on the card too.
-        let (versionsDecided, decide) = Self.versionsDecided(context)
+        // A card never waits for its RAWs' conversions: each copy is proven before its source is
+        // erased, and the library keeps every version until its conversion is there (ADR 0091).
         let landedEraser: Task<LandedEraseTally, Never>? = context.allowSourceDeletion
             ? Task { [weak self] in
                 var tally = LandedEraseTally()
-                let held = await Self.held(by: versionsDecided)
-                for await entry in landedSources where !held.contains(entry.source.relativePath) {
+                for await entry in landedSources {
                     guard let self else { break }
                     let outcome = await eraseLandedSource(entry, context: context)
                     tally.record(outcome, path: entry.source.relativePath)
@@ -747,10 +736,6 @@ actor MediaImportExecutor: ImportExecuting {
             onProgress(byteProgress.current())
         }
         landedSink.finish()
-        let settled = await settleVersions(copied: copyEntries, erasable: erasableSourcePaths, context: context)
-        decide.yield(settled)
-        decide.finish()
-        erasableSourcePaths.subtract(settled.held)
         let landed = await landedEraser?.value ?? LandedEraseTally()
         // A floor stop is never fully clean: the un-copied entries exist only
         // on the card, so the erase sweep does not run (ADR 0027); what it reports is
@@ -763,7 +748,7 @@ actor MediaImportExecutor: ImportExecuting {
             let eraseOutcome = EraseOutcome(
                 deletedCount: landed.deleted + sweep.deletedCount,
                 skippedCount: landed.alreadyGone + sweep.skippedCount,
-                failedCount: sweep.failedCount + settled.held.count
+                failedCount: sweep.failedCount
             )
             logEraseOutcome(eraseOutcome, landed: landed, context: context)
             return EntryTotals(
@@ -776,8 +761,7 @@ actor MediaImportExecutor: ImportExecuting {
                 productOrigins: productOrigins,
                 spaceStop: nil,
                 failureReasons: failureReasons,
-                eraseOutcome: eraseOutcome,
-                settled: settled
+                eraseOutcome: eraseOutcome
             )
         }
         return EntryTotals(
@@ -790,98 +774,17 @@ actor MediaImportExecutor: ImportExecuting {
             productOrigins: productOrigins,
             spaceStop: spaceStop,
             failureReasons: failureReasons,
-            eraseOutcome: landedOnlyOutcome(landed, held: settled.held.count, context: context),
-            settled: settled
+            eraseOutcome: landedOnlyOutcome(landed, context: context)
         )
-    }
-
-    /// What the landed eraser waits for: nothing in a run that decides no versions, which erases
-    /// each entry as it lands.
-    private static func versionsDecided(
-        _ context: EntryExecutionContext
-    ) -> (AsyncStream<SettledVersions>, AsyncStream<SettledVersions>.Continuation) {
-        let (stream, continuation) = AsyncStream<SettledVersions>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        if !context.decidesVersions {
-            continuation.finish()
-        }
-        return (stream, continuation)
-    }
-
-    private static func held(by decided: AsyncStream<SettledVersions>) async -> Set<MediaRelativePath> {
-        var held: Set<MediaRelativePath> = []
-        for await settled in decided {
-            held = settled.held
-        }
-        return held
-    }
-
-    /// Hands the run's copied photos to the version queue once every copy has settled. The
-    /// library's lease is released first: the queue publishes under its own. A run that erases
-    /// its card waits for the outcome; any other goes on at once. The user's cancel leaves every
-    /// photo as copied; a source that went away, or the app quitting, does not (the task is
-    /// cancelled too), so what landed is still decided, now or at the next launch.
-    private func settleVersions(
-        copied: [MediaOperationPlanEntry],
-        erasable: Set<MediaRelativePath>,
-        context: EntryExecutionContext
-    ) async -> SettledVersions {
-        guard context.decidesVersions, let rawVersions else { return SettledVersions() }
-        var settled = await SettledVersions(batchCount: batchAssetCount(context.batch, runID: context.runID), decided: true)
-        if let lease = context.namespaceLease {
-            _ = await store.releaseNamespaceMutationLease(lease)
-        }
-        // Until a photo's versions are settled, the card keeps its files.
-        settled.held = context.allowSourceDeletion ? Set(copied.map(\.source.relativePath)).intersection(erasable) : []
-        if cancelFlag.isCancelled, !Task.isCancelled {
-            do {
-                try await store.endRawVersionImport(context.batch)
-            } catch {
-                OtosLog.mediaIO.errorOperation("rawVersions.import", phase: "endFailed", fields: [
-                    "run": context.runID, "error": String(describing: error),
-                ])
-            }
-            return settled
-        }
-        guard context.allowSourceDeletion, !cancelFlag.isCancelled else {
-            rawVersions.importCopied(context.batch)
-            return settled
-        }
-        awaitedVersions.withLock { $0 = context.batch }
-        // A cancel that came before the batch was named here woke nothing.
-        if cancelFlag.isCancelled {
-            cancelAwaitedVersions()
-        }
-        let outcome = await rawVersions.settleImport(context.batch)
-        awaitedVersions.withLock { $0 = nil }
-        guard let outcome, !outcome.stopped else {
-            return settled
-        }
-        settled.held = []
-        let failed = Set(outcome.failures.keys.map { Self.photoName(of: $0.relativePath) })
-        for entry in copied {
-            guard let destination = entry.destination, failed.contains(Self.photoName(of: destination)) else { continue }
-            settled.held.formUnion([entry.source.relativePath] + entry.source.companions.map(\.relativePath))
-        }
-        OtosLog.mediaIO.noticeOperation("rawVersions.import", phase: "settledForErase", fields: [
-            "run": context.runID, "converted": "\(outcome.converted)", "failed": "\(outcome.failures.count)",
-            "held": "\(settled.held.count)",
-        ])
-        return settled
-    }
-
-    /// The folder and name a photo's files share in the library, letter case aside: two photos
-    /// taken for one only keep more on the card.
-    private static func photoName(of path: MediaRelativePath) -> String {
-        "\(path.folder)/\(path.stem)".lowercased()
     }
 
     /// The erase outcome of a run whose sweep did not run: what erasing landed entries did,
     /// with every landed entry it could not erase counted as failed, since nothing retries it.
-    private func landedOnlyOutcome(_ landed: LandedEraseTally, held: Int, context: EntryExecutionContext) -> EraseOutcome {
+    private func landedOnlyOutcome(_ landed: LandedEraseTally, context: EntryExecutionContext) -> EraseOutcome {
         let outcome = EraseOutcome(
             deletedCount: landed.deleted,
             skippedCount: landed.alreadyGone,
-            failedCount: landed.notErased + held
+            failedCount: landed.notErased
         )
         if context.allowSourceDeletion {
             logEraseOutcome(outcome, landed: landed, context: context)

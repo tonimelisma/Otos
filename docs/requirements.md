@@ -682,17 +682,19 @@ Validates tag sits on a test that can fail.
   Example: Given a RAW and its JPEG, converted with only the JPEG or HEIF kept, the RAW and the JPEG go to the Trash once the conversion is in the library; given the conversion fails, both stay; given a RAW alone and no conversion, it stays.
   Implemented in: `OtosKit/Models/RawVersions.swift`, `OtosKit/Stores/RawVersionSQL.swift`, `OtosKit/Services/RawVersionCoordinator.swift`
 
-- **MED-008** Otos shall keep each request to convert a RAW or let its versions go until it is decided, through a quit or a crash, one undo for everything one import or command moved to the Trash (ADR 0089). [verified]
+- **MED-008** Otos shall keep what was wished for a RAW's versions until its files match it, through a pause, a quit or a crash, and shall do for it only what its files are still missing, one undo for everything one import or command moved to the Trash (ADR 0089, ADR 0091). [verified]
   - A conversion shall be written beside its RAW under a name no file has, read back and cataloged before any version is let go, and shall carry the photo's choice, people and dates.
-  - Cancel shall withdraw what is not decided, and those photos keep every version.
-  Example: Given Otos quits with 40 of 312 RAWs converted, the next launch converts the other 272; given Cancel at 40, the 272 keep their files and nothing of theirs goes to the Trash.
-  Implemented in: `OtosKit/Services/RawVersionCoordinator.swift`, `OtosKit/Stores/RawVersionSQL.swift`
+  - An import shall wish for each RAW as its copy is written, and its RAWs may be converted while it copies, but nothing of their photos shall be let go until it stops copying; cancelling it shall keep the wishes of what it copied, and an import a crash ended shall be ended at the next launch.
+  - Pause shall keep every wish and work on none until Resume, through a quit; a photo being developed is left as it was.
+  - A wish replaced by a choice that changes nothing shall end, and the photo stays as it is.
+  Example: Given Otos quits with 40 of 312 RAWs converted, the next launch converts the other 272; given Pause at 40, the 272 keep their files and wait, and Resume converts them.
+  Implemented in: `OtosKit/Services/RawVersionCoordinator.swift`, `OtosKit/Stores/RawVersionSQL.swift`, `OtosKit/Stores/CatalogStoreImportJournal.swift`, `OtosKit/Services/MediaImportRecovery.swift`
 
-- **MED-009** An import that deletes from its card shall delete a photo's files there only once its versions are decided, and a version let go shall not be imported again (ADR 0089). [verified]
-  - A photo whose conversion was due and was not made, or was not reached when the import was cancelled, shall keep its files on the card.
+- **MED-009** An import that deletes from its card shall delete each file there once its copy is proven, never waiting for its RAWs' conversions, and a version let go shall not be imported again (ADR 0089, ADR 0091). [verified]
+  - A photo whose conversion fails after its card was erased shall keep every file in the library.
   - A version let go shall be known by its card path, size and modification date, only while a version kept is in the library, and its photo's new files shall keep the name it held.
   - Settings changed while a card is attached shall reach its next import.
-  Example: Given a card of two RAWs, one of which cannot be converted, with Erase on, the other's file is deleted from the card and that one's stays; given a card put back after its JPEGs were let go, nothing on it is new; given the kept RAWs then leave the library, the card's files are new again.
+  Example: Given a card of two RAWs, one of which cannot be converted, with Erase on, both are deleted from the card before either is converted, and the one that cannot be converted keeps its files in the library; given a card put back after its JPEGs were let go, nothing on it is new; given the kept RAWs then leave the library, the card's files are new again.
   Implemented in: `OtosKit/Services/MediaImportExecutor.swift`, `OtosKit/Services/MediaTransferPlanner.swift`, `OtosKit/Services/ImportNaming.swift`, `OtosKit/Services/ImportSessionMachine.swift`
 
 - **MED-010** A photo Otos writes as JPEG or HEIC (an export, a hand-off, a RAW version) shall say everything its original says about itself — its Exif, TIFF, GPS, IPTC and XMP fields, the lens and serial number of the auxiliary Exif block among them — but for what the rendering made untrue. [verified]
@@ -1385,11 +1387,16 @@ Validates tag sits on a test that can fail.
   Example: Given two photos with a RAW and one without selected, the sheet is titled "Manage RAW Versions of 2 Photos"; given no conversion and the RAW to the Trash, a RAW beside a JPEG goes to the Trash, a RAW alone stays, and one undo brings the first back.
   Implemented in: `OtosKit/ViewModels/CatalogWindowViewModelRawVersions.swift`, `OtosKit/Views/RawVersionSheetView.swift`, `OtosKit/Views/SettingsView.swift`, `OtosKit/Models/MediaCompanionModels.swift`
 
-- **APP-119** While a RAW waits in the conversion queue (MED-008) for a conversion not yet made, the tile of its shot shall carry the waiting mark, `hourglass`, in the kind badge's place and style (DES-062, DES-116), and VoiceOver shall say "waiting to be converted"; the mark shall go when the RAW's request is decided or withdrawn (ADR 0089). [verified]
-  - The queue shall report the RAWs it holds a conversion request for, the one being developed among them (`RawVersionCoordinator.Event.waiting`), each time it reads its requests and they changed; the grid, the loupe's and Compare's filmstrips shall mark every visible tile whose file, or a file of the collapsed pair or shutter press it stands for, is among them.
+- **APP-119** While a RAW's wish (MED-008) asks for a conversion not yet made, the tile of its shot shall carry the waiting mark, `hourglass`, in the kind badge's place and style (DES-062, DES-116), and VoiceOver shall say "waiting to be converted"; the mark shall go when the conversion is made or the wish ends (ADR 0089, ADR 0091). [verified]
+  - The queue shall report the RAWs whose wishes ask for a conversion not yet made, paused ones and the one being developed among them (`RawVersionCoordinator.Event.waiting`), each time it reads the wishes and they changed; the grid, the loupe's and Compare's filmstrips shall mark every visible tile whose file, or a file of the collapsed pair or shutter press it stands for, is among them.
   - A collapsed burst shall keep its count, and an expanded pair's files their own labels.
   Example: Given a RAW alone and a RAW+JPEG pair queued for conversion, the RAW's tile and the pair's tile carry the hourglass; given the queue empties, both lose it and the RAW alone shows `RAW` again; given a tile not yet painted, it carries no badge.
   Implemented in: `OtosKit/Services/RawVersionCoordinator.swift`, `OtosKit/ViewModels/CatalogWindowViewModelRawVersions.swift`, `OtosKit/Views/MediaAssetTilePresentation.swift`, `OtosKit/Views/MediaAssetTileView.swift`, `OtosKit/Views/MediaGridBridge.swift`
+
+- **APP-120** While RAWs are converted, the converting status bar (DES-094) shall say how many and offer Pause; while every RAW left is paused it shall read `Converting paused` over how many RAW photos wait, and offer Resume (ADR 0091). [verified]
+  - Photos still converting come first: with some paused and some not, the bar offers Pause and says how many more are paused.
+  Example: Given 280 RAWs converting, 2 done, the bar reads `Converting 280 RAW photos`, 2 of 280, with Pause; given Pause, `Converting paused` · `278 RAW photos waiting`, with Resume.
+  Implemented in: `OtosKit/ViewModels/CatalogWindowViewModelRawVersions.swift`, `OtosKit/Views/ProgressStatusBar.swift`, `OtosKit/ContentView.swift`
 
 - **APP-114** A photo that is HDR shall be shown, edited and exported in HDR as an iPhone does it: the SDR picture unchanged, and a gain map beside it that says how much brighter each part is (ADR 0087, `HDRLook`). [verified]
   - A RAW, unless its values are Vivid's (APP-116), shall take the look of an iPhone photo: every tone lifted by one fixed curve, a quarter stop in the shadows and a stop at white, and a highlight the decoder holds above white shown where that is brighter, up to 4.6 times white.

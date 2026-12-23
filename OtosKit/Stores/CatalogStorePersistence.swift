@@ -721,6 +721,11 @@ extension CatalogStore {
                 try db.execute(sql: statement)
             }
         }
+        register(CatalogSchema.rawVersionWishMigrationIdentifier) { db in
+            for statement in CatalogSchema.rawVersionWishStatements {
+                try db.execute(sql: statement)
+            }
+        }
         return migrator
     }
 

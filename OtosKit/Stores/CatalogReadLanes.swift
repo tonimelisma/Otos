@@ -257,14 +257,14 @@ extension CatalogReads {
     }
 }
 
-/// What a photo's RAW versions are, and what is owed on them (ADR 0089).
+/// What a photo's RAW versions are, and what is wished for them (ADR 0089, ADR 0091).
 extension CatalogReads {
-    func rawVersionRequests() async throws -> [RawVersionRequest] {
-        try await store.rawVersionRequests(lane: lane)
+    func rawVersionWishes() async throws -> [RawVersionWish] {
+        try await store.rawVersionWishes(lane: lane)
     }
 
-    func rawShot(for request: RawVersionRequest) async throws -> RequestedRawShot {
-        try await store.rawShot(for: request, lane: lane)
+    func rawShot(for wish: RawVersionWish) async throws -> WishedRawShot {
+        try await store.rawShot(for: wish, lane: lane)
     }
 
     func managedRawShots(among ids: [MediaAssetID]) async throws -> [ManagedRawShot] {

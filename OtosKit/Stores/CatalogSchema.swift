@@ -4055,6 +4055,33 @@ nonisolated enum CatalogSchema {
         "DROP TABLE default_auto_v96",
     ]
 
+    /// v99 (ADR 0091): a RAW's versions are a wish kept until the files match it.
+    /// - `raw_version_request` becomes `raw_version_wish`, with `paused`: a wish the person
+    ///   paused is kept, and not worked on until resumed.
+    /// - `raw_version_import` gains `trash_batch_unix_ms`, the Move to Trash command its RAWs'
+    ///   wishes share, since each is now written as its copy settles. An import an earlier build
+    ///   left takes its own time as its command's.
+    static let rawVersionWishMigrationIdentifier = "v99_raw_version_wishes"
+
+    static let rawVersionWishStatements = [
+        "ALTER TABLE raw_version_request RENAME TO raw_version_wish",
+        "ALTER TABLE raw_version_wish ADD COLUMN paused INTEGER NOT NULL DEFAULT 0 CHECK (paused IN (0, 1))",
+        """
+        CREATE TABLE raw_version_import_v99 (
+            import_batch_unix_ms INTEGER PRIMARY KEY,
+            converts_to TEXT CHECK (converts_to IN ('heif', 'jpeg')),
+            keeps TEXT NOT NULL CHECK (keeps IN ('all', 'raw', 'processed')),
+            trash_batch_unix_ms INTEGER NOT NULL
+        )
+        """,
+        """
+        INSERT INTO raw_version_import_v99 (import_batch_unix_ms, converts_to, keeps, trash_batch_unix_ms)
+        SELECT import_batch_unix_ms, converts_to, keeps, import_batch_unix_ms FROM raw_version_import
+        """,
+        "DROP TABLE raw_version_import",
+        "ALTER TABLE raw_version_import_v99 RENAME TO raw_version_import",
+    ]
+
     /// v90, and how many recipes it took back (`op=catalog.migration.exposureRange`).
     static func migrateToExposureRange(_ db: Database) throws {
         try db.execute(sql: exposureRangeStatement)
