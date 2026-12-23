@@ -157,8 +157,8 @@ final nonisolated class ImageRenderer: Sendable {
     /// Renders `url` with `recipe` applied so the edited photo's long edge is at most
     /// `longEdge`, or at full size when nil. A cropped photo is developed from a frame
     /// large enough for its crop to reach that size.
-    func render(_ url: URL, longEdge: Int?, recipe: EditRecipe = .neutral) async throws -> Rendered {
-        try await render(url, longEdge: longEdge, recipe: recipe) { $0 }
+    func render(_ url: URL, longEdge: Int?, recipe: EditRecipe = .neutral, forCommand: Bool = false) async throws -> Rendered {
+        try await render(url, longEdge: longEdge, recipe: recipe, forCommand: forCommand) { $0 }
     }
 
     /// Renders `url` as `render(_:longEdge:recipe:)` does and hands the rendering to `finish`
@@ -185,6 +185,7 @@ final nonisolated class ImageRenderer: Sendable {
         _ url: URL,
         longEdge: Int?,
         recipe: EditRecipe = .neutral,
+        forCommand: Bool = false,
         finish: @escaping @Sendable (Rendered) -> Product
     ) async throws -> Product {
         let header = Self.isRAW(url) ? nil : await OriginalHeader.read(url)
@@ -197,7 +198,7 @@ final nonisolated class ImageRenderer: Sendable {
         let user = waiter == .user
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Product, any Error>) in
-                let waiter = InFlightRender.Waiter(user: user) { result in
+                let waiter = InFlightRender.Waiter(user: user, command: forCommand) { result in
                     continuation.resume(with: result.map(finish))
                 }
                 // Decided under the lock `onCancel` takes: a cancellation before this point is
@@ -252,11 +253,21 @@ final nonisolated class ImageRenderer: Sendable {
         left.waiter.deliver(.failure(CancellationError()))
     }
 
-    /// Whether `render` is still the one asked for `key`, and whether the user waits on it.
-    private static func pending(_ key: RenderKey, render: UInt64) -> (pending: Bool, user: Bool) {
+    /// Whether a render of `url` waits on its lane's queue or runs there: what a test reads to
+    /// set up an order on the queue.
+    static func isQueued(_ url: URL) -> Bool {
+        let path = url.path(percentEncoded: false)
+        return inFlight.withLock { map in
+            map.contains { $0.key.path == path && $0.value.queued }
+        }
+    }
+
+    /// Whether `render` is still the one asked for `key`, whether the user waits on it, and
+    /// whether a command does.
+    private static func pending(_ key: RenderKey, render: UInt64) -> (pending: Bool, user: Bool, command: Bool) {
         inFlight.withLock { map in
-            guard let current = map[key], current.id == render else { return (false, false) }
-            return (true, current.wantedByUser)
+            guard let current = map[key], current.id == render else { return (false, false, false) }
+            return (true, current.wantedByUser, current.wantedByCommand)
         }
     }
 
@@ -289,7 +300,7 @@ final nonisolated class ImageRenderer: Sendable {
         guard state.pending else { return }
         let lane = state.user ? Self.interactive : self
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-            (isRAW ? lane.rawQueue : lane.imageQueue).addOperation {
+            let operation = BlockOperation {
                 defer { done.resume() }
                 // Begins only for asks still waiting; with none left, nothing is read.
                 let begun: Bool = Self.inFlight.withLock { map in
@@ -299,7 +310,7 @@ final nonisolated class ImageRenderer: Sendable {
                 }
                 guard begun else { return }
                 let renderAndDeliver = {
-                    let result = Self.renderOnQueue(url, key: key, lane: lane, enqueued: enqueued)
+                    let result = Self.renderOnQueue(url, key: key, lane: lane, enqueued: enqueued, command: state.command)
                     // Taken out under the lock: an ask arriving after this starts its own render.
                     let waiters = Self.inFlight.withLock { map -> [InFlightRender.Waiter] in
                         let waiters = map[key]?.waiters ?? [:]
@@ -317,6 +328,16 @@ final nonisolated class ImageRenderer: Sendable {
                     renderAndDeliver()
                 }
             }
+            // A command's render goes before every one queued for enrichment, behind only the
+            // one running: the lane stays one RAW at a time (ENR-016). Decided as it is queued;
+            // a command joining a render already queued leaves its place as it is.
+            operation.queuePriority = state.command ? .high : .normal
+            (isRAW ? lane.rawQueue : lane.imageQueue).addOperation(operation)
+            Self.inFlight.withLock { map in
+                if map[key]?.id == render {
+                    map[key]?.queued = true
+                }
+            }
         }
     }
 
@@ -329,7 +350,8 @@ final nonisolated class ImageRenderer: Sendable {
         _ url: URL,
         key: RenderKey,
         lane renderer: ImageRenderer,
-        enqueued: ContinuousClock.Instant
+        enqueued: ContinuousClock.Instant,
+        command: Bool
     ) -> Result<Rendered, any Error> {
         let start = ContinuousClock.now
         let signpost = OtosSignpost.rendering.beginInterval("ImageRender")
@@ -357,6 +379,7 @@ final nonisolated class ImageRenderer: Sendable {
                 "height": "\(rendered.image.height)",
                 "bytes": "\(source.data.count)",
                 "queueWaitMs": "\(DiagnosticsTiming.milliseconds(from: enqueued, to: start))",
+                "command": "\(command)",
                 "readMs": "\(DiagnosticsTiming.milliseconds(source.readDuration))",
                 "developMs": "\(DiagnosticsTiming.milliseconds(since: developStart))",
                 "elapsedMs": "\(DiagnosticsTiming.milliseconds(since: start))",
@@ -388,6 +411,8 @@ final nonisolated class ImageRenderer: Sendable {
     private nonisolated struct InFlightRender: Sendable {
         struct Waiter: Sendable {
             let user: Bool
+            /// A command the person gave waits on it (a RAW's conversion).
+            let command: Bool
             /// Runs the ask's `finish` with the result, on the lane, and resumes the ask.
             let deliver: @Sendable (Result<Rendered, any Error>) -> Void
         }
@@ -398,9 +423,15 @@ final nonisolated class ImageRenderer: Sendable {
         /// The task that admits and queues it, cancelled when every ask left before it began.
         let runner: Task<Void, Never>
         var began = false
+        /// On its lane's queue, begun or not.
+        var queued = false
 
         var wantedByUser: Bool {
             waiters.values.contains(where: \.user)
+        }
+
+        var wantedByCommand: Bool {
+            waiters.values.contains(where: \.command)
         }
     }
 

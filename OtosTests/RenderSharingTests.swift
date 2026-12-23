@@ -54,6 +54,60 @@ struct RenderSharingTests {
     }
 
     // Validates: ENR-016
+    /// The background lane develops one RAW at a time. While it develops one, enrichment
+    /// queues two more and then a conversion asks for its RAW: the conversion's develop is the
+    /// next to start, before both of enrichment's, which keep their order.
+    @Test func aConversionsDevelopGoesBeforeTheRAWsEnrichmentQueued() async throws {
+        let directory = try makeTestDirectory()
+        func raw(_ name: String) throws -> URL {
+            let url = directory.appending(path: name)
+            try RAWFixtures.writeDarkScene(to: url)
+            return url
+        }
+        let held = try raw("held.dng"), first = try raw("first.dng"), second = try raw("second.dng")
+        let converted = try raw("converted.dng")
+        let release = DispatchSemaphore(value: 0)
+        let (running, began) = AsyncStream.makeStream(of: Void.self)
+        let (finished, finishedContinuation) = AsyncStream.makeStream(of: String.self)
+        let holding = Task {
+            _ = try await ImageRenderer.background.render(held, longEdge: 64) { _ in
+                began.yield()
+                release.wait()
+            }
+        }
+        for await _ in running {
+            break
+        }
+        func ask(_ url: URL, forCommand: Bool) -> Task<Void, any Error> {
+            Task {
+                _ = try await ImageRenderer.background.render(url, longEdge: 64, forCommand: forCommand) { _ in
+                    finishedContinuation.yield(url.lastPathComponent)
+                }
+            }
+        }
+        let earlier = ask(first, forCommand: false)
+        try await waitUntil { ImageRenderer.isQueued(first) }
+        let later = ask(second, forCommand: false)
+        try await waitUntil { ImageRenderer.isQueued(second) }
+        let conversion = ask(converted, forCommand: true)
+        try await waitUntil { ImageRenderer.isQueued(converted) }
+
+        release.signal()
+        try await holding.value
+        var order: [String] = []
+        for await name in finished {
+            order.append(name)
+            if order.count == 3 {
+                break
+            }
+        }
+        for task in [earlier, later, conversion] {
+            try await task.value
+        }
+        #expect(order == ["converted.dng", "first.dng", "second.dng"])
+    }
+
+    // Validates: ENR-016
     /// Enrichment has asked for a photo's preview and waits for its turn; the pane asks for the
     /// same photo at the same size. One render runs, at once, and both are handed its pixels.
     @Test func thePaneIsHandedTheRenderEnrichmentAskedFor() async throws {

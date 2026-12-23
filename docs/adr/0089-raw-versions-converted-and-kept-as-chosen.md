@@ -72,6 +72,12 @@ copies from a card (ADR 0008), and a RAW's rendering left Otos only as a hand-of
   transaction, hide what is not kept behind a Move to Trash (ADR 0022) and end the request. A
   request is a row, so quitting or a crash resumes it. One undo brings back everything one import
   or command moved.
+- **Its turn**: a conversion is a command the person gave, so its develop goes on the background
+  lane ahead of every render enrichment queued there, behind only the one running. The lane
+  stays one RAW at a time: a second RAW develop beside enrichment's would double the memory a
+  develop holds, under the pressure an import's enrichment already makes. Run behind an import's
+  enrichment in arrival order, the first conversions of a 280-RAW import waited 51–74 s for
+  their turn against 6–25 s of develop.
 - **Imports** decide only about files they brought. Copies are finished first. A run that deletes
   from its card waits, and a photo that could not be converted, or was not reached, keeps its files
   on the card too. What was let go is remembered with its card path, size and date, and is not

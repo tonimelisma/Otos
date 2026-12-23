@@ -352,6 +352,7 @@ actor RawVersionCoordinator {
         else {
             throw Failure.unavailable
         }
+        let local = ContinuousClock.now
         let recipe = try await recipe(for: raw)
         let scratch: URL
         do {
@@ -364,6 +365,7 @@ actor RawVersionCoordinator {
         }
         defer { Self.removeOwn(scratch) }
         let staged = scratch.appending(path: "conversion.\(format.fileExtension)")
+        let developStart = ContinuousClock.now
         do {
             try await convert(raw.fileURL, recipe, format, staged)
             try Self.copyDates(from: raw.fileURL, to: staged)
@@ -376,6 +378,7 @@ actor RawVersionCoordinator {
             log("writeFailed", error, raw)
             throw MediaFileWriter.refusedForSpace(error) ? Failure.outOfSpace : Failure.notWritten
         }
+        let developed = ContinuousClock.now
         guard case let .acquired(lease) = await store.acquireNamespaceMutationLease(for: raw.libraryRootPath, owner: .rawConversion) else {
             try Task.checkCancellation()
             throw Failure.unavailable
@@ -396,6 +399,13 @@ actor RawVersionCoordinator {
         OtosLog.mediaIO.noticeOperation("rawVersions.convert", phase: "finish", fields: [
             "id": raw.relativePath.rawValue, "name": conversion.relativePath.fileName,
             "elapsedMs": "\(DiagnosticsTiming.milliseconds(since: start))",
+            // Where the time went: bringing the RAW here, reading its Auto, developing and
+            // writing it (its wait for the lane included, which its `render.still` line splits
+            // out), and publishing under the lease.
+            "localMs": "\(DiagnosticsTiming.milliseconds(from: start, to: local))",
+            "recipeMs": "\(DiagnosticsTiming.milliseconds(from: local, to: developStart))",
+            "developMs": "\(DiagnosticsTiming.milliseconds(from: developStart, to: developed))",
+            "publishMs": "\(DiagnosticsTiming.milliseconds(since: developed))",
         ])
         return conversion
     }
@@ -457,7 +467,7 @@ actor RawVersionCoordinator {
     /// Develops the RAW at full size and writes it as a hand-off does (ADR 0037), marked as a
     /// conversion.
     static func developAndWrite(_ raw: URL, _ recipe: EditRecipe, _ format: RAWHandOffFormat, _ target: URL) async throws {
-        let rendered = try await ImageRenderer.background.render(raw, longEdge: nil, recipe: recipe)
+        let rendered = try await ImageRenderer.background.render(raw, longEdge: nil, recipe: recipe, forCommand: true)
         try Task.checkCancellation()
         try await MediaFileWriter.writeImage(
             rendered.image, gain: rendered.gain, as: format.type, quality: 0.92, metadataOf: raw,
