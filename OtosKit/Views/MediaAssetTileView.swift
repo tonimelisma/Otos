@@ -127,7 +127,7 @@ final class MediaAssetTileView: NSView, NSCollectionViewElement {
     private let editBadge = FlippedView()
     private let editIconView = NSImageView()
     private let badgeLabel = NSTextField(labelWithString: "")
-    private let filmIconView = NSImageView()
+    private let badgeIconView = NSImageView()
     private let placeholderIconView = NSImageView()
     private let choiceControl = NSVisualEffectView()
     private var choiceButtons: [MediaChoiceButton] = []
@@ -228,10 +228,9 @@ final class MediaAssetTileView: NSView, NSCollectionViewElement {
         editBadge.addSubview(editIconView)
         contentView.addSubview(editBadge)
 
-        filmIconView.image = MediaAssetTilePresentation.placeholderIcon(for: .video)
-        filmIconView.imageScaling = .scaleProportionallyDown
-        filmIconView.contentTintColor = .white
-        kindBadge.addSubview(filmIconView)
+        badgeIconView.imageScaling = .scaleProportionallyDown
+        badgeIconView.contentTintColor = .white
+        kindBadge.addSubview(badgeIconView)
 
         placeholderIconView.imageScaling = .scaleProportionallyDown
         placeholderIconView.contentTintColor = .secondaryLabelColor
@@ -266,7 +265,7 @@ final class MediaAssetTileView: NSView, NSCollectionViewElement {
         setAccessibilityRole(.image)
         thumbnailView.setAccessibilityElement(false)
         badgeLabel.setAccessibilityElement(false)
-        filmIconView.setAccessibilityElement(false)
+        badgeIconView.setAccessibilityElement(false)
         placeholderIconView.setAccessibilityElement(false)
         setAccessibilityCustomActions(MediaChoice.allCases.map { choice in
             NSAccessibilityCustomAction(
@@ -369,23 +368,24 @@ extension MediaAssetTileView {
         case let .durationText(text):
             badgeLabel.stringValue = text
             badgeLabel.isHidden = false
-            filmIconView.isHidden = true
+            badgeIconView.isHidden = true
         case .rawLabel:
             badgeLabel.stringValue = Layout.rawLabel
             badgeLabel.isHidden = false
-            filmIconView.isHidden = true
+            badgeIconView.isHidden = true
         case let .stackLabel(label):
             badgeLabel.stringValue = label
             badgeLabel.isHidden = false
-            filmIconView.isHidden = true
-        case .filmIcon:
+            badgeIconView.isHidden = true
+        case .filmIcon, .conversionWaiting:
             badgeLabel.stringValue = ""
             badgeLabel.isHidden = true
-            filmIconView.isHidden = false
+            badgeIconView.image = MediaAssetTilePresentation.badgeIcon(for: content)
+            badgeIconView.isHidden = false
         case .none:
             badgeLabel.stringValue = ""
             badgeLabel.isHidden = true
-            filmIconView.isHidden = true
+            badgeIconView.isHidden = true
             kindBadge.isHidden = true
         }
     }
@@ -412,7 +412,7 @@ extension MediaAssetTileView {
         appliedBadgeContent = .none
         badgeLabel.stringValue = ""
         badgeLabel.isHidden = true
-        filmIconView.isHidden = true
+        badgeIconView.isHidden = true
         kindBadge.isHidden = true
         // Hover is re-asserted by `MediaGridBridge` on every render, so clearing it here
         // cannot outlive this pass.
@@ -582,7 +582,7 @@ extension MediaAssetTileView {
         let textWidth: CGFloat? = switch badgeContent {
         case .durationText, .rawLabel, .stackLabel:
             badgeLabel.intrinsicContentSize.width
-        case .filmIcon, .none:
+        case .filmIcon, .conversionWaiting, .none:
             nil
         }
         let kindBadgeWidth = badgeContent == .none ? nil : Layout.kindBadgeWidth(textWidth: textWidth)
@@ -631,7 +631,7 @@ extension MediaAssetTileView {
         if let textWidth {
             badgeLabel.frame = Layout.kindBadgeLabelFrame(badgeWidth: frame.width, textWidth: textWidth)
         }
-        filmIconView.frame = NSRect(
+        badgeIconView.frame = NSRect(
             x: (frame.width - Layout.filmIconSize) / 2,
             y: (frame.height - Layout.filmIconSize) / 2,
             width: Layout.filmIconSize,

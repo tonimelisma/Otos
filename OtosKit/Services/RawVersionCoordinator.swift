@@ -55,6 +55,9 @@ actor RawVersionCoordinator {
         /// Photos decided of those asked for since the queue was last empty; nil when it is, or
         /// when none of them is to be converted, which leaves only the Trash's own progress.
         case progress(Progress?)
+        /// The RAWs whose requests ask for a conversion not yet made, the one being developed
+        /// included: what the tiles mark as waiting (APP-119). Empty once none is.
+        case waiting(Set<MediaAssetID>)
         /// Files hidden behind `batch`, for the window that keeps its undo.
         case letGo(batch: MediaTrashBatchID, ids: [MediaAssetID])
         case finished(Outcome)
@@ -84,6 +87,8 @@ actor RawVersionCoordinator {
     private nonisolated let copied = Mutex<[ImportBatchID]>([])
     private var outcomes: [MediaTrashBatchID: Outcome] = [:]
     private var finishedInRun = 0
+    /// The waiting RAWs last reported (`Event.waiting`).
+    private var published: Set<MediaAssetID> = []
     private var importWaiters: [ImportBatchID: [CheckedContinuation<Outcome?, Never>]] = [:]
     /// Imports whose requests are written and not all decided.
     private var requestedImports: Set<ImportBatchID> = []
@@ -221,6 +226,11 @@ actor RawVersionCoordinator {
                 return
             }
             finishOutcomes(besides: Set(requests.map(\.trashBatch)))
+            let waiting = Set(requests.filter { $0.choice.converts != nil }.map(\.raw))
+            if waiting != published {
+                published = waiting
+                eventContinuation.yield(.waiting(waiting))
+            }
             guard let request = requests.first else {
                 finishedInRun = 0
                 eventContinuation.yield(.progress(nil))

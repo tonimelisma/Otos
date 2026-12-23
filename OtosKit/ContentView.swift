@@ -679,6 +679,7 @@ struct DetailColumn: View {
                 contextMenu: viewModel.makeMediaItemContextMenu,
                 tileChoiceChange: viewModel.tileChoiceChange,
                 focusTargetID: viewModel.focusedAssetID,
+                waitingConversions: viewModel.rawConversionsWaiting,
                 dismissedCameraBannerIdentities: viewModel.dismissedCameraBannerIdentities,
                 onDismissCameraBanner: { viewModel.dismissCameraConnectionBanner($0.identity) }
             )
@@ -719,6 +720,7 @@ struct DetailColumn: View {
                 onPick: viewModel.pickInLoupe(at:),
                 faceOutlineBoxes: viewModel.outlinedFaceBoxes,
                 tileChoiceChange: viewModel.tileChoiceChange,
+                waitingConversions: viewModel.rawConversionsWaiting,
                 cropEditor: viewModel.editSession.isCropping
                     ? viewModel.editSession.editCropBase.map { base in
                         CropEditorInput(
@@ -773,7 +775,8 @@ struct DetailColumn: View {
                 onPaneActivated: viewModel.activateComparePane,
                 contextMenu: viewModel.makeMediaItemContextMenu,
                 faceOutlineBoxes: viewModel.outlinedFaceBoxes,
-                tileChoiceChange: viewModel.tileChoiceChange
+                tileChoiceChange: viewModel.tileChoiceChange,
+                waitingConversions: viewModel.rawConversionsWaiting
             )
         }
     }
