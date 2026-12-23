@@ -110,7 +110,7 @@ struct PhotoStackTests {
         let ids = [id("DSC1.ARW"), id("DSC1.JPG")]
         let collapsed = collapse(ids, [pair]).grid
         let shown = TileStackPresentation.of(pair.key, in: collapsed)
-        #expect(shown == .none)
+        #expect(shown.badgeLabel == nil && shown.standsForSeveralFiles && !shown.onBand)
         let expanded = collapse(ids, [pair], expanded: [pair.id]).grid
         let raw = TileStackPresentation.of(id("DSC1.ARW"), in: expanded)
         let jpeg = TileStackPresentation.of(id("DSC1.JPG"), in: expanded)

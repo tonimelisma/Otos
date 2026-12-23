@@ -26,6 +26,7 @@ struct MediaGridView: View {
     var tileChoiceChange = TileChoiceChange()
     /// Centers the grid on this asset after loupe/compare exit (fresh controller).
     var focusTargetID: MediaAssetID?
+    var waitingConversions: Set<MediaAssetID> = []
     var dismissedCameraBannerIdentities: Set<DeviceIdentity> = []
     var onDismissCameraBanner: (CatalogDeviceConnectionBanner) -> Void = { _ in }
     @Environment(\.colorScheme) private var colorScheme
@@ -78,7 +79,8 @@ struct MediaGridView: View {
                         onStackBadge: onStackBadge,
                         contextMenu: contextMenu,
                         tileChoiceChange: tileChoiceChange,
-                        focusTargetID: focusTargetID
+                        focusTargetID: focusTargetID,
+                        waitingConversions: waitingConversions
                     )
                 }
             }

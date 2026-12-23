@@ -44,6 +44,7 @@ struct CompareView: View {
     /// edit its decode shows; the filmstrip's thumbnails never carry them (DES-113).
     var faceOutlineBoxes: [MediaAssetID: [CGRect]] = [:]
     var tileChoiceChange = TileChoiceChange()
+    var waitingConversions: Set<MediaAssetID> = []
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -201,7 +202,8 @@ struct CompareView: View {
             onMediaChoice: onMediaChoice,
             contextMenu: contextMenu,
             tileChoiceChange: tileChoiceChange,
-            focusTargetID: focusTargetID
+            focusTargetID: focusTargetID,
+            waitingConversions: waitingConversions
         )
     }
 }

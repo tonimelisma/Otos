@@ -93,6 +93,73 @@ struct MediaAssetTilePresentationTests {
         ) == .rawLabel)
     }
 
+    // Validates: APP-076
+    /// A collapsed pair is one photo whichever of its files the tile shows: shown by its RAW (the
+    /// key the user chose, or the only file of the pair a scope holds), it carries no `RAW`
+    /// label, which says a RAW stands alone. A RAW alone still carries it.
+    @Test func aCollapsedPairShownByItsRawCarriesNoRawBadge() throws {
+        let pair = try #require(PhotoStackRule.stacks(
+            candidates: [stackCandidate("DSC1.ARW", .raw, chosenAt: 20), stackCandidate("DSC1.JPG", .image)],
+            libraryRootPath: stackRoot,
+            pairing: .paired
+        ).first)
+        #expect(pair.key == stackID("DSC1.ARW"))
+        let grid = collapsedGrid([stackID("DSC1.ARW"), stackID("DSC1.JPG"), stackID("DSC2.ARW")], [pair])
+        let shown = TileStackPresentation.of(stackID("DSC1.ARW"), in: grid)
+        #expect(MediaAssetTilePresentation.badgeContent(
+            detail: makeDetail(path: "DSC1.ARW", kind: .raw, thumbnailPath: "t.jpg"),
+            thumbnailPainted: true,
+            stack: shown
+        ) == .none)
+        #expect(MediaAssetTilePresentation.badgeContent(
+            detail: makeDetail(path: "DSC2.ARW", kind: .raw, thumbnailPath: "t.jpg"),
+            thumbnailPainted: true,
+            stack: TileStackPresentation.of(stackID("DSC2.ARW"), in: grid)
+        ) == .rawLabel)
+    }
+
+    // Validates: APP-119
+    /// A shot whose RAW waits in the conversion queue carries the waiting mark in the kind
+    /// badge's place, a RAW alone or a pair shown by either file; once it is no longer waiting,
+    /// the mark goes. A collapsed burst keeps its count, and an expanded pair its files' labels.
+    @Test func aShotWaitingForItsConversionCarriesTheWaitingMark() throws {
+        let pair = try #require(PhotoStackRule.stacks(
+            candidates: [stackCandidate("DSC1.ARW", .raw), stackCandidate("DSC1.JPG", .image)],
+            libraryRootPath: stackRoot,
+            pairing: .paired
+        ).first)
+        let ids = [stackID("DSC1.ARW"), stackID("DSC1.JPG"), stackID("DSC2.ARW")]
+        let waiting: Set = [stackID("DSC1.ARW"), stackID("DSC2.ARW")]
+        let grid = collapsedGrid(ids, [pair])
+        func badge(_ path: String, _ kind: MediaKind, in grid: CatalogGridStacks, waiting: Set<MediaAssetID>) -> TileBadgeContent {
+            MediaAssetTilePresentation.badgeContent(
+                detail: makeDetail(path: path, kind: kind, thumbnailPath: "t.jpg"),
+                thumbnailPainted: true,
+                stack: TileStackPresentation.of(stackID(path), in: grid, waitingConversions: waiting)
+            )
+        }
+        #expect(badge("DSC1.JPG", .image, in: grid, waiting: waiting) == .conversionWaiting)
+        #expect(badge("DSC2.ARW", .raw, in: grid, waiting: waiting) == .conversionWaiting)
+        #expect(badge("DSC1.JPG", .image, in: grid, waiting: []) == .none)
+        #expect(badge("DSC2.ARW", .raw, in: grid, waiting: []) == .rawLabel)
+        // Never on a placeholder.
+        #expect(MediaAssetTilePresentation.badgeContent(
+            detail: makeDetail(path: "DSC2.ARW", kind: .raw),
+            thumbnailPainted: false,
+            stack: TileStackPresentation.of(stackID("DSC2.ARW"), in: grid, waitingConversions: waiting)
+        ) == .none)
+        // An expanded pair's files keep their own labels.
+        let expanded = collapsedGrid(ids, [pair], expanded: [pair.id])
+        #expect(badge("DSC1.ARW", .raw, in: expanded, waiting: waiting) == .stackLabel("RAW"))
+        // VoiceOver says it.
+        let label = MediaAssetTilePresentation.accessibilityLabel(
+            detail: makeDetail(path: "DSC1.JPG", kind: .image, thumbnailPath: "t.jpg"),
+            badgeContent: .conversionWaiting,
+            stack: TileStackPresentation.of(stackID("DSC1.JPG"), in: grid, waitingConversions: waiting)
+        )
+        #expect(label.hasPrefix("DSC1.JPG, image, waiting to be converted"))
+    }
+
     // Validates: APP-056
     @Test func accessibilityLabelCoversBrokenLoadingAndPaintedStates() {
         let brokenImage = makeDetail(path: "x.jpg", kind: .image, enrichedMTime: 1)
@@ -273,6 +340,30 @@ struct MediaAssetTilePresentationTests {
         #expect(onLandscape.minY == landscape.minY + inset)
         #expect(onLandscape.minY > bounds.minY + inset)
     }
+}
+
+private let stackRoot = LibraryRootPath(rawValue: "/Pictures")
+
+private func stackID(_ path: String) -> MediaAssetID {
+    MediaAssetID(libraryRootPath: stackRoot, relativePath: MediaRelativePath(rawValue: path))
+}
+
+private func stackCandidate(_ path: String, _ kind: MediaKind, chosenAt: Int64? = nil) -> PhotoStackCandidate {
+    let relativePath = MediaRelativePath(rawValue: path)
+    return PhotoStackCandidate(
+        relativePath: relativePath,
+        kind: kind,
+        nameKey: FilesystemNamespaceSemantics.nameKey(relativePath: relativePath, capabilities: .caseInsensitive),
+        keyChosenAtUnixMs: chosenAt
+    )
+}
+
+private func collapsedGrid(
+    _ ids: [MediaAssetID], _ stacks: [PhotoStack], expanded: Set<PhotoStackID> = []
+) -> CatalogGridStacks {
+    PhotoStackCollapse.collapse(
+        ids: ids, dayBuckets: [], coordinates: [], stacks: CatalogStacks(stacks), expanded: expanded
+    ).grid
 }
 
 private func makeDetail(

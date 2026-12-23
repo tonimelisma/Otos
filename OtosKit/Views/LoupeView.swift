@@ -46,6 +46,7 @@ struct LoupeView: View {
     /// edit its decode shows; the filmstrip's thumbnails never carry them (DES-113).
     var faceOutlineBoxes: [MediaAssetID: [CGRect]] = [:]
     var tileChoiceChange = TileChoiceChange()
+    var waitingConversions: Set<MediaAssetID> = []
     /// While the crop tool is on: the whole frame it draws over, and the crop.
     var cropEditor: CropEditorInput?
     var videoTrimCommand: VideoTrimCommand?
@@ -231,6 +232,7 @@ struct LoupeView: View {
             contextMenu: contextMenu,
             tileChoiceChange: tileChoiceChange,
             focusTargetID: focusedAssetID,
+            waitingConversions: waitingConversions,
             shownItemID: focusedAssetID
         )
     }

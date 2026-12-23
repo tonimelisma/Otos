@@ -87,6 +87,8 @@ struct MediaGridBridgeView: NSViewControllerRepresentable {
     var tileChoiceChange = TileChoiceChange()
     /// Asset to keep centered (loupe focus, compare newest member, or grid return focus).
     var focusTargetID: MediaAssetID?
+    /// The RAWs waiting for their conversion, whose shots' tiles carry the waiting mark (APP-119).
+    var waitingConversions: Set<MediaAssetID> = []
     /// The loupe's filmstrip: the photo shown large, whose tile is marked while the
     /// selection is anything but that photo alone (DES-126).
     var shownItemID: MediaAssetID?
@@ -123,6 +125,7 @@ struct MediaGridBridgeView: NSViewControllerRepresentable {
             controller.receiveColumnCount(columnCount)
         }
         controller.receive(grid)
+        controller.receiveWaitingConversions(waitingConversions)
         controller.renderSelectionFromModel(reason: "swiftuiUpdate")
         controller.receiveFocusTarget(focusTargetID)
     }
@@ -198,6 +201,7 @@ final class MediaGridViewController: NSViewController {
     private var lastTileChoiceRevision: UInt64 = 0
     /// How the last received grid state shows its stacks (ADR 0052).
     private var gridStacks: CatalogGridStacks = .empty
+    private var waitingConversions: Set<MediaAssetID> = []
     private var scrollBoundsTickCount = 0
     private var scrollFlushCount = 0
     private var scrollDetailQueryStarted = 0
@@ -540,6 +544,13 @@ final class MediaGridViewController: NSViewController {
             """
         )
         perform(actions)
+    }
+
+    /// The RAWs waiting for their conversion changed: the visible tiles' marks follow.
+    func receiveWaitingConversions(_ waiting: Set<MediaAssetID>) {
+        guard waitingConversions != waiting else { return }
+        waitingConversions = waiting
+        applyStacksToVisibleTiles()
     }
 
     /// Requests a new column count from any zoom surface (the ViewModel round-trips its
@@ -1212,7 +1223,7 @@ extension MediaGridViewController {
         // The tile now shows what the store holds, a choice's result included.
         stallMonitor?.completeChoiceToResult(rendered: assetID, in: collectionView)
         applyHover(to: item, assetID: assetID)
-        item.setStackPresentation(TileStackPresentation.of(assetID, in: gridStacks))
+        item.setStackPresentation(TileStackPresentation.of(assetID, in: gridStacks, waitingConversions: waitingConversions))
         item.setShown(marksShown(assetID))
     }
 
@@ -1239,7 +1250,7 @@ extension MediaGridViewController {
             guard let id = collectionView.indexPath(for: item).flatMap({ structure.id(at: $0) }) else {
                 continue
             }
-            item.setStackPresentation(TileStackPresentation.of(id, in: gridStacks))
+            item.setStackPresentation(TileStackPresentation.of(id, in: gridStacks, waitingConversions: waitingConversions))
         }
     }
 

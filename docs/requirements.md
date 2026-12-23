@@ -1385,6 +1385,12 @@ Validates tag sits on a test that can fail.
   Example: Given two photos with a RAW and one without selected, the sheet is titled "Manage RAW Versions of 2 Photos"; given no conversion and the RAW to the Trash, a RAW beside a JPEG goes to the Trash, a RAW alone stays, and one undo brings the first back.
   Implemented in: `OtosKit/ViewModels/CatalogWindowViewModelRawVersions.swift`, `OtosKit/Views/RawVersionSheetView.swift`, `OtosKit/Views/SettingsView.swift`, `OtosKit/Models/MediaCompanionModels.swift`
 
+- **APP-119** While a RAW waits in the conversion queue (MED-008) for a conversion not yet made, the tile of its shot shall carry the waiting mark, `hourglass`, in the kind badge's place and style (DES-062, DES-116), and VoiceOver shall say "waiting to be converted"; the mark shall go when the RAW's request is decided or withdrawn (ADR 0089). [verified]
+  - The queue shall report the RAWs it holds a conversion request for, the one being developed among them (`RawVersionCoordinator.Event.waiting`), each time it reads its requests and they changed; the grid, the loupe's and Compare's filmstrips shall mark every visible tile whose file, or a file of the collapsed pair or shutter press it stands for, is among them.
+  - A collapsed burst shall keep its count, and an expanded pair's files their own labels.
+  Example: Given a RAW alone and a RAW+JPEG pair queued for conversion, the RAW's tile and the pair's tile carry the hourglass; given the queue empties, both lose it and the RAW alone shows `RAW` again; given a tile not yet painted, it carries no badge.
+  Implemented in: `OtosKit/Services/RawVersionCoordinator.swift`, `OtosKit/ViewModels/CatalogWindowViewModelRawVersions.swift`, `OtosKit/Views/MediaAssetTilePresentation.swift`, `OtosKit/Views/MediaAssetTileView.swift`, `OtosKit/Views/MediaGridBridge.swift`
+
 - **APP-114** A photo that is HDR shall be shown, edited and exported in HDR as an iPhone does it: the SDR picture unchanged, and a gain map beside it that says how much brighter each part is (ADR 0087, `HDRLook`). [verified]
   - A RAW, unless its values are Vivid's (APP-116), shall take the look of an iPhone photo: every tone lifted by one fixed curve, a quarter stop in the shadows and a stop at white, and a highlight the decoder holds above white shown where that is brighter, up to 4.6 times white.
   - A still that is HDR itself (a gain map in Apple's or the ISO form, HLG, PQ, a float image) shall keep its own HDR. An SDR photo shall stay SDR.
@@ -1874,7 +1880,7 @@ Validates tag sits on a test that can fail.
   - A selection or focus on a member its stack now hides shall move to the member shown in its place.
   - A click on a badge shall expand the stack the tile stands for (a collapsed burst before its pair) or collapse the innermost expanded stack it is in.
   - Make Key Photo shall choose a pair's file or a burst's frame, each in its own column.
-  Example: Given a collapsed pair, it carries no badge; expanded, its members read `RAW` and `JPG` with the key marked; given a collapsed burst of two frames, its badge reads `2`; expanded, a pair frame keeps its `RAW+JPG` badge on the burst's band. Given a pair shown, Info and the edit panel offer its switch for the file shown; given a collapsed pair, its tile carries no badge.
+  Example: Given a collapsed pair, it carries no badge, shown by its JPEG or by its RAW (the key chosen, or the only file of the pair an import batch holds), while a RAW alone carries `RAW`; expanded, its members read `RAW` and `JPG` with the key marked; given a collapsed burst of two frames, its badge reads `2`; expanded, a pair frame keeps its `RAW+JPG` badge on the burst's band. Given a pair shown, Info and the edit panel offer its switch for the file shown; given a collapsed pair, its tile carries no badge.
   Implemented in: `OtosKit/ViewModels/CatalogWindowViewModelStacks.swift`, `OtosKit/ViewModels/CatalogWindowViewModel.swift`, `OtosKit/Views/MediaAssetTilePresentation.swift`, `OtosKit/Views/ShownFileSwitch.swift`, `OtosKit/OtosApp.swift`, `OtosKit/Views/InfoPaneView.swift`, `OtosKit/ContentView.swift`
 
 - **APP-077** A still's Info pane shall open with Description (ADR 0053, DES-088), above People. [verified]

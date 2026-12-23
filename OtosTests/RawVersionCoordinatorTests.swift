@@ -33,6 +33,29 @@ struct RawVersionCoordinatorTests {
         await library.close()
     }
 
+    // Validates: APP-119
+    /// The queue says which RAWs wait for a conversion: both asked for while they wait, and
+    /// none once both are converted. A request that converts nothing is not waiting.
+    @Test func theQueueSaysWhichRawsWaitForTheirConversion() async throws {
+        let library = try await Library.make(["a/DSC1.ARW", "a/DSC1.JPG", "a/DSC2.ARW", "a/DSC3.ARW", "a/DSC3.JPG"])
+        let first = library.id("a/DSC1.ARW"), second = library.id("a/DSC2.ARW"), kept = library.id("a/DSC3.ARW")
+        try await library.request([first, second], .init(converts: .heif, keeps: .all))
+        try await library.request([kept], .init(converts: nil, keeps: .processed))
+        await library.coordinator.start()
+        var reported: [Set<MediaAssetID>] = []
+        for await event in library.coordinator.events {
+            guard case let .waiting(raws) = event else { continue }
+            reported.append(raws)
+            if raws.isEmpty {
+                break
+            }
+        }
+        #expect(reported.first == [first, second])
+        #expect(reported.last == [])
+        #expect(reported.allSatisfy { !$0.contains(kept) })
+        await library.close()
+    }
+
     // Validates: MED-007
     /// A photo that could not be converted keeps every version, and the outcome says which.
     @Test func aFailedConversionKeepsEveryVersion() async throws {

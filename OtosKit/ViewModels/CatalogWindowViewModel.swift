@@ -336,6 +336,8 @@ final class CatalogWindowViewModel {
     var rawVersionSheet: RawVersionSheet?
     /// RAWs being converted, for the status bar; nil when none is.
     var rawVersionProgress: RawVersionCoordinator.Progress?
+    /// The RAWs waiting in the conversion queue, whose tiles carry the waiting mark (APP-119).
+    var rawConversionsWaiting: Set<MediaAssetID> = []
     /// Photos the queue left as they are, for the alert.
     var rawVersionReport: RawVersionReport?
     @ObservationIgnored let rawVersionStream: AsyncStream<RawVersionIntent>

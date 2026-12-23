@@ -218,6 +218,8 @@ extension CatalogWindowViewModel {
             if rawVersionProgress != progress {
                 rawVersionProgress = progress
             }
+        case let .waiting(raws):
+            rawConversionsWaiting = raws
         case let .letGo(batch, ids):
             adoptLetGo(ids, behind: batch)
         case let .finished(outcome):

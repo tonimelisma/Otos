@@ -23,6 +23,8 @@ nonisolated enum TileBadgeContent: Equatable {
     case durationText(String)
     case filmIcon
     case rawLabel
+    /// The shot's RAW waits in the conversion queue (APP-119).
+    case conversionWaiting
     /// A stack's badge (DES-116): a member's own file type on an expanded pair, the number of
     /// photos on a burst. A collapsed pair is one photo and has none. It is the stack's
     /// expand-and-collapse control.
@@ -36,6 +38,11 @@ nonisolated struct TileStackPresentation: Equatable {
     var badgeLabel: String?
     var onBand = false
     var isKey = false
+    /// The tile stands for a collapsed pair or shutter press: one photo of several files, which
+    /// carries no file's kind, so a RAW shown for it is not marked as standing alone.
+    var standsForSeveralFiles = false
+    /// The shot's RAW waits for its conversion (APP-119): the tile carries the waiting mark.
+    var waitsForConversion = false
     /// What VoiceOver says for the badge: the label, except a burst's count, which the
     /// suffix says in words.
     var spokenBadge: String?
@@ -46,10 +53,22 @@ nonisolated struct TileStackPresentation: Equatable {
 
     /// The stack presentation `stacks` gives the tile showing `id`. A collapsed burst wins
     /// over the pair its shown frame is, since the tile stands for the whole burst; on an
-    /// expanded burst's band, a frame that is a pair shows the pair's own badge.
-    static func of(_ id: MediaAssetID, in stacks: CatalogGridStacks) -> TileStackPresentation {
-        guard let tile = stacks.tiles[id] else { return .none }
+    /// expanded burst's band, a frame that is a pair shows the pair's own badge. The tile waits
+    /// for a conversion when its file, or a file of the pair or shutter press it stands for, is
+    /// among `waitingConversions`.
+    static func of(
+        _ id: MediaAssetID, in stacks: CatalogGridStacks, waitingConversions: Set<MediaAssetID> = []
+    ) -> TileStackPresentation {
+        guard let tile = stacks.tiles[id] else {
+            var presentation = TileStackPresentation.none
+            presentation.waitsForConversion = waitingConversions.contains(id)
+            return presentation
+        }
         var presentation = TileStackPresentation()
+        if !waitingConversions.isEmpty {
+            let files = tile.collapsed.map { $0.id.kind == .burst ? [id] : $0.members } ?? [id]
+            presentation.waitsForConversion = files.contains(where: waitingConversions.contains)
+        }
         presentation.onBand = tile.expanded != nil
         if let collapsed = tile.collapsed {
             switch collapsed.id.kind {
@@ -57,7 +76,7 @@ nonisolated struct TileStackPresentation: Equatable {
                 // A RAW and its processed file, or a shutter press's files, are one photo,
                 // unmarked, as Lightroom shows a pair; Info's and the edit panel's switch tell
                 // the files apart (DES-117).
-                break
+                presentation.standsForSeveralFiles = true
             case .burst:
                 presentation.badgeLabel = collapsed.label
                 presentation.accessibilitySuffix = ", burst of \(collapsed.photos.count) photos"
@@ -249,6 +268,12 @@ nonisolated enum MediaAssetTilePresentation {
         if let label = stack.badgeLabel {
             return .stackLabel(label)
         }
+        if stack.waitsForConversion {
+            return .conversionWaiting
+        }
+        if stack.standsForSeveralFiles {
+            return .none
+        }
         switch detail.bestKind {
         case .video:
             if let text = formattedDuration ?? videoBadgeText(detail) {
@@ -282,6 +307,8 @@ nonisolated enum MediaAssetTilePresentation {
             case let .durationText(text): "\(name), video, \(text)"
             case .filmIcon: "\(name), video"
             case .rawLabel: "\(name), RAW image"
+            case .conversionWaiting:
+                "\(name), \(detail.bestKind == .raw ? "RAW image" : "image"), waiting to be converted"
             case .stackLabel: stack.spokenBadge.map { "\(name), \($0)" } ?? name
             case .none:
                 switch detail.bestKind {
@@ -341,6 +368,20 @@ nonisolated enum MediaAssetTilePresentation {
 
     @MainActor
     private static var placeholderIconCache: [String: NSImage?] = [:]
+
+    /// The kind badge's glyph for `content`: the film on a video without a length, the
+    /// hourglass on a shot waiting for its conversion (APP-119); nil for a text badge.
+    @MainActor
+    static func badgeIcon(for content: TileBadgeContent) -> NSImage? {
+        switch content {
+        case .filmIcon: placeholderIcon(for: .video)
+        case .conversionWaiting: conversionWaitingIcon
+        case .durationText, .rawLabel, .stackLabel, .none: nil
+        }
+    }
+
+    @MainActor
+    private static let conversionWaitingIcon = NSImage(systemSymbolName: "hourglass", accessibilityDescription: nil)
 
     /// The selection outline's width, on a grid tile and on Compare's active pane alike
     /// (DES-061): one mark for "this is what the commands act on".
