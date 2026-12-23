@@ -36,8 +36,9 @@ import OSLog
 /// again. A pass takes `reads` as a value and keeps the reads it built from only when it
 /// publishes, so a failed or cancelled pass leaves the last answers standing.
 ///
-/// A scope the user returns to paints from what it last showed. All Media's order and
-/// collapse are held while the user is elsewhere, beside the last other scope's
+/// A scope the user returns to paints from what it last showed. The order and collapse of the
+/// scope a return to the library lands on — All Media, or the one library when there is one —
+/// are held while the user is elsewhere, beside the last other scope's
 /// (`CatalogProjectionReads.Slot`). The first pass of an intent answers every read it holds an
 /// answer for from that answer, even when a fact it depends on moved since
 /// (`answerFromHeld`); when one had moved, it publishes that window, covers nothing, and the
@@ -259,7 +260,7 @@ actor CatalogProjection {
     private var heldAssetIDs: CatalogProjectionHeldIDs {
         var held = CatalogProjectionHeldIDs()
         held.add("window", lastPublishedState.map { [$0.mediaGrid.orderedAssetIDs] } ?? [])
-        for slot in [CatalogProjectionReads.Slot.allMedia, .other] {
+        for slot in [CatalogProjectionReads.Slot.home, .other] {
             held.add("order.\(slot)", reads.orders[slot].map { [$0.answer.ids] } ?? [])
             for searched in [false, true] {
                 let collapse = reads.collapses.first { $0.key.slot == slot && $0.key.searched == searched }?.value
@@ -428,7 +429,7 @@ actor CatalogProjection {
         guard let built = lastBuiltState, built.queryGeneration == queryRequest.generation else {
             return
         }
-        let slot = CatalogProjectionReads.CollapseKey(built.queryDescriptor)
+        let slot = reads.collapseKey(built.queryDescriptor)
         guard let held = reads.collapses[slot],
               let expanded = Self.expanding(built, held: held, to: queryRequest.expandedStacks)
         else {
@@ -1454,7 +1455,7 @@ private extension CatalogProjection {
         // the user asked meanwhile: an expansion was shown while this pass read, and a
         // publication of the collapse it started from would take it back for a pass.
         var window = completed.state
-        let collapseSlot = CatalogProjectionReads.CollapseKey(window.queryDescriptor)
+        let collapseSlot = passReads.collapseKey(window.queryDescriptor)
         if queryRequest.generation == selectedRequest.generation,
            queryRequest.expandedStacks != selectedRequest.expandedStacks,
            let held = passReads.collapses[collapseSlot],

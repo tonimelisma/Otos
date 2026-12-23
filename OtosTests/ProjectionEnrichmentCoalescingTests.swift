@@ -478,6 +478,32 @@ struct ProjectionEnrichmentCoalescingTests {
     }
 
     // Validates: ARC-019
+    /// With one fixed library the sidebar shows no All Media, so the library is where every
+    /// return lands: its order is held while the user is in another scope that reads its own,
+    /// and returning to it with no fact moved reads nothing and shows what it showed.
+    @Test func aReturnToTheOneLibraryReadsNothing() async throws {
+        let window = try await settledWindow()
+        defer { window.recording.cancel() }
+        let library = try #require(await window.recorder.snapshot().last?.resolvedSidebarSelection)
+        await window.projection.updateSidebarSelection(.places)
+        _ = await window.recorder.waitForValues { $0.last?.resolvedSidebarSelection == .places }
+        try await waitForProjectionQuiescence(window.projection)
+        let before = await window.reads
+        let published = await window.recorder.count()
+
+        await window.projection.updateSidebarSelection(library)
+        _ = await window.recorder.waitForValues { $0.last?.resolvedSidebarSelection == library }
+        let recorded = try await waitForProjectionQuiescence(window.projection, recordedBy: window.recorder)
+
+        let returns = recorded.dropFirst(published)
+            .drop { $0.resolvedSidebarSelection != library }
+        #expect(!returns.isEmpty && returns.allSatisfy { $0.mediaGrid.orderedAssetIDs == window.ids })
+        let after = await window.reads
+        #expect(after.order == before.order, "before=\(before) after=\(after)")
+        await window.store.shutdown()
+    }
+
+    // Validates: ARC-019
     /// ARC-018: a return to a scope whose facts moved while the user was elsewhere paints what
     /// it last showed at once, without a read, and the pass after it reads the moved row again
     /// and republishes: a capture date moved in the library reorders All Media only in
