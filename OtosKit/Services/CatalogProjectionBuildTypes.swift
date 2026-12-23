@@ -212,19 +212,38 @@ nonisolated struct CatalogProjectionReads: Sendable {
         let revisions: CatalogFactRevisions
     }
 
-    /// Where a scope's order and collapse are held. All Media, the scope a return to the
-    /// library lands on, keeps its own answers while the user is anywhere else; every other
-    /// scope shares one slot, the last one read. So at most two orders and two unsearched
-    /// collapses are held: All Media's (at owner scale about 165,000 IDs, some 20 MB with its
-    /// collapse, most of it shared with the published window while All Media is shown) and one
-    /// more; a slot also holds its last search's collapse, as large as the search's matches.
+    /// Where a scope's order and collapse are held. The scope a return to the library lands
+    /// on (`home`) keeps its own answers while the user is anywhere else; every other scope
+    /// shares one slot, the last one read. So at most two orders and two unsearched collapses
+    /// are held: home's (at owner scale about 165,000 IDs, some 20 MB with its collapse, most of
+    /// it shared with the published window while it is shown) and one more; a slot also holds
+    /// its last search's collapse, as large as the search's matches.
     enum Slot: Hashable, Sendable {
-        case allMedia
+        case home
         case other
+    }
 
-        init(_ scope: SidebarSelection) {
-            self = scope == .allMedia ? .allMedia : .other
-        }
+    /// The scope a return to the library lands on, which keeps its own slot: the one library
+    /// itself when there is one, else All Media (`SidebarSelectionPolicy.wholeLibraryScope`).
+    /// Each build sets it from the libraries it builds with (`homed(_:)`); an answer held for
+    /// an earlier home answers no other scope, because each is held with its descriptor.
+    private(set) var home: SidebarSelection = .allMedia
+
+    /// These reads with `home` as the scope a return lands on.
+    func homed(_ home: SidebarSelection) -> CatalogProjectionReads {
+        var reads = self
+        reads.home = home
+        return reads
+    }
+
+    /// The slot `scope`'s answers are held in.
+    func slot(_ scope: SidebarSelection) -> Slot {
+        scope == home ? .home : .other
+    }
+
+    /// Where the collapse of `descriptor`'s order is held.
+    func collapseKey(_ descriptor: CatalogQueryDescriptor) -> CollapseKey {
+        CollapseKey(slot: slot(descriptor.scope), searched: descriptor.effectiveSearch != nil)
     }
 
     /// The last order read in each slot.
@@ -239,11 +258,6 @@ nonisolated struct CatalogProjectionReads: Sendable {
     struct CollapseKey: Hashable, Sendable {
         let slot: Slot
         let searched: Bool
-
-        init(_ descriptor: CatalogQueryDescriptor) {
-            slot = Slot(descriptor.scope)
-            searched = descriptor.effectiveSearch != nil
-        }
     }
 
     var stacks: Stacks?
@@ -281,7 +295,7 @@ nonisolated struct CatalogProjectionReads: Sendable {
         for descriptor: CatalogQueryDescriptor,
         availableLibraryPaths paths: Set<LibraryRootPath>
     ) -> Order? {
-        guard let order = orders[Slot(descriptor.scope)], order.descriptor.unsearched == descriptor.unsearched,
+        guard let order = orders[slot(descriptor.scope)], order.descriptor.unsearched == descriptor.unsearched,
               order.availableLibraryPaths == paths
         else {
             return nil

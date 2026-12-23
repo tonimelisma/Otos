@@ -29,12 +29,13 @@ extension CatalogProjection {
         store: CatalogStore,
         libraries unsortedLibraries: [CatalogLibraryState],
         request: CatalogQueryRequest,
-        reads previous: CatalogProjectionReads,
+        reads previousReads: CatalogProjectionReads,
         changes: CatalogChangeLog = CatalogChangeLog(),
         answerFromHeld: Bool = false
     ) async throws -> CatalogProjectionBuild {
         let revisions = changes.revisions
         let allRoots = CatalogWindowPolicy.sortLibraries(unsortedLibraries)
+        let previous = previousReads.homed(SidebarSelectionPolicy.wholeLibraryScope(libraries: allRoots))
         var reads = previous
         var reuse = CatalogProjectionReuse()
         let selection = request.descriptor.scope
@@ -143,7 +144,7 @@ extension CatalogProjection {
             ordered = patched.answer
             orderQueryMs = patched.ms
             reuse.keyed = true
-            reads.orders[CatalogProjectionReads.Slot(resolvedDescriptor.scope)] = CatalogProjectionReads.Order(
+            reads.orders[reads.slot(resolvedDescriptor.scope)] = CatalogProjectionReads.Order(
                 descriptor: resolvedDescriptor,
                 availableLibraryPaths: availableLibraryPaths,
                 revisions: revisions,
@@ -165,7 +166,7 @@ extension CatalogProjection {
                 read, of: previous.heldOrder(for: resolvedDescriptor, availableLibraryPaths: availableLibraryPaths)?.answer
             )
             orderQueryMs = DiagnosticsTiming.milliseconds(since: orderStart)
-            reads.orders[CatalogProjectionReads.Slot(resolvedDescriptor.scope)] = CatalogProjectionReads.Order(
+            reads.orders[reads.slot(resolvedDescriptor.scope)] = CatalogProjectionReads.Order(
                 descriptor: resolvedDescriptor,
                 availableLibraryPaths: availableLibraryPaths,
                 revisions: revisions,
@@ -239,7 +240,7 @@ extension CatalogProjection {
             }
         }
         let collapseStart = ContinuousClock.now
-        let collapseSlot = CatalogProjectionReads.CollapseKey(resolvedDescriptor)
+        let collapseSlot = reads.collapseKey(resolvedDescriptor)
         let collapsed = await Self.collapsed(
             unsearched, stacks: ordered.stacks, expanded: request.expandedStacks, last: previous.collapses[collapseSlot]
         )

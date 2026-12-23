@@ -570,11 +570,16 @@ still it could pair with, so an Immich asset alone in its folder moves its date 
 stack read.
 
 A scope the user returns to paints from what it last showed. The reads are held per
-scope slot (`CatalogProjectionReads.Slot`): All Media, where every return to the library
-lands, keeps its order and collapse while the user is anywhere else, and every other scope
-shares one slot, the last read — so at most two orders and two collapses are held, about
-20 MB at owner scale for All Media's, most of it shared with the published window while All
-Media is shown. The first pass of an intent (`answerFromHeld`)
+scope slot (`CatalogProjectionReads.Slot`): the scope every return to the library lands on
+keeps its order and collapse while the user is anywhere else — All Media, or the one library
+itself when there is only one, since All Media is then no sidebar row
+(`SidebarSelectionPolicy.wholeLibraryScope`) — and every other scope shares one slot, the
+last read. So at most two orders and two collapses are held, about 20 MB at owner scale for
+the home scope's, most of it shared with the published window while it is shown. Holding All
+Media's alone missed every return of a one-library user: on the reference library, one
+library of 160,002 items, a return from four other scopes read every row again and painted
+after 333–596 ms against the 0.3 s target
+(`docs/research/2026-12-22-a-return-to-the-library.md`). The first pass of an intent (`answerFromHeld`)
 answers every read it holds an answer for from that answer, even when a fact the answer
 depends on moved since; when one had moved it publishes that window, logs
 `op=projection.publish phase=held`, covers nothing, and the next pass reads again whatever
@@ -585,7 +590,9 @@ capture dates, digests and stacks in the background, a return to All Media re-re
 164,747-row order and every stack candidate and painted after 12.1 s
 (`docs/research/2026-11-15-scope-returns-and-superseded-builds.md`). Rejected: holding every
 scope's answers (memory in proportion to the scopes visited, for returns that rarely leave
-the default scope), and narrowing the facts a background write names further (it shortens
+the default scope); holding each library's beside All Media's (a return to one library of
+several would paint at once, for a second copy of every order held, which the window's memory
+test bounds: `WindowMemoryTests`), and narrowing the facts a background write names further (it shortens
 how often a return reads, never the read itself, and a busy machine makes the read seconds).
 
 A failed Store read is not a fact. A pass whose build throws publishes nothing,

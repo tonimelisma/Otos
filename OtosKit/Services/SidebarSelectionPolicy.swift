@@ -43,6 +43,12 @@ nonisolated enum SidebarSelectionPolicy {
         if let removable = mostRecentlyAttachedConnectedSource(in: removableSources) {
             return .library(removable.path)
         }
+        return wholeLibraryScope(libraries: libraries)
+    }
+
+    /// The scope that browses every fixed library, where a return to the library lands: the
+    /// one library itself when there is one (All Media is then no row), else All Media.
+    static func wholeLibraryScope(libraries: [CatalogLibraryState]) -> SidebarSelection {
         let fixed = fixedLibraries(in: libraries)
         if fixed.count == 1, let library = fixed.first {
             return .library(library.path)
