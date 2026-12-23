@@ -19,17 +19,15 @@
     @Suite(.testScope, .serialized)
     struct CatalogMigrationCostTests {
         /// The newest migration, and the statements that put a catalog it migrated back to the
-        /// schema before it: v97 adds two columns, two indexes and three tables, so they go, and its record.
-        static let newest = CatalogSchema.rawConversionMigrationIdentifier
+        /// schema before it: v99 renames the RAW version requests to wishes with a paused column,
+        /// and gives each import's row its trash batch, so they go back, and its record.
+        static let newest = CatalogSchema.rawVersionWishMigrationIdentifier
 
         static func schemaBeforeNewest() throws -> [String] {
             [
-                "DROP TABLE import_version_let_go",
-                "DROP TABLE raw_version_request",
-                "DROP TABLE raw_version_import",
-                "DROP INDEX idx_media_asset_raw_conversion",
-                "ALTER TABLE media_asset DROP COLUMN converted_recipe_json",
-                "ALTER TABLE media_asset DROP COLUMN is_raw_conversion",
+                "ALTER TABLE raw_version_wish DROP COLUMN paused",
+                "ALTER TABLE raw_version_wish RENAME TO raw_version_request",
+                "ALTER TABLE raw_version_import DROP COLUMN trash_batch_unix_ms",
                 "DELETE FROM grdb_migrations WHERE identifier = '\(newest)'",
             ]
         }
