@@ -18,7 +18,7 @@ struct ImportBarPresentationTests {
         batchID: ImportBatchID? = nil,
         copiedJustNow: Int? = nil,
         isFullyClean: Bool? = nil,
-        incompleteItems: [MediaAssetID] = [],
+        incompleteItems: [ImportIncompleteItem] = [],
         eraseOutcome: EraseOutcome? = nil,
         sourceKind: LibraryRootKind = .removableVolume,
         sessionPreferences: ImportPreferences = .default,
@@ -641,7 +641,10 @@ struct ImportBarPresentationTests {
                 summary: Self.totals(copyCount: 42, skipCount: 0),
                 skippedForeignCount: 1,
                 failedCount: 1,
-                incompleteItems: [failedID, foreignID]
+                incompleteItems: [
+                    ImportIncompleteItem(id: failedID, reason: .notWritten),
+                    ImportIncompleteItem(id: foreignID, reason: .nameTaken),
+                ]
             ),
             copiedJustNow: 40
         ))
@@ -672,7 +675,7 @@ struct ImportBarPresentationTests {
                 importRequested: clicked,
                 copiedJustNow: 41,
                 isFullyClean: false,
-                incompleteItems: [failedID],
+                incompleteItems: [ImportIncompleteItem(id: failedID, reason: .unexplained)],
                 plannedCount: 42
             ))
         }
@@ -687,6 +690,38 @@ struct ImportBarPresentationTests {
         #expect(offered.primaryEnabled)
         #expect(!drawn(left: 1, clicked: true).primaryEnabled)
         #expect(drawn(left: 0).primaryAction == .none)
+    }
+
+    // Validates: APP-029
+    /// The bar says why the items did not copy when the run knows and they share the reason;
+    /// different reasons, or one nobody knows, are never guessed at.
+    @Test(arguments: [
+        (.notRead, "1 item couldn’t be read from the card", "2 items couldn’t be read from the card"),
+        (.notWritten, "1 item couldn’t be written to Summer Photos", "2 items couldn’t be written to Summer Photos"),
+        (.changed, "1 item changed on the card during the import", "2 items changed on the card during the import"),
+        (.missing, "1 item is no longer on the card", "2 items are no longer on the card"),
+        (.companionNotCopied, "1 item is missing its sidecar file", "2 items are missing their sidecar files"),
+        (.nameTaken, "1 item’s name is already taken in Summer Photos", "2 items’ names are already taken in Summer Photos"),
+        (.unexplained, "1 item couldn’t be copied", "2 items couldn’t be copied"),
+    ] as [(ImportIncompleteItem.Reason, String, String)])
+    func anIncompleteImportSaysWhy(reason: ImportIncompleteItem.Reason, one: String, two: String) {
+        func clause(_ reasons: [ImportIncompleteItem.Reason]) -> String? {
+            let items = reasons.enumerated().map { index, reason in
+                ImportIncompleteItem(
+                    id: MediaAssetID(libraryRootPath: Self.source, relativePath: MediaRelativePath(rawValue: "\(index).jpg")),
+                    reason: reason
+                )
+            }
+            let drawn = Self.map(Self.presentation(
+                state: .completed(summary: Self.totals(copyCount: 42), failedCount: items.count, incompleteItems: items),
+                copiedJustNow: 42 - items.count
+            ))
+            guard case let .attention(clause, _, itemIDs) = drawn.secondaryLine else { return nil }
+            #expect(itemIDs == items.map(\.id))
+            return clause
+        }
+        #expect(clause([reason]) == one)
+        #expect(clause([reason, reason]) == two)
     }
 
     @Test func doneNotFullyCleanWithNoIncompleteItemsFallsBackWithoutReveal() {

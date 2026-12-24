@@ -238,12 +238,15 @@ final class DeviceStagingRegistry {
                 return .completed
             case .cancelled:
                 return .cancelled
-            case let .failed(code):
-                return .failed(code == ENOSPC ? .outOfSpace : .other("copyfile errno=\(code)"))
+            case let .failed(code, _):
+                return .failed(code == ENOSPC ? .outOfSpace : .other("copyfile errno=\(code.map { "\($0)" } ?? "none")"))
             }
         }
         do {
-            try await session.download(relativePath: relativePath, to: destinationTempURL)
+            // The camera writes the file itself, for as long as it takes, into the library.
+            try await CoordinatedWrite.hold(destinationTempURL) {
+                try await session.download(relativePath: relativePath, to: destinationTempURL)
+            }
             return .completed
         } catch {
             return .failed(CameraByteFailure(error))

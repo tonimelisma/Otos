@@ -690,7 +690,7 @@ struct ImportSessionMachineTests {
         let failed = MediaAssetID(libraryRootPath: Self.card, relativePath: MediaRelativePath(rawValue: "IMG_1.JPG"))
         let settled = machine.handle(.executionFinished(
             run.batch,
-            .completed(.tally(published: 1), incompleteItems: leftSomethingBehind ? [failed] : [], erase: nil)
+            .completed(.tally(published: 1), incompleteItems: leftSomethingBehind ? [ImportIncompleteItem(id: failed, reason: .unexplained)] : [], erase: nil)
         ))
         let rebuild = try #require(Self.builds(in: settled).first)
         _ = machine.handle(.buildFinished(rebuild.id, Self.builtPlan(for: rebuild)))
@@ -713,7 +713,7 @@ struct ImportSessionMachineTests {
         let failed = MediaAssetID(libraryRootPath: Self.card, relativePath: MediaRelativePath(rawValue: "IMG_1.JPG"))
         let settled = machine.handle(.executionFinished(
             run.batch,
-            .completed(.tally(published: 1), incompleteItems: [failed], erase: nil)
+            .completed(.tally(published: 1), incompleteItems: [ImportIncompleteItem(id: failed, reason: .unexplained)], erase: nil)
         ))
         let forA = try #require(Self.builds(in: settled).first)
         _ = machine.handle(.destinationPicked(Self.libraryB, source: Self.card))

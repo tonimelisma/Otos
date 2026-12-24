@@ -789,6 +789,25 @@ nonisolated struct RootPlanningChange: Equatable, Sendable {
     }
 }
 
+/// A card item a run started that did not land whole, and why (`import-bar.md` state F).
+nonisolated struct ImportIncompleteItem: Equatable, Sendable {
+    /// Only what the run knows: a failure nothing explains is `unexplained`, never a guess.
+    enum Reason: Equatable, Sendable {
+        case notRead
+        case notWritten
+        case changed
+        case missing
+        case companionNotCopied
+        /// Another file already has the item's name in the library.
+        case nameTaken
+        case unexplained
+    }
+
+    /// The item on the card, never the copy that did not land.
+    let id: MediaAssetID
+    let reason: Reason
+}
+
 /// Per-source import lifecycle published to the footer (ARC-047).
 nonisolated enum MediaOperationSourceState: Equatable, Sendable {
     case inventory
@@ -805,7 +824,7 @@ nonisolated enum MediaOperationSourceState: Equatable, Sendable {
         summary: MediaOperationPlanTotals,
         skippedForeignCount: Int = 0,
         failedCount: Int = 0,
-        incompleteItems: [MediaAssetID] = []
+        incompleteItems: [ImportIncompleteItem] = []
     )
     /// A run the user started ended in failure (`import-bar.md` state G,
     /// "Couldn't finish the import").
@@ -938,7 +957,7 @@ nonisolated struct MediaOperationSourcePresentation: Equatable, Sendable, Identi
     /// entries (never attempted; state D) are a separate population with their
     /// own reason and are not included here. Persists across the
     /// post-settlement re-plan alongside `copiedJustNow`/`isFullyClean`.
-    let incompleteItems: [MediaAssetID]
+    let incompleteItems: [ImportIncompleteItem]
     let eraseOutcome: EraseOutcome?
 
     init(
@@ -957,7 +976,7 @@ nonisolated struct MediaOperationSourcePresentation: Equatable, Sendable, Identi
         plannedCount: Int?,
         destinationAvailableBytes: Int64? = nil,
         sessionPreferences: ImportPreferences,
-        incompleteItems: [MediaAssetID],
+        incompleteItems: [ImportIncompleteItem],
         eraseOutcome: EraseOutcome? = nil
     ) {
         self.sourcePath = sourcePath
