@@ -56,6 +56,42 @@ struct RawVersionCoordinatorTests {
         await library.close()
     }
 
+    // Validates: ENR-033, MED-008
+    /// No description may start from the first RAW's develop to the last one's, the change from
+    /// one to the next included, and one may again once they are converted or paused.
+    @Test func descriptionsWaitWhileRAWsAreConverted() async throws {
+        let room = BackgroundRoom()
+        let duringConversions = Mutex<[BackgroundHold?]>([])
+        let changes = Mutex(0)
+        let observation = room.observe { changes.withLock { $0 += 1 } }
+        let library = try await Library.make(["a/DSC1.ARW", "a/DSC2.ARW", "a/DSC3.ARW", "a/DSC4.ARW", "a/DSC5.ARW"], room: room) {
+            let hold = room.hold(for: .description)
+            duringConversions.withLock { $0.append(hold) }
+            try await Library.still($0, $1, $2, $3)
+        }
+        #expect(room.hold(for: .description) == nil)
+        let outcome = try await library.run((1 ... 5).map { library.id("a/DSC\($0).ARW") }, .init(converts: .heif, keeps: .all))
+        #expect(outcome.converted == 5)
+        #expect(duringConversions.withLock { $0 } == Array(repeating: .rawConversion, count: 5))
+        try await waitUntil { room.hold(for: .description) == nil }
+        #expect(changes.withLock { $0 } == 2, "held once and let go once, never between two RAWs")
+        observation.end()
+        await library.close()
+    }
+
+    // Validates: ENR-033
+    /// Letting go of versions develops nothing, so no description waits for it.
+    @Test func lettingGoOfVersionsHoldsNoDescription() async throws {
+        let room = BackgroundRoom()
+        let changes = Mutex(0)
+        let observation = room.observe { changes.withLock { $0 += 1 } }
+        let library = try await Library.make(["a/DSC1.ARW", "a/DSC1.JPG"], room: room)
+        _ = try await library.run([library.id("a/DSC1.ARW")], .init(converts: nil, keeps: .processed))
+        #expect(changes.withLock { $0 } == 0)
+        observation.end()
+        await library.close()
+    }
+
     // Validates: MED-007
     /// A photo that could not be converted keeps every version, and the outcome says which.
     @Test func aFailedConversionKeepsEveryVersion() async throws {
@@ -311,7 +347,7 @@ private struct Library {
     let databaseURL: URL
 
     static func make(
-        _ files: [String], convert: @escaping RawVersionCoordinator.Converter = Library.still
+        _ files: [String], room: BackgroundRoom = BackgroundRoom(), convert: @escaping RawVersionCoordinator.Converter = Library.still
     ) async throws -> Library {
         let directory = try makeTestDirectory()
         let folder = directory.appending(path: "Pictures", directoryHint: .isDirectory)
@@ -331,6 +367,7 @@ private struct Library {
             volumeCapacity: ampleVolumeCapacity,
             convert: convert,
             readAuto: { _ in nil },
+            room: room,
             trashKick: {}
         )
         return try Library(

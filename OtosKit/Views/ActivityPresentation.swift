@@ -319,6 +319,7 @@ nonisolated struct ActivityPresentation: Equatable, Sendable {
         case .memoryWarning, .memoryCritical: "Paused while memory is low."
         case .thermal: "Paused while the Mac cools down."
         case .lowPower: "Paused in Low Power Mode."
+        case .rawConversion: "Paused while RAW photos are converted."
         }
     }
 

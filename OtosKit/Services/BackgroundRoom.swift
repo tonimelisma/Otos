@@ -1,8 +1,8 @@
 import Foundation
 import Synchronization
 
-/// What the machine reports about room for heavy background work: every field is a fact a
-/// platform source reports, never a guess from time.
+/// What says whether the machine has room for heavy background work: every field is a fact, a
+/// platform source's or, for `convertsRAWs`, the converter's own, never a guess from time.
 nonisolated struct MachineConditions: Equatable, Sendable {
     /// The machine's memory-pressure level: the kernel's current level when the room reads
     /// it (`MemoryPressureReader`), else the memory-pressure source's last report.
@@ -29,6 +29,9 @@ nonisolated struct MachineConditions: Equatable, Sendable {
     var thermal: ProcessInfo.ThermalState
     /// `ProcessInfo.isLowPowerModeEnabled`.
     var lowPower: Bool
+    /// RAWs the person asked for are being converted (`RawVersionCoordinator`): their develops
+    /// need the GPU the system language model runs on.
+    var convertsRAWs = false
 
     /// A machine with room for everything: what an owner a test makes alone runs under.
     static let roomy = MachineConditions(memory: .normal, thermal: .nominal, lowPower: false)
@@ -44,6 +47,8 @@ nonisolated struct MachineConditions: Equatable, Sendable {
     ///   over and over.
     /// - A `serious` or `critical` thermal state holds every kind: the system is throttling.
     /// - Low Power Mode holds every kind: the person asked the Mac to spend less.
+    /// - RAWs being converted hold a description: a develop beside the system language model takes
+    ///   about 1.4 times as long, and the person waits for the conversions.
     func hold(for work: BackgroundWork) -> BackgroundHold? {
         switch memory {
         case .critical: return .memoryCritical
@@ -56,11 +61,17 @@ nonisolated struct MachineConditions: Equatable, Sendable {
         if lowPower {
             return .lowPower
         }
+        if convertsRAWs, work == .description {
+            return .rawConversion
+        }
         return nil
     }
 
     var logFields: [String: String] {
-        ["memory": memory.rawValue, "thermal": SystemPressure.thermalName(thermal), "lowPower": "\(lowPower)"]
+        [
+            "memory": memory.rawValue, "thermal": SystemPressure.thermalName(thermal), "lowPower": "\(lowPower)",
+            "convertsRAWs": "\(convertsRAWs)",
+        ]
     }
 }
 
@@ -86,6 +97,7 @@ nonisolated enum BackgroundHold: String, Sendable {
     case memoryCritical
     case thermal
     case lowPower
+    case rawConversion
 }
 
 /// Where the room reads the kernel's memory-pressure level, and when it looks again while the
@@ -124,8 +136,9 @@ nonisolated enum MemoryPressureRead: String, Sendable {
 /// Background room guide (ADR 0057)
 ///
 /// The one owner of whether heavy background work may start now. It holds the machine's
-/// conditions (`MachineConditions`: memory pressure, thermal state, Low Power Mode) and answers, for each kind of work (`BackgroundWork`), whether
-/// it is held and why (`MachineConditions.hold(for:)`). How many of a kind run at once stays
+/// conditions (`MachineConditions`: memory pressure, thermal state, Low Power Mode, and whether
+/// RAWs are being converted) and answers, for each kind of work (`BackgroundWork`), whether it is
+/// held and why (`MachineConditions.hold(for:)`). How many of a kind run at once stays
 /// its owner's (one description, one text-reading helper, the materializer's per-root and
 /// byte caps, one heavy load); the room decides only whether any new one starts.
 ///

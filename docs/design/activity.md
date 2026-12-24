@@ -51,7 +51,7 @@ indicator at the trailing edge, level with the name:
 | Status | L3 | Bar | Trailing |
 | --- | --- | --- | --- |
 | Working | what is left, the downloads it waits on, then a source that is not available for some of its items | yes, while counted | none (the bar is its indicator); a small spinner only with nothing counted |
-| Paused | what is left, the machine condition (`Paused while memory is low.`, `Paused while the Mac cools down.`, `Paused in Low Power Mode.`), then what stops it | none | none |
+| Paused | what is left, the machine condition (`Paused while memory is low.`, `Paused while the Mac cools down.`, `Paused in Low Power Mode.`, `Paused while RAW photos are converted.`), then what stops it | none | none |
 | Waiting | what is left, then what stops it, or `Otos will try these again later.` when its items wait out their own failures | none | none |
 | Needs you | what is left, then what to do; an account's row carries `Open Settings…` | none | `exclamationmark.triangle`, orange |
 

@@ -256,6 +256,15 @@ How many text-reading helpers run:
    footprint peaked at 1,317 MB for a few seconds while its RAWs were developed beside a
    People pass, a duplicates build and description writing, and was 332 MB at the end; the
    heavy loads that waited, waited only for the kernel's warning (32 % available) to end.
+10. **Descriptions wait while RAWs are converted** (2026-12-23): a conversion is asked for by the
+   person, and its develop and the system language model share the GPU. Over 73 conversions of
+   an import, descriptions ran 604 of 664 s; a full-size develop beside them took 6.3 s at the
+   median, against 4.5 s for the six with next to none beside them. `RawVersionCoordinator` tells
+   the room (`MachineConditions.convertsRAWs`) from the first RAW it works on to the last, not RAW
+   by RAW: a request started between two would run beside the next. Nothing is lost: descriptions
+   are owed and go on in the step that ends the conversions. Holding them only while a develop
+   runs was rejected for that gap, and lowering their priority because the framework offers none.
+   The cost: they also wait while a RAW is brought back from the cloud.
 
 ### The two memory-pressure sources
 

@@ -45,6 +45,19 @@ struct BackgroundRoomTests {
     }
 
     // Validates: ENR-033
+    /// While RAWs are converted a description waits, and nothing else does; what the platform
+    /// reports is named before it.
+    @Test func convertingRAWsHoldsADescriptionAlone() {
+        for work in BackgroundWork.allCases {
+            var converting = MachineConditions.roomy
+            converting.convertsRAWs = true
+            #expect(converting.hold(for: work) == (work == .description ? .rawConversion : nil))
+            converting.lowPower = true
+            #expect(converting.hold(for: work) == .lowPower)
+        }
+    }
+
+    // Validates: ENR-033
     /// At `warning` no waiter is let start; at `normal` each is let start once, and a second
     /// hold and opening admits nothing more.
     @Test func heldWaitersStartExactlyOnceWhenTheRoomOpens() async throws {
