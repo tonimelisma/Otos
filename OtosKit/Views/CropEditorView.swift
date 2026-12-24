@@ -63,6 +63,9 @@ struct CropEditorView: View {
             shiftHeld = keys.contains(.shift)
             commandHeld = keys.contains(.command)
         }
+        // SwiftUI leaves the pointer a view set when the view goes from under it, so a crop
+        // closed by a key would keep a handle's resize pointer until the pointer moved.
+        .onDisappear { NSCursor.arrow.set() }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Crop")
         .accessibilityValue(

@@ -531,6 +531,12 @@ extension CatalogWindowViewModel {
         }
     }
 
+    /// What the edit panel says about its photo's original (DES-100): the same transfer the
+    /// panes show, since the panel's open downloads through the same coordinator.
+    var editOriginal: EditOriginalState {
+        EditOriginalState(target: editSession.editTarget) { paneTransfers[$0] }
+    }
+
     // MARK: - Loupe video (prepared on focus, loupe only)
 
     /// The one implementation path for "make the focused video playable". `setFocus`

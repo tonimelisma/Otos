@@ -4,7 +4,8 @@ import SwiftUI
 /// press the loupe and the edit panel show and edit. One view for both surfaces, calling one
 /// intent (`CatalogWindowViewModel.showPhotoFile`). A pair's processed file comes first, as
 /// it is the pair's default; each segment is named by its file's own type (`JPG`, `HEIC`,
-/// `RAW`), numbered where files share one (`HEIC 1`, `HEIC 2`).
+/// `RAW`), or by who made it in a photo Otos converted (`Otos`, `Camera`, `RAW`), numbered
+/// where files share a name (`HEIC 1`, `HEIC 2`).
 struct ShownFileSwitch: View {
     let photo: PhotoStack
     let shown: MediaAssetID

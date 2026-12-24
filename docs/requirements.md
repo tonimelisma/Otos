@@ -1212,6 +1212,7 @@ Validates tag sits on a test that can fail.
   - Exposure shall run −5…+5 stops for every picture and keep its meaning in stops to both ends: a plain gain on an SDR still, the gain that keeps the white on the peak on an HDR picture (APP-111), the RAW pipeline's own exposure on a RAW.
   - When the target resolves, the photo shall be opened (a cloud-only original downloads at interactive priority) and its facts published; the controls shall act only once it is open.
   - How the open went shall be the target's state (opening, opened, failed).
+  - While the open waits on the original's download, the controls' tooltip and the histogram's well shall say `Downloading the original`, the well with the transfer's bar and what is left of it (DES-100), the same transfer the panes show (DES-086).
   - If the original cannot be made local or read, then the open shall fail: the controls stay disabled with the tooltip `Can’t read the original right now` and the histogram's well says the same (DES-100).
   - Whichever comes first shall resolve and open it again: the next target refresh for that photo, the next publication whose rows or roots changed (a file written again, a root that came back), or a change FSEvents reports at the original's own path or any folder above it (`OriginalPathWatch`: the file put back, its folder restored, its volume mounted again), which reopens an original that returns exactly as it was and so changes no row.
   - An original that was not local shall be looked at once more as soon as that watch is armed, so a return between the failed read and the watch is not missed.
@@ -1254,6 +1255,7 @@ Validates tag sits on a test that can fail.
   - Choosing an aspect shall fit the largest crop of that shape around the current center; Rotate Aspect shall turn it.
   - A constrained aspect shall be portrait or landscape as the opened photo's upright shape is, until Rotate Aspect chooses.
   - Done, Return, C, Escape (after a picker), leaving the loupe, another photo or hiding the panel shall end the tool.
+  - Ending the tool shall give the arrow pointer back at once, wherever the pointer is: a handle's resize pointer never outlives the handle.
   - With Custom, Shift during a handle drag shall keep the crop's shape.
   - While the tool is on, its canvas shall hold first responder and return it when the tool ends; arrow keys shall nudge the crop one frame pixel (ten with Shift) and a held key shall save one step on release.
   - Rotate Left (⌘[), Rotate Right (⌘]), Flip Horizontal and Flip Vertical shall save at once, with the crop turning or mirroring with the photo.
@@ -1549,7 +1551,7 @@ Validates tag sits on a test that can fail.
   - When the photo opens, the histogram shall count the saved edit rendered on the live lane, and after that each live render of the edit (never Show Original's render).
   - The histogram shall be counted off the main actor on a 256 px reduction into 64 bins per channel and published only for the current target and only when newer than the count shown.
   - Leaving the photo shall clear it.
-  - While the photo's original can't be read, the empty well shall say `Can’t read the original right now` (APP-046).
+  - While the photo's original is being downloaded, the empty well shall say so with its progress; while it can't be read, the well shall say `Can’t read the original right now` (APP-046).
   Example: Given a photo opened, a histogram is published; given its open failed, there is none until it opens again; given exposure −3, the published histogram's mean brightness falls below half; given the panel hidden, there is none.
   Implemented in: `OtosKit/Models/EditHistogram.swift`, `OtosKit/ViewModels/EditSession.swift`, `OtosKit/Views/EditHistogramView.swift`, `OtosKit/Views/EditPanelView.swift`
 
