@@ -861,5 +861,8 @@
   },
   {
     "migration": "v100_raw_preview_hdr"
+  },
+  {
+    "migration": "v101_vivid_preview_hdr"
   }
 ]

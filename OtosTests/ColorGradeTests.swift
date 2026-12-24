@@ -150,31 +150,25 @@ struct ColorGradeTests {
     }
 
     // Validates: APP-114, APP-116
-    /// A RAW with Vivid keeps the light its own curve puts above white and nothing more — the
-    /// camera's picture, at 1.22 times white — stored and live alike.
+    /// A RAW with Vivid shows the light it holds above white as any RAW does, stored and live
+    /// alike: a white half brightened a stop is brighter than Curve's White alone would put a
+    /// plain white, 1.22 times white, and the dark half is lifted by nothing.
     @Test func aVividRAWShowsItsOwnLightAboveWhite() async throws {
         let url = try makeTestDirectory().appending(path: "white.dng")
         try RAWFixtures.linearDNG(width: 300, height: 200) { x, _ in SIMD3(repeating: x < 150 ? 1 : 0.1) }.write(to: url)
-        func light(_ gain: GainMap?) throws -> (left: Float, right: Float) {
-            let gain = try #require(gain)
-            let size = (gain.width, gain.height)
-            func at(_ x: Int) -> Float {
-                exp2(Float(gain.pixels[gain.pixels.startIndex + size.1 / 2 * size.0 + x]) / 255 * log2(gain.headroom))
-            }
-            return (at(size.0 / 4), at(size.0 * 3 / 4))
-        }
-        let vivid = EditRecipe.neutral.vivid
+        var vivid = EditRecipe.neutral.vivid
+        vivid.exposure = 1
         let stored = try await ImageRenderer.background.render(url, longEdge: nil, recipe: vivid)
         let live = LiveEditRenderer()
         _ = try await live.open(url)
         for gain in try await [stored.gain, live.render(url, recipe: vivid).gain] {
-            let light = try light(gain)
-            #expect(abs(light.left - 1.2235) < 0.02 && abs(light.right - 1) < 0.01, "\(light)")
+            let gain = try #require(gain)
+            func light(_ x: Int) -> Float {
+                exp2(Float(gain.pixels[gain.pixels.startIndex + gain.height / 2 * gain.width + x]) / 255 * gain.stops)
+            }
+            let (left, right) = (light(gain.width / 4), light(gain.width * 3 / 4))
+            #expect(left > 1.6 && left < 3, "\(left)")
+            #expect(abs(right - 1) < 0.02, "\(right)")
         }
-
-        var flat = vivid
-        flat.curve = .neutral
-        let none = try await ImageRenderer.background.render(url, longEdge: nil, recipe: flat).gain
-        #expect(none == nil, "nothing above white, no HDR")
     }
 }

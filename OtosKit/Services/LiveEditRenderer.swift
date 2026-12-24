@@ -226,11 +226,6 @@ actor LiveEditRenderer {
             return ImageRenderer.editedGain(gain, of: decoded.extent.size, recipe: recipe, edited: picture)
         case let .raw(filter):
             return ImageRenderer.gain("live") {
-                if recipe.auto == .vivid {
-                    return try ImageRenderer.vividGain(
-                        sdr: picture, finished: developed(url, recipe: recipe), recipe: recipe, context: context
-                    )
-                }
                 guard let still = photo.still else { throw ImageRenderer.RenderError.unreadable }
                 let extended: CIRAWFilter
                 if let opened = photo.extended {
