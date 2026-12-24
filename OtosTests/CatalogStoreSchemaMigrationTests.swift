@@ -116,8 +116,8 @@ struct CatalogStoreSchemaMigrationTests {
         let run = try CatalogStore.applyPendingMigrations(queue) { step, total in
             steps.record("\(step)/\(total)")
         }
-        #expect(steps.recorded == (1 ... 38).map { "\($0)/38" })
-        #expect(run.applied == 38)
+        #expect(steps.recorded == (1 ... 39).map { "\($0)/39" })
+        #expect(run.applied == 39)
         let applied = try await queue.read { db in try CatalogStore.migrator.appliedIdentifiers(db) }
         #expect(applied == Set(CatalogStore.knownMigrationIdentifiers))
 
@@ -151,8 +151,8 @@ struct CatalogStoreSchemaMigrationTests {
         let run = try CatalogStore.applyPendingMigrations(queue) { step, total in
             steps.record("\(step)/\(total)")
         }
-        #expect(steps.recorded == (1 ... 38).map { "\($0)/38" })
-        #expect(run.applied == 38)
+        #expect(steps.recorded == (1 ... 39).map { "\($0)/39" })
+        #expect(run.applied == 39)
     }
 
     private final class StepLog: Sendable {
@@ -386,6 +386,7 @@ struct CatalogStoreSchemaMigrationTests {
             CatalogSchema.defaultAutoByKindMigrationIdentifier,
             CatalogSchema.rawVersionWishMigrationIdentifier,
             CatalogSchema.rawPreviewHDRMigrationIdentifier,
+            CatalogSchema.vividPreviewHDRMigrationIdentifier,
         ])
         #expect(columns.contains("file_identifier"))
         #expect(rows == 1)
@@ -1125,8 +1126,8 @@ struct CatalogStoreSchemaMigrationTests {
     }
 
     // Validates: ENR-041
-    /// v100 (ADR 0093): a RAW's preview is owed its HDR again; Vivid's, a preview not yet made and
-    /// any other still are not.
+    /// v100 and v101 (ADR 0093): a RAW's preview is owed its HDR again, Vivid's by v101; a preview
+    /// not yet made and any other still's are not.
     @Test func theRAWPreviewHDRMigrationOwesRAWsTheirHDRAgain() async throws {
         let databaseURL = try makeTestDirectory().appending(path: "db/catalog.sqlite")
         try FileManager.default.createDirectory(at: databaseURL.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -1153,11 +1154,16 @@ struct CatalogStoreSchemaMigrationTests {
                 ])
             }
         }
-        try CatalogStore.migrator.migrate(queue)
-        let owed = try await queue.read { db in
-            try String.fetchAll(db, sql: "SELECT relative_path FROM media_asset WHERE preview_hdr_owed = 1 ORDER BY relative_path")
+        for (migration, expected) in [
+            (CatalogSchema.rawPreviewHDRMigrationIdentifier, ["normal.ARW", "unedited.ARW"]),
+            (CatalogSchema.vividPreviewHDRMigrationIdentifier, ["normal.ARW", "unedited.ARW", "vivid.ARW"]),
+        ] {
+            try CatalogStore.migrator.migrate(queue, upTo: migration)
+            let owed = try await queue.read { db in
+                try String.fetchAll(db, sql: "SELECT relative_path FROM media_asset WHERE preview_hdr_owed = 1 ORDER BY relative_path")
+            }
+            #expect(owed == expected)
         }
-        #expect(owed == ["normal.ARW", "unedited.ARW"])
     }
 
     // Validates: APP-116

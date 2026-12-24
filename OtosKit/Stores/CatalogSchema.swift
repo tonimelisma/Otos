@@ -4093,6 +4093,16 @@ nonisolated enum CatalogSchema {
       AND (edit_recipe_json IS NULL OR edit_recipe_json NOT LIKE '%"auto":"vivid"%')
     """
 
+    /// v101 (ADR 0093): a RAW with Vivid shows the light it holds above white, as any RAW does. Its
+    /// preview stored before stops at 1.22 times white, so it is owed its HDR again.
+    static let vividPreviewHDRMigrationIdentifier = "v101_vivid_preview_hdr"
+
+    static let vividPreviewHDRStatement = """
+    UPDATE media_asset SET preview_hdr_owed = 1
+    WHERE kind = 'raw' AND preview_path IS NOT NULL AND rendered_source_size IS NOT NULL
+      AND edit_recipe_json LIKE '%"auto":"vivid"%'
+    """
+
     /// v90, and how many recipes it took back (`op=catalog.migration.exposureRange`).
     static func migrateToExposureRange(_ db: Database) throws {
         try db.execute(sql: exposureRangeStatement)

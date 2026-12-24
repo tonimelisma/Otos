@@ -57,13 +57,14 @@ choose for one photo or for all (APP-115, APP-116).
   Auto was applied to that nobody has changed, as turning Apply Auto off and on would.
 - **Videos keep their own Auto** (ADR 0076), and a still that is not a RAW has Normal alone: Vivid's
   values start from a plain development, and that photo is already someone's picture.
-- **Vivid's white** is 1.22 times white, where the camera has it. The gain map of ADR 0087 carries
-  it: the light the curve puts above white, and not the iPhone's lift, which would make the photo
-  another picture than the camera's.
+- **Vivid's white** is 1.22 times white, where the camera's picture decodes to. That picture is SDR:
+  its file is in video range, which leaves room above white, and nothing in it is HDR. It says
+  nothing about how bright a RAW's highlights are, so Vivid's HDR is any RAW's
+  ([0093](0093-a-raws-hdr-is-apples-default.md)).
 
 ## Consequences
 
-- A RAW with Vivid is developed once, not twice, and never read by Auto.
+- A RAW with Vivid is never read by Auto.
 - On a screen that cannot go past white, its sunlight is plain white, as in the camera's picture there.
 - Moving Curve's White changes how far above white the photo goes.
 - The panel is longer; a section a person does not use folds and stays folded.

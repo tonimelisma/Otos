@@ -530,15 +530,6 @@ final nonisolated class ImageRenderer: Sendable {
         return try GainMap.measured(gain, context: context)
     }
 
-    /// The gain of a RAW with Vivid's values (ADR 0088): the light its own sliders put above white
-    /// in `finished`, the picture before it was made `sdr`, and nothing else, as the camera's own
-    /// Vivid picture has it. Nil, and nothing drawn, when its curve puts none there: the decoder
-    /// holds nothing above white, so where the curve puts white is the most there is.
-    static func vividGain(sdr: CGImage, finished: CIImage, recipe: EditRecipe, context: CIContext) throws -> GainMap? {
-        guard ColorGradeFilters.linear(recipe.curve.output(.white)) > 1 else { return nil }
-        return try rawGain(sdr: sdr, hdr: finished, context: context)
-    }
-
     /// The gain an HDR file's own HDR has over `image`, the SDR picture decoded from it: its gain
     /// map applied to that picture at the map's size, or the whole file decoded in HDR.
     ///
@@ -893,9 +884,6 @@ final nonisolated class ImageRenderer: Sendable {
         let image = try applyingEffects(recipe, applyingGeometry(recipe, developed(opened.filter, recipe: recipe)))
         let (bitmap, work) = try measuredBitmap(image)
         let gain = gain("developed") {
-            if recipe.auto == .vivid {
-                return try vividGain(sdr: bitmap, finished: image, recipe: recipe, context: gainContext)
-            }
             let extended = try applyingEffects(
                 recipe, applyingGeometry(recipe, developed(opened.filter, recipe: recipe, extendedRange: HDRLook.extendedRangeAmount))
             )
