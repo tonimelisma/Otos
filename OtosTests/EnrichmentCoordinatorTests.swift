@@ -126,7 +126,7 @@ struct EnrichmentCoordinatorTests {
         await coordinator.shutdown()
     }
 
-    // Validates: ENR-009, ENR-016
+    // Validates: ENR-011, ENR-016
     /// A card's RAW waits its turn on the render lane, which conversions go ahead of, when the
     /// card is ejected. The drain takes it off the lane rather than waiting its turn out, and a
     /// read it withdrew says nothing about the file: the row is offered again, not unreadable.

@@ -107,7 +107,7 @@ struct RenderSharingTests {
         #expect(order == ["converted.dng", "first.dng", "second.dng"])
     }
 
-    // Validates: ENR-009, ENR-016
+    // Validates: ENR-011, ENR-016
     /// Whoever takes a folder's volume away waits for the renders asked for there to end, and
     /// for no render of another folder.
     @Test func aFoldersRendersAreWaitedForAndNoOthers() async throws {
