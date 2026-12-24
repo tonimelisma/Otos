@@ -161,7 +161,7 @@ struct ColorGradeTests {
         let stored = try await ImageRenderer.background.render(url, longEdge: nil, recipe: vivid)
         let live = LiveEditRenderer()
         _ = try await live.open(url)
-        for gain in try await [stored.gain, live.render(url, recipe: vivid).gain] {
+        for gain in try await [stored.hdr.shown, live.render(url, recipe: vivid).gain] {
             let gain = try #require(gain)
             func light(_ x: Int) -> Float {
                 exp2(Float(gain.pixels[gain.pixels.startIndex + gain.height / 2 * gain.width + x]) / 255 * gain.stops)

@@ -200,7 +200,7 @@ nonisolated enum MediaExporter {
             let staged = scratch.appending(path: "export.\(rendered.fileExtension)")
             try await MediaFileWriter.writeImage(
                 rendering.image,
-                gain: rendering.gain,
+                gain: rendering.hdr.kept(),
                 as: rendered.type,
                 quality: settings.quality,
                 metadataOf: original,

@@ -162,6 +162,8 @@ nonisolated struct DisplayImage: Sendable {
     private(set) var gain: GainMap?
     /// The picture in HDR, backed by a surface of its own; nil for a photo that is SDR.
     private(set) var hdr: CGImage?
+    /// Whether its HDR could not be rendered, so a preview made of it is asked for again (ENR-041).
+    private(set) var owesHDR = false
 
     private init(_ cgImage: CGImage, surface: IOSurface) {
         self.cgImage = cgImage
@@ -215,6 +217,13 @@ nonisolated struct DisplayImage: Sendable {
         guard let image = decode(url, maxPixelEdge: maxPixelEdge) else { return nil }
         let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary)
         return image.lit(by: source.flatMap(GainMap.stored(in:)))
+    }
+
+    /// The image with the HDR a render made of the photo.
+    func lit(by rendered: RenderedHDR, context: CIContext = Self.hdrContext) -> DisplayImage {
+        var lit = lit(by: rendered.shown, context: context)
+        lit.owesHDR = rendered.isOwed || (rendered.shown != nil && lit.gain == nil)
+        return lit
     }
 
     /// The image with the HDR picture `gain` makes of it; itself when `gain` is nil. A render

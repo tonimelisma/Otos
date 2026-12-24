@@ -4710,7 +4710,7 @@ extension CatalogStore {
                 }
                 try db.execute(
                     sql: AssetEnrichmentSQL.writeRenderedEditProductsSQL,
-                    arguments: [products.thumbnail.finalRelativePath, products.preview.finalRelativePath, products.revision]
+                    arguments: [products.thumbnail.finalRelativePath, products.preview.finalRelativePath, products.revision, products.owesHDR]
                         + AssetKey(rootID: rootID, path: products.id.relativePath).arguments
                 )
                 let oldPaths: [String?] = [row["thumbnail_path"], row["preview_path"]]

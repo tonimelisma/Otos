@@ -4,6 +4,7 @@ import CoreImage
 import CoreVideo
 import Foundation
 import ImageIO
+import Metal
 
 /// Gain map guide (ADR 0087)
 ///
@@ -260,5 +261,68 @@ extension CIImage {
         guard origin.extent.size != target.size, extent.width > 0, extent.height > 0 else { return origin }
         let scale = CGAffineTransform(scaleX: CGFloat(width) / extent.width, y: CGFloat(height) / extent.height)
         return origin.clampedToExtent().transformed(by: scale, highQualityDownsample: true).cropped(to: target)
+    }
+}
+
+/// The HDR one render made of a photo: its gain, that it is SDR, or that the graphics processor
+/// gave the work up, which says nothing of the photo.
+nonisolated struct RenderedHDR: Sendable {
+    /// The graphics processor timed out, ran out of memory or was reset. The same photo renders
+    /// once it is free, so nothing may keep this as the photo being SDR.
+    struct NotRendered: Error, Equatable, CustomStringConvertible {
+        let code: Int
+
+        /// Nil for an error that is about the photo itself.
+        init?(_ error: any Error) {
+            var next: NSError? = error as NSError
+            while let error = next {
+                if error.domain == MTLCommandBufferErrorDomain {
+                    code = error.code
+                    return
+                }
+                next = error.userInfo[NSUnderlyingErrorKey] as? NSError
+            }
+            return nil
+        }
+
+        var description: String {
+            "hdrNotRendered(\(MTLCommandBufferErrorDomain) \(code))"
+        }
+    }
+
+    private let result: Result<GainMap?, NotRendered>
+
+    static let sdr = RenderedHDR(nil)
+
+    init(_ gain: GainMap?) {
+        result = .success(gain)
+    }
+
+    init(_ failure: NotRendered) {
+        result = .failure(failure)
+    }
+
+    /// What a screen shows now: nothing when the gain was not rendered.
+    var shown: GainMap? {
+        if case let .success(gain) = result {
+            gain
+        } else {
+            nil
+        }
+    }
+
+    /// Whether the photo's HDR is still to be rendered.
+    var isOwed: Bool {
+        if case .failure = result {
+            true
+        } else {
+            false
+        }
+    }
+
+    /// What a file written for good carries; throws when the gain was not rendered, so no
+    /// file is written without the HDR its photo has.
+    func kept() throws -> GainMap? {
+        try result.get()
     }
 }

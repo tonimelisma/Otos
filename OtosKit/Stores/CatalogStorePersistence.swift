@@ -1317,7 +1317,7 @@ extension CatalogStore {
                 thumbnailPath: rendering.thumbnailPath,
                 previewPath: rendering.previewPath,
                 renderedRevision: renderedRevision,
-                previewHDROwed: false,
+                previewHDROwed: rendering.owesHDR,
                 stamp: (result.sourceSize, result.sourceMTimeSeconds),
                 row: row,
                 db: db
@@ -1622,7 +1622,8 @@ extension CatalogStore {
 
     /// A rendering — thumbnail and preview, made together — with its stamp and the edit
     /// revision it shows (ADR 0009, ADR 0035, ADR 0036). `previewHDROwed` is whether the preview
-    /// is one rendered before previews kept HDR (ENR-041): only a copy of such a one is.
+    /// is without the HDR its photo may have (ENR-041): it could not be rendered, or is a copy of
+    /// one rendered before previews kept HDR.
     private static func writeRendering(
         thumbnailPath: String?,
         previewPath: String?,

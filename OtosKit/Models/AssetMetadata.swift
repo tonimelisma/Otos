@@ -574,19 +574,23 @@ nonisolated struct EnrichedRendering: Equatable {
     let previewPath: String?
     let generatedPreview: StagedDerivedImage?
     let origin: Origin
+    /// Whether the preview is without the HDR its photo may have, which could not be rendered.
+    let owesHDR: Bool
 
     init(
         thumbnailPath: String? = nil,
         generatedThumbnail: StagedDerivedImage? = nil,
         previewPath: String? = nil,
         generatedPreview: StagedDerivedImage? = nil,
-        origin: Origin = .otos
+        origin: Origin = .otos,
+        owesHDR: Bool = false
     ) {
         self.thumbnailPath = generatedThumbnail?.finalRelativePath ?? thumbnailPath
         self.generatedThumbnail = generatedThumbnail
         self.previewPath = generatedPreview?.finalRelativePath ?? previewPath
         self.generatedPreview = generatedPreview
         self.origin = origin
+        self.owesHDR = owesHDR
     }
 }
 

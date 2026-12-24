@@ -317,7 +317,7 @@ actor HandOffPreparer {
                 renderMs = DiagnosticsTiming.milliseconds(since: renderStart)
                 try Task.checkCancellation()
                 try await MediaFileWriter.writeImage(
-                    rendered.image, gain: rendered.gain, as: format.type, quality: 0.92, metadataOf: item.id.fileURL,
+                    rendered.image, gain: rendered.hdr.kept(), as: format.type, quality: 0.92, metadataOf: item.id.fileURL,
                     removingLocation: false, to: staging
                 )
             case .editedVideo:

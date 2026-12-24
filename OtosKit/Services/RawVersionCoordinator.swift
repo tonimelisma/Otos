@@ -604,7 +604,7 @@ actor RawVersionCoordinator {
         let rendered = try await ImageRenderer.background.render(raw, longEdge: nil, recipe: recipe, forCommand: true)
         try Task.checkCancellation()
         try await MediaFileWriter.writeImage(
-            rendered.image, gain: rendered.gain, as: format.type, quality: 0.92, metadataOf: raw,
+            rendered.image, gain: rendered.hdr.kept(), as: format.type, quality: 0.92, metadataOf: raw,
             removingLocation: false, isRawConversion: true, to: target
         )
     }
