@@ -715,7 +715,7 @@ Validates tag sits on a test that can fail.
   Example: Given an original with a lens in its auxiliary block, a rights mark, a label and a keyword hierarchy in XMP, turned on its side, tagged sRGB with a face region and a city, the HEIC written from it names the lens, the mark, the label and the hierarchy, is upright, says its colours are not sRGB, and holds no region; written with location removed, it holds no GPS and no city, and keeps its keywords.
   Implemented in: `OtosKit/Services/WrittenPhotoMetadata.swift`, `OtosKit/Services/MediaFileWriter.swift`
 
-- **MED-011** When a conversion had a RAW downloaded from a cloud folder and the RAW stays in the library, Otos shall take its bytes off this Mac again once its photo is decided, leaving the cloud-only file, so that no more downloaded RAWs are here than are worked on (ADR 0095). [verified]
+- **MED-011** When a conversion had a RAW downloaded from a cloud folder and the RAW stays in the library, Otos shall take its bytes off this Mac again once its photo is decided, leaving the cloud-only file, so that no more downloaded RAWs are here than are worked on (ADR 0096). [verified]
   - Its preview shall first be given what only the original can give it (ENR-041).
   - A RAW whose bytes were here already, one going to the Trash, one that still owes enrichment work, and one whose size, date or file changed since its download shall be left alone.
   - A RAW its provider will not give up, because a program has it open or it is not uploaded, or that someone waits for, shall be asked for again after the next photo, and otherwise left to macOS.

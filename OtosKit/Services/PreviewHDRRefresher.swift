@@ -63,7 +63,7 @@ actor PreviewHDRRefresher: QuiescentOwner {
     }
 
     /// Settles one photo now, while its original is on this Mac: a RAW downloaded to be
-    /// converted, before it leaves again (ADR 0095). Nothing when its preview owes nothing.
+    /// converted, before it leaves again (ADR 0096). Nothing when its preview owes nothing.
     func refresh(_ id: MediaAssetID) async {
         guard let directory = thumbnailDirectory else { return }
         do {

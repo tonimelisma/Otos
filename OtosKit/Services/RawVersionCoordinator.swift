@@ -22,7 +22,7 @@ import Synchronization
 /// 4. hide what is not kept behind the wish's Move to Trash and end the wish, in one
 ///    transaction; `MediaTrashCoordinator` moves the files, and its undo brings them back;
 /// 5. when the RAW stays and Otos downloaded it for this, take its bytes off this Mac again
-///    (ADR 0095), so a library larger than the disk is converted a few RAWs at a time.
+///    (ADR 0096), so a library larger than the disk is converted a few RAWs at a time.
 ///
 /// Up to `inFlight` photos are worked on at once: the render lane develops one RAW at a time, so
 /// the others bring their bytes here and read their Auto meanwhile. A RAW is wished for as its

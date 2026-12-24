@@ -1,4 +1,4 @@
-# 0095. A RAW downloaded to be converted leaves the Mac again
+# 0096. A RAW downloaded to be converted leaves the Mac again
 
 - Status: accepted
 - Date: 2026-12-23

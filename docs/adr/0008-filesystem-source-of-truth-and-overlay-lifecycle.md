@@ -270,7 +270,7 @@ subordinate, rebuildable overlay.
    third-party OneDrive provider) and await `SF_DATALESS` clearing off-thread, instead
    of blocking a worker on a read-fault. This reverses the earlier "defer materialization
    to explicit user action" rule. Otos frees the bytes of one kind of download, a RAW's fetched to be
-   converted (ADR 0095). Every other download is macOS's to free:
+   converted (ADR 0096). Every other download is macOS's to free:
    a File Provider root's default content policy allows eviction under disk pressure,
    and the system evicts uploaded, idle, unmodified items up to its purge goal — none
    while the provider is down or uploads are pending (research `docs/research/2026-10-25-library-storage-and-previews.md`). The
@@ -337,7 +337,7 @@ and never overrides live filesystem truth.
   because regenerating them depends on expensive cloud materialization.
 - Background enrichment may silently materialize dataless originals, which grows
   local disk use until macOS evicts uploaded, idle files under pressure; Otos itself
-  frees only a RAW it downloaded to convert (ADR 0095) and keeps the free-space floor. ADR 0009 deliberately spends that
+  frees only a RAW it downloaded to convert (ADR 0096) and keeps the free-space floor. ADR 0009 deliberately spends that
   cost for complete enrichment coverage, up to
   eager full-library materialization by the enrichment owner; the scanner itself
   still materializes nothing.

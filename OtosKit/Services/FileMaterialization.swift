@@ -3,7 +3,7 @@ import OSLog
 import Synchronization
 
 /// Which file an original is and which version of it: what must be unchanged since Otos
-/// downloaded it for its bytes to be taken off this Mac again (ADR 0095).
+/// downloaded it for its bytes to be taken off this Mac again (ADR 0096).
 nonisolated struct OriginalFileState: Equatable, Sendable {
     let inode: UInt64
     let size: Int64
