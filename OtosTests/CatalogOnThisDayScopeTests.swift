@@ -372,9 +372,8 @@ struct CatalogOnThisDayScopeTests {
     }
 
     // Validates: APP-069, APP-075
-    /// A RAW+JPEG pair is one photo, and a choice on it is its key's (ADR 0052). A Disliked
-    /// key leaves the whole pair out, its RAW twin included; a Disliked RAW behind its key
-    /// leaves the key on the day. A year is offered exactly when its card would hold a photo
+    /// A RAW+JPEG pair is one photo with one choice (ADR 0092): Disliked on either file, it
+    /// leaves the day whole. A year is offered exactly when its card would hold a photo
     /// (`OnThisDayPicks.shows`): an earlier year whose only photo is a pair with a Disliked key
     /// holds no photo On This Day shows, so the day falls back to earlier months, every read
     /// of the scope agrees, and once the key is Liked again the year is offered. The counts
@@ -391,6 +390,8 @@ struct CatalogOnThisDayScopeTests {
                 ("DSC1.JPG", .image, Self.local(2023, 11, 9, 8)),
                 ("DSC2.ARW", .raw, Self.local(2022, 11, 9, 8)),
                 ("DSC2.JPG", .image, Self.local(2022, 11, 9, 8)),
+                ("DSC3.ARW", .raw, Self.local(2021, 11, 9, 8)),
+                ("DSC3.JPG", .image, Self.local(2021, 11, 9, 8)),
             ], in: temp)
             _ = try await store.setMediaChoice(.disliked, for: [id("DSC1.JPG"), id("DSC2.ARW")])
 
@@ -398,8 +399,8 @@ struct CatalogOnThisDayScopeTests {
                 for: CatalogQueryDescriptor(scope: scope),
                 availableLibraryPaths: [rootPath]
             )
-            #expect(ordered.ids == [id("DSC2.JPG")])
-            #expect(ordered.stacks.stack(containing: id("DSC2.JPG"))?.id.kind == .pair)
+            #expect(Set(ordered.ids) == [id("DSC3.ARW"), id("DSC3.JPG")])
+            #expect(ordered.stacks.stack(containing: id("DSC3.JPG"))?.id.kind == .pair)
             await store.shutdown()
         }
         do {
