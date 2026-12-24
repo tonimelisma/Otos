@@ -722,6 +722,88 @@ struct ImportBarPresentationTests {
         #expect(drawn.secondaryLine == .plain("42 copied just now · 181 items in Summer Photos"))
     }
 
+    // Validates: APP-029, APP-032
+    /// An import that erased the card says so, before and after the re-plan of the now empty
+    /// card, and offers Eject: never `Erase 0 Items`, nor a library count read off that card.
+    @Test func anImportThatErasedTheCardOffersEjectAndNeverErase() {
+        var erase = ImportPreferences.default
+        erase.deleteSourceAfterImport = true
+        let outcome = EraseOutcome(deletedCount: 346, skippedCount: 0, failedCount: 0)
+        let states: [MediaOperationSourceState] = [
+            .completed(summary: Self.totals(copyCount: 346), skippedForeignCount: 0, failedCount: 0),
+            .ready(summary: Self.totals(), generation: 2, skippedPackageCount: 0),
+        ]
+        for state in states {
+            let presentation = Self.presentation(
+                state: state, copiedJustNow: 346, isFullyClean: true, eraseOutcome: outcome
+            )
+            let drawn = Self.map(presentation, preferences: erase)
+            #expect(drawn.kind == .done)
+            #expect(drawn.primaryLine == "346 imported · Card erased")
+            #expect(drawn.primaryBadge == .checkmark)
+            #expect(drawn.secondaryLine == .plain("They’re in Summer Photos"))
+            #expect(drawn.middleZone == .hidden)
+            #expect(drawn.primaryAction == .ejectCard)
+            #expect(drawn.primaryEnabled)
+
+            // While the card is being ejected the act is under way, and says so.
+            let ejecting = ImportBarPresentation.map(
+                presentation: presentation, preferences: erase, sourceDisplayName: "CAMERA", isEjecting: true
+            )
+            #expect(ejecting.primaryLine == drawn.primaryLine)
+            #expect(ejecting.secondaryLine == .plain("Ejecting the card…"))
+            #expect(ejecting.primaryAction == .ejectCard)
+            #expect(!ejecting.primaryEnabled)
+        }
+    }
+
+    // Validates: APP-029, APP-032
+    @Test func anImportWhoseEraseLeftFilesSaysHowMany() {
+        var erase = ImportPreferences.default
+        erase.deleteSourceAfterImport = true
+        let drawn = Self.map(Self.presentation(
+            state: .ready(summary: Self.totals(skipCount: 3), generation: 2, skippedPackageCount: 0),
+            copiedJustNow: 42,
+            isFullyClean: true,
+            eraseOutcome: EraseOutcome(deletedCount: 39, skippedCount: 1, failedCount: 2)
+        ), preferences: erase)
+        #expect(drawn.primaryLine == "42 imported · Erase incomplete")
+        #expect(drawn.primaryBadge == .attention)
+        #expect(drawn.secondaryLine == .plain("3 items could not be deleted"))
+        #expect(drawn.primaryAction == .eraseItems(count: 3))
+        #expect(!drawn.eraseConfirmationProvenClean)
+    }
+
+    // Validates: APP-029, APP-032
+    /// The re-plan after an erase-only run finds an empty card and keeps the run's outcome.
+    @Test func anEraseOnlyRunStaysErasedAfterItsRePlan() {
+        var erase = ImportPreferences.default
+        erase.deleteSourceAfterImport = true
+        let drawn = Self.map(Self.presentation(
+            state: .ready(summary: Self.totals(), generation: 2, skippedPackageCount: 0),
+            copiedJustNow: 0,
+            isFullyClean: true,
+            eraseOutcome: EraseOutcome(deletedCount: 181, skippedCount: 0, failedCount: 0)
+        ), preferences: erase)
+        #expect(drawn.primaryLine == "Card erased · 181 items deleted")
+        #expect(drawn.primaryAction == .ejectCard)
+    }
+
+    // Validates: APP-029
+    /// A stop after the last item landed and was erased leaves nothing to erase.
+    @Test func aStoppedRunWithNothingLeftOnTheCardOffersEject() {
+        var erase = ImportPreferences.default
+        erase.deleteSourceAfterImport = true
+        let drawn = Self.map(Self.presentation(
+            state: .ready(summary: Self.totals(), generation: 2, skippedPackageCount: 0),
+            copiedJustNow: 42,
+            isFullyClean: false,
+            stopReason: .user,
+            plannedCount: 42
+        ), preferences: erase)
+        #expect(drawn.primaryAction == .ejectCard)
+    }
+
     @Test func doneYieldsToReadyWhenCardGainsNewItems() {
         // J4: a card that gains files while attached returns to C, even though
         // `copiedJustNow` is still set from the earlier import.

@@ -625,9 +625,12 @@ Rejected with the walk cursor (`docs/research/2026-11-16-plan-0116-due-diligence
 
    Shutdown stops new work, cancels enrichment's materializer waiters promptly, drains
    owned workers, and releases every remaining claim before the materializer itself
-   shuts down. Root drain (eject) drops work claimed but not started under the root
-   and waits, with no time limit, until the work this coordinator started there has
-   finished. A download it handed to the shared materializer counts as running until
+   shuts down. Root drain (eject) drops work claimed but not started under the root,
+   cancels the reads this coordinator started there, and waits, with no time limit,
+   until they have ended. A develop still queued on the render lane is withdrawn: RAW
+   conversions go first there (ADR 0089), so waiting its turn held an eject for as long
+   as a whole import's conversions. A develop that began is waited for. A cancelled
+   read's result is no fact about its file, so it is dropped and the row stays owed. A download it handed to the shared materializer counts as running until
    its result comes back, so the drain needs no separate query of the shared
    coordinator, and an unrelated interactive preview request under the same root
    from another consumer never stalls an eject. `FileMaterialization` remains

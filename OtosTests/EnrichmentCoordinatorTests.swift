@@ -126,6 +126,77 @@ struct EnrichmentCoordinatorTests {
         await coordinator.shutdown()
     }
 
+    // Validates: ENR-011, ENR-016
+    /// A card's RAW waits its turn on the render lane, which conversions go ahead of, when the
+    /// card is ejected. The drain takes it off the lane rather than waiting its turn out, and a
+    /// read it withdrew says nothing about the file: the row is offered again, not unreadable.
+    @Test func ejectDrainWithdrawsADevelopThatWaitsItsTurn() async throws {
+        let temp = try makeTestDirectory()
+        let root = temp.appending(path: "Card", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let raw = root.appending(path: "waiting.dng"), held = temp.appending(path: "held.dng")
+        try RAWFixtures.writeDarkScene(to: raw)
+        try RAWFixtures.writeDarkScene(to: held)
+
+        // The lane develops one RAW at a time, and this one holds it.
+        let release = DispatchSemaphore(value: 0)
+        let (running, began) = AsyncStream.makeStream(of: Void.self)
+        let holding = Task {
+            _ = try await ImageRenderer.background.render(held, longEdge: 64) { _ in
+                began.yield()
+                release.wait()
+            }
+        }
+        for await _ in running {
+            break
+        }
+
+        let store = makeTestStore(location: .inMemory, scanner: fixedScanner([("waiting.dng", 100, "com.adobe.raw-image")]))
+        try await store.start(scansSavedLibraries: false)
+        try await store.addLibrary(url: root)
+        _ = try await waitForCatalogStoreState(store) { !$0.isScanning && $0.testAssets.count == 1 }
+        let rootPath = try CatalogPath.normalizedDirectoryPath(for: root)
+        let withdrawn = Mutex<[Bool]>([])
+        let coordinator = EnrichmentCoordinator(
+            store: store,
+            enricher: MediaEnricher { _, _, _, _, _, _ in
+                do {
+                    _ = try await ImageRenderer.background.render(raw, longEdge: 64)
+                    withdrawn.withLock { $0.append(false) }
+                } catch {
+                    withdrawn.withLock { $0.append(error is CancellationError) }
+                }
+                return .transient
+            },
+            materialize: { _ in .testMaterialized },
+            originalStatus: { _ in .materialized },
+            enrichConcurrency: 1
+        )
+        await coordinator.start()
+        try await waitUntil { ImageRenderer.isQueued(raw) }
+
+        let returned = Mutex(false)
+        let drain = Task {
+            await coordinator.drainWork(under: rootPath)
+            returned.withLock { $0 = true }
+        }
+        try await waitUntil {
+            if returned.withLock({ $0 }) {
+                return true
+            }
+            return await coordinator.drainWaiterCount == 1
+        }
+        release.signal()
+        await drain.value
+        try await holding.value
+        #expect(withdrawn.withLock { $0.first } == true, "the drain waited for the develop's turn")
+
+        await coordinator.shutdown()
+        let offered = try await store.enrichmentCandidates(limit: 1, room: .unlimited, videoFaces: .admitted)
+        #expect(offered.map(\.asset.relativePath.rawValue) == ["waiting.dng"], "a withdrawn read marked the file unreadable")
+        try await store.releaseEnrichmentClaims(offered.map(\.asset.id))
+    }
+
     // Validates: ENR-018
     /// ENR-018: a row the user is looking at is claimed ahead of queued background work and
     /// outside the claim window. With the window full of slow background claims, the next

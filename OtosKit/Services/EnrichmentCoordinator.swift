@@ -196,6 +196,8 @@ actor EnrichmentCoordinator: QuiescentOwner {
     /// Callers of `drainWork(under:)` waiting for a root's work to end, resumed by
     /// `resumeDrainedWaiters()` whenever a piece of work finishes.
     var drainWaiters: [UUID: (rootPath: LibraryRootPath, continuation: CheckedContinuation<Void, Never>)] = [:]
+    /// The read of each `enriching` claim, so a drain can cancel its root's alone (`drainWork`).
+    var enrichReads: [MediaAssetID: Task<EnrichmentOutcome, Never>] = [:]
     var pendingApplyClaimIDs: Set<MediaAssetID> = []
     var deviceRootPaths: Set<LibraryRootPath> = []
     /// Device seeds offered but not yet admitted as materialization demands.
@@ -491,21 +493,33 @@ extension EnrichmentCoordinator {
         )
     }
 
-    /// Stops starting work under `rootPath` and waits until none it started is still
-    /// running. Eject calls it after quiescing the source: the Store then offers no new
-    /// claims there, and the work this drops was never started, so what remains is
-    /// finite and the wait ends when the last piece finishes, not after a guessed
-    /// interval. The shared materialization
+    /// Stops starting work under `rootPath`, cancels the reads it started there, and waits
+    /// until none is still running. Eject calls it after quiescing the source: the Store then
+    /// offers no new claims there, so what remains is finite and the wait ends when the last
+    /// piece finishes, not after a guessed interval. A cancelled read whose develop still waits
+    /// for its turn on the render lane leaves it, so an eject never waits behind the renders
+    /// that go first there (a RAW's conversion); a develop that began is waited for. What a
+    /// cancelled read made is dropped and its row stays owed (`finishEnrich`). The shared materialization
     /// coordinator needs no separate check: every request this coordinator submits is in
     /// flight in `schedule` from submission until its result comes back, so a root with no
     /// local work has no enrichment-origin transfer either (interactive previews never
     /// counted). A cancelled caller stops waiting at once.
     func drainWork(under rootPath: LibraryRootPath) async {
+        let start = ContinuousClock.now
         let dropped = dropQueuedWork(under: rootPath)
         let running = runningWorkCount(under: rootPath)
-        OtosLog.metadata.notice(
-            "op=enrichment.drain phase=start rootPath=\(rootPath.rawValue, privacy: .public) dropped=\(dropped, privacy: .public) running=\(running, privacy: .public)"
-        )
+        let reads = enrichReads.filter { $0.key.libraryRootPath == rootPath }
+        OtosLog.metadata.noticeOperation("enrichment.drain", phase: "start", fields: [
+            "rootPath": rootPath.rawValue,
+            "dropped": "\(dropped)",
+            "running": "\(running)",
+            "cancelled": "\(reads.count)",
+            // What the drain waits for, bounded by the reads that run at once.
+            "reads": reads.keys.map(\.relativePath.rawValue).sorted().joined(separator: "|"),
+        ])
+        for read in reads.values {
+            read.cancel()
+        }
         let id = UUID()
         await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
@@ -518,6 +532,17 @@ extension EnrichmentCoordinator {
         } onCancel: {
             Task { await self.resumeDrainWaiter(id) }
         }
+        let readsMs = DiagnosticsTiming.milliseconds(since: start)
+        if !Task.isCancelled {
+            await ImageRenderer.finishRenders(under: rootPath.rawValue)
+        }
+        OtosLog.metadata.noticeOperation("enrichment.drain", phase: "finish", fields: [
+            "rootPath": rootPath.rawValue,
+            "shutdown": "\(isShuttingDown)",
+            "cancelled": "\(Task.isCancelled)",
+            "readsMs": "\(readsMs)",
+            "elapsedMs": "\(DiagnosticsTiming.milliseconds(since: start))",
+        ])
     }
 
     /// Drops the work claimed under `rootPath` but not started: queued enrichment,
@@ -553,9 +578,6 @@ extension EnrichmentCoordinator {
     func resumeDrainedWaiters() {
         for (id, waiter) in drainWaiters where isShuttingDown || !hasInFlightWork(under: waiter.rootPath) {
             drainWaiters.removeValue(forKey: id)?.continuation.resume()
-            OtosLog.metadata.notice(
-                "op=enrichment.drain phase=finish rootPath=\(waiter.rootPath.rawValue, privacy: .public) shutdown=\(self.isShuttingDown, privacy: .public)"
-            )
         }
     }
 
@@ -809,7 +831,7 @@ extension EnrichmentCoordinator {
                     let enricher = enricher
                     let store = store
                     let access = await byteAccess(for: work)
-                    group.addTask {
+                    let read = Task.detached(priority: Task.currentPriority) { () -> EnrichmentOutcome in
                         // The photo's edit is rendered into its thumbnail and preview, and
                         // the result names the revision it applied (ADR 0036) and, for an
                         // unedited RAW, Settings' Apply Auto it was decided under (ADR 0075).
@@ -822,13 +844,24 @@ extension EnrichmentCoordinator {
                                 "relativePath": work.id.relativePath.rawValue,
                                 "error": String(describing: error),
                             ])
-                            await self.finishEnrich(work, .transient)
-                            return
+                            return .transient
                         }
-                        let outcome = await enricher.enrich(
+                        return await enricher.enrich(
                             work.id, access, work.sourceSize, work.sourceMTimeSeconds, work.scope, edit
                         )
-                        await self.finishEnrich(work, outcome)
+                    }
+                    enrichReads[work.id] = read
+                    // A drain that came between this row's claim and its read found no read to cancel.
+                    if drainWaiters.values.contains(where: { $0.rootPath == work.id.libraryRootPath }) {
+                        read.cancel()
+                    }
+                    group.addTask {
+                        let outcome = await withTaskCancellationHandler {
+                            await read.value
+                        } onCancel: {
+                            read.cancel()
+                        }
+                        await self.finishEnrich(work, outcome, withdrawn: read.isCancelled)
                     }
                 }
                 for work in await dequeueMaterializationSubmissions(now: passStart) {

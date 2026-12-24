@@ -8,16 +8,28 @@ import OSLog
 /// diagnostics, batches Store writes (each apply releases its rows' SQLite claims), and
 /// releases the claims of work that ends without an apply: retryable failure or shutdown.
 extension EnrichmentCoordinator {
-    func finishEnrich(_ work: EnrichWork, _ outcome: EnrichmentOutcome) async {
+    /// `withdrawn`: the read was cancelled, by a drain of its root or by shutdown. Whatever it
+    /// came to is no fact about the file — a develop given up reads as an unreadable source, a
+    /// video's frames as faces that could not be read — so nothing is stored, marked or paced,
+    /// and the row's claim is given back.
+    func finishEnrich(_ work: EnrichWork, _ outcome: EnrichmentOutcome, withdrawn: Bool) async {
         defer {
             resumeDrainedWaiters()
             settleQuiescence()
         }
         let id = work.id
+        enrichReads[id] = nil
         guard !isShuttingDown else {
             return
         }
         guard let record = readyClaims[id] else {
+            return
+        }
+        guard !withdrawn else {
+            readyClaims[id] = nil
+            await recordVisibleThumbnailLifecycle(phase: "enrichmentWithdrawn", id: id)
+            await releaseClaimIfOwned(record, id: id)
+            signal()
             return
         }
         switch outcome {

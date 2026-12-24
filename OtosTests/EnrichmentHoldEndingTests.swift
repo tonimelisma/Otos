@@ -200,7 +200,7 @@ struct EnrichmentHoldEndingTests {
         )
         let reading = try #require(await coordinator.dequeueEnrichmentWork().first)
 
-        await coordinator.finishEnrich(reading, .notMaterialized)
+        await coordinator.finishEnrich(reading, .notMaterialized, withdrawn: false)
 
         #expect(await coordinator.schedule.outstandingCount == 1)
         #expect(await coordinator.schedule.materializations[reading.id]?.hold == .transferSlot)
