@@ -414,7 +414,11 @@ struct HandOffTests {
     /// Copying a RAW makes the file Settings names, JPEG until HEIF is chosen: its name, its drag's
     /// type and its bytes agree, it carries the photo's HDR either way, and the choice is kept.
     @Test func aRAWIsCopiedInTheFormatSettingsNames() async throws {
-        try await withEditableLibrary(fileCount: 1, fileExtension: "dng", write: RAWFixtures.writeDarkScene) { library in
+        // A white half, which the edit takes above white: a RAW with no light there has no HDR.
+        try await withEditableLibrary(fileCount: 1, fileExtension: "dng", write: { url in
+            try RAWFixtures.linearDNG(width: 300, height: 200) { x, _ in SIMD3(repeating: x < 150 ? 1 : 0.1) }.write(to: url)
+        }) { library in
+            _ = try await library.store.setEditRecipe(EditRecipe(exposure: 1), for: library.ids[0])
             let preferences = PreferencesDomain.suite(UUID().uuidString)
             @MainActor func makeModel() -> CatalogWindowViewModel {
                 CatalogWindowViewModel(
