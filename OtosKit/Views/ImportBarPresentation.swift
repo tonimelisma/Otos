@@ -654,8 +654,8 @@ nonisolated enum ImportBarPresentation {
             return nil
         }
         let primaryLine = switch (copiedCount > 0, isComplete) {
-        case (true, true): "\(items(copiedCount)) imported and erased from the card"
-        case (true, false): "\(items(copiedCount)) imported · Card erase incomplete"
+        case (true, true): "\(copiedCount) imported · Card erased"
+        case (true, false): "\(copiedCount) imported · Erase incomplete"
         case (false, true): "Card erased · \(items(outcome.deletedCount)) deleted"
         case (false, false): "Card erase incomplete · \(items(outcome.deletedCount)) deleted"
         }

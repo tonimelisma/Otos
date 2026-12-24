@@ -739,7 +739,7 @@ struct ImportBarPresentationTests {
             )
             let drawn = Self.map(presentation, preferences: erase)
             #expect(drawn.kind == .done)
-            #expect(drawn.primaryLine == "346 items imported and erased from the card")
+            #expect(drawn.primaryLine == "346 imported · Card erased")
             #expect(drawn.primaryBadge == .checkmark)
             #expect(drawn.secondaryLine == .plain("They’re in Summer Photos"))
             #expect(drawn.middleZone == .hidden)
@@ -767,7 +767,7 @@ struct ImportBarPresentationTests {
             isFullyClean: true,
             eraseOutcome: EraseOutcome(deletedCount: 39, skippedCount: 1, failedCount: 2)
         ), preferences: erase)
-        #expect(drawn.primaryLine == "42 items imported · Card erase incomplete")
+        #expect(drawn.primaryLine == "42 imported · Erase incomplete")
         #expect(drawn.primaryBadge == .attention)
         #expect(drawn.secondaryLine == .plain("3 items could not be deleted"))
         #expect(drawn.primaryAction == .eraseItems(count: 3))

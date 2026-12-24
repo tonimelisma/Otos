@@ -351,11 +351,11 @@ click away and back, and it offers `Eject Card` again. Never dismisses while the
 is attached: the card is still there and still has actions attached to it.
 
 **F · card erased.** After a run that also erased the card (`Erase the card` ticked): L1 ✓
-`346 items imported and erased from the card` · L3 `They’re in Summer Photos`, or
+`346 imported · Card erased` · L3 `They’re in Summer Photos`, or
 `Ejecting the card…` while it is being ejected. Primary `Eject Card`, disabled during that
 eject. No choices: their subject, what the card holds, is gone (DES-053). It is drawn from the
 run's own outcome, since the re-plan finds an empty card and would read as `0 items in Summer
-Photos`. If some files could not be deleted: L1 `42 items imported · Card erase incomplete`
+Photos`. If some files could not be deleted: L1 `42 imported · Erase incomplete`
 with the attention badge · L3 `3 items could not be deleted`, and once the re-plan has counted
 what is left, the choices return with `Erase 3 Items` while the box is ticked. `Erase N Items`
 is never drawn for zero items, in any state: with nothing to erase the act is `Eject Card`.
