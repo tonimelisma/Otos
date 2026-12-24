@@ -525,6 +525,8 @@ and a mirror pair that is one photo both give.
   its digest is read, its mirror pairs, its listing names it — every copy takes the choice of
   the latest act among them. Choices made before v64 have no act: they rank before every act,
   Liked before Disliked before Not Rated, and v64 gave each photo one choice by that rule.
+- **The files of a photo share it too.** A choice is written on every file of the photo a copy
+  is a file of (ADR 0092); that write names every copy itself, so the trigger stays out of it.
 - **Undo** writes the previous choice back on the copy it named, which is an act, so every copy
   takes it.
 - **Overlay keeps one lifecycle.** Each copy holds the photo's choice in its own row, so a
@@ -549,7 +551,8 @@ and a mirror pair that is one photo both give.
 
 **The window shows a held choice on every copy it holds** (APP-086). Each tile's detail carries
 the digest its copies share (`MediaTileDetail.copyDigest`, the trigger's own `isCopy` test), and
-a choice is held in `MediaChoiceOverlay` for the act's targets and every tile the tile store
+a choice is held in `MediaChoiceOverlay` for the act's targets, the other files of their photos
+the grid's stacks hold (ADR 0092) and every tile the tile store
 holds with the same digest, under the act's one command: they show it in the step that applies
 the act, a read retires it on each as on the target, and a failed write withdraws it from each.
 A copy the window does not hold yet is read from the catalog when it comes into view; read

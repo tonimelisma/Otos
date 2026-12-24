@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import GRDB
 @testable import OtosKit
@@ -371,6 +372,134 @@ struct PhotoStackStoreTests {
         }
     }
 
+    // Validates: ARC-074
+    /// A choice is the photo's, not the file's: Like on one file of a shot is on every file of
+    /// it, whichever file was named, and on nothing else. What it reports is still about the
+    /// files the act named, so undoing it is exact.
+    @Test func aChoiceIsEveryFilesOfItsPhoto() async throws {
+        try await withLibrary(["a/DSC1.ARW", "a/DSC1.HIF", "a/DSC1 (Otos).heic", "a/DSC2.JPG", "b/DSC1.JPG"]) { library in
+            let shot = ["a/DSC1.ARW", "a/DSC1.HIF", "a/DSC1 (Otos).heic"]
+            try await library.enrich(["a/DSC1 (Otos).heic"], as: AssetMetadata(timestamps: [], isRawConversion: true))
+            let liked = try await library.store.setMediaChoice(.liked, for: [library.id("a/DSC1.HIF")])
+            #expect(liked.previous == [library.id("a/DSC1.HIF"): .notRated])
+            #expect(liked.changedCount == 1)
+            #expect(try await library.liked() == Set(shot))
+
+            // Already Liked itself, and Not Rated through another file of the photo.
+            _ = try await library.store.setMediaChoice(.notRated, for: [library.id("a/DSC1.ARW")])
+            #expect(try await library.liked().isEmpty)
+        }
+    }
+
+    // Validates: ARC-074
+    /// The files' identical copies share it too (ADR 0054), with the rest of the copies' photos.
+    @Test func aChoiceReachesTheOtherFilesOfACopysPhoto() async throws {
+        try await withLibrary(["a/DSC1.ARW", "a/DSC1.JPG", "b/DSC1.ARW", "b/DSC1.JPG"], sameBytes: ["a/DSC1.JPG", "b/DSC1.JPG"]) { library in
+            try await library.digest(["a/DSC1.JPG", "b/DSC1.JPG"])
+            _ = try await library.store.setMediaChoice(.liked, for: [library.id("a/DSC1.ARW")])
+            #expect(try await library.liked() == ["a/DSC1.ARW", "a/DSC1.JPG", "b/DSC1.ARW", "b/DSC1.JPG"])
+        }
+    }
+
+    // Validates: ARC-074
+    /// Burst frames are photos of their own: each keeps its own choice.
+    @Test func aBurstsFramesAreChosenApart() async throws {
+        try await withLibrary(["IMG_1.HEIC", "IMG_2.HEIC"]) { library in
+            try await library.enrich(["IMG_1.HEIC", "IMG_2.HEIC"], as: AssetMetadata(timestamps: [], burstIdentifier: "B1"))
+            _ = try await library.store.setMediaChoice(.liked, for: [library.id("IMG_1.HEIC")])
+            #expect(try await library.liked() == ["IMG_1.HEIC"])
+        }
+    }
+
+    // Validates: ARC-074
+    /// Photos rated before their files shared one choice are brought in line once the Store
+    /// knows how the user pairs files: the latest act on any file of the photo is the photo's,
+    /// a Not Rated act included, and a file nobody rated never undoes one.
+    @Test func photosRatedFileByFileTakeTheirLatestAct() async throws {
+        try await withLibrary(["a/DSC1.ARW", "a/DSC1.HIF", "a/DSC2.ARW", "a/DSC2.JPG", "a/DSC3.JPG"]) { library in
+            try await library.write([
+                "a/DSC1.HIF": ("liked", 85), "a/DSC1.ARW": ("notRated", 137),
+                "a/DSC2.JPG": ("liked", 90), "a/DSC3.JPG": ("disliked", -2),
+            ])
+            #expect(try await library.choices()["a/DSC1.HIF"] == .liked)
+
+            await library.store.setRawPairing(.paired)
+            await library.store.photoChoicesSettled()
+            #expect(try await library.choices() == [
+                "a/DSC1.HIF": .notRated, "a/DSC1.ARW": .notRated,
+                "a/DSC2.JPG": .liked, "a/DSC2.ARW": .liked, "a/DSC3.JPG": .disliked,
+            ])
+        }
+    }
+
+    // Validates: ARC-074
+    /// The app hands the pairing over before the catalog opens: the photos rated file by file
+    /// are brought in line by that launch, once it is loaded.
+    @Test func aLaunchBringsPhotosRatedFileByFileInLine() async throws {
+        try await withLibrary(["a/DSC1.ARW", "a/DSC1.HIF"]) { library in
+            try await library.write(["a/DSC1.HIF": ("liked", 85), "a/DSC1.ARW": ("notRated", 137)])
+            await library.store.shutdown()
+
+            let store = makeTestStore(location: .databaseFile(library.databaseURL))
+            let relaunched = Library(store: store, rootPath: library.rootPath, databaseURL: library.databaseURL)
+            await store.setRawPairing(.paired)
+            try await store.start(scansSavedLibraries: false)
+            await store.photoChoicesSettled()
+            let liked = try await relaunched.liked()
+            await store.shutdown()
+            #expect(liked.isEmpty)
+        }
+    }
+
+    // Validates: ARC-074
+    /// A file that joins a photo later — the metadata that makes it one shot is read after the
+    /// choice — takes the photo's choice.
+    @Test func aFileThatJoinsAPhotoTakesItsChoice() async throws {
+        try await withLibrary(["IMG_1.HEIC", "Edited/IMG_1.HEIC"]) { library in
+            await library.store.setRawPairing(.paired)
+            let press = AssetMetadata(timestamps: [], captureRequestIdentifier: "R1")
+            try await library.enrich(["IMG_1.HEIC"], as: press)
+            _ = try await library.store.setMediaChoice(.liked, for: [library.id("IMG_1.HEIC")])
+            #expect(try await library.liked() == ["IMG_1.HEIC"])
+
+            try await library.enrich(["Edited/IMG_1.HEIC"], as: press)
+            await library.store.photoChoicesSettled()
+            #expect(try await library.liked() == ["IMG_1.HEIC", "Edited/IMG_1.HEIC"])
+        }
+    }
+
+    // Validates: ARC-074
+    /// A copy landing from a card carries the card row's choice, which never overrides what the
+    /// user has said since about the photo it joins.
+    @Test func aLandingCopyNeverUndoesTheLatestAct() async throws {
+        try await withLibrary(["DCIM/DSC1.ARW", "DSC1.JPG"]) { library in
+            await library.store.setRawPairing(.paired)
+            _ = try await library.store.setMediaChoice(.liked, for: [library.id("DCIM/DSC1.ARW"), library.id("DSC1.JPG")])
+            _ = try await library.store.setMediaChoice(.notRated, for: [library.id("DSC1.JPG")])
+            try await library.land("DCIM/DSC1.ARW", as: "DSC1.ARW")
+            await library.store.photoChoicesSettled()
+            #expect(try await library.choices() == [
+                "DCIM/DSC1.ARW": .liked, "DSC1.ARW": .notRated, "DSC1.JPG": .notRated,
+            ])
+        }
+    }
+
+    // Validates: ARC-074
+    /// Shown separately (Settings), a RAW and its JPEG are two photos with two choices; shown as
+    /// one again, they take the latest.
+    @Test func separatelyARawAndItsJPEGAreChosenApart() async throws {
+        try await withLibrary(["DSC1.ARW", "DSC1.JPG"]) { library in
+            await library.store.setRawPairing(.separate)
+            _ = try await library.store.setMediaChoice(.liked, for: [library.id("DSC1.JPG")])
+            await library.store.photoChoicesSettled()
+            #expect(try await library.liked() == ["DSC1.JPG"])
+
+            await library.store.setRawPairing(.paired)
+            await library.store.photoChoicesSettled()
+            #expect(try await library.liked() == ["DSC1.ARW", "DSC1.JPG"])
+        }
+    }
+
     private struct Library {
         let store: CatalogStore
         let rootPath: LibraryRootPath
@@ -378,6 +507,91 @@ struct PhotoStackStoreTests {
 
         func id(_ path: String) -> MediaAssetID {
             MediaAssetID(libraryRootPath: rootPath, relativePath: MediaRelativePath(rawValue: path))
+        }
+
+        func choices() async throws -> [String: MediaChoice] {
+            try await Dictionary(uniqueKeysWithValues: store.windowReads.mediaAssets(for: ordered().ids).values.map {
+                ($0.id.relativePath.rawValue, $0.mediaChoice)
+            })
+        }
+
+        func liked() async throws -> Set<String> {
+            try await Set(choices().filter { $0.value == .liked }.keys)
+        }
+
+        /// Writes each file's choice and the order of its act as an earlier build left them.
+        func write(_ choices: [String: (choice: String, act: Int64)]) async throws {
+            let sql = try makeTestDatabaseQueue(path: databaseURL.path(percentEncoded: false))
+            try await sql.write { db in
+                for (path, written) in choices {
+                    try db.execute(
+                        sql: "UPDATE media_asset SET media_choice = ?, media_choice_sequence = ? WHERE relative_path = ?",
+                        arguments: [written.choice, written.act, path]
+                    )
+                }
+                try db.execute(sql: "UPDATE choice_sequence SET value = 200")
+            }
+            try sql.close()
+        }
+
+        func enrich(_ paths: [String], as metadata: AssetMetadata) async throws {
+            let assets = try await store.windowReads.mediaAssets(for: paths.map(id))
+            _ = await store.applyEnrichmentBatch(assets.values.map { asset in
+                EnrichmentResult(
+                    id: asset.id,
+                    metadata: metadata,
+                    enrichedKind: .image,
+                    thumbnailPath: nil,
+                    sourceSize: asset.byteSize,
+                    sourceMTimeSeconds: MediaAsset.mtimeSeconds(asset.contentModifiedAt),
+                    contentHash: nil
+                )
+            })
+        }
+
+        /// Reads each file's digest from its bytes, as enrichment would.
+        func digest(_ paths: [String]) async throws {
+            let assets = try await store.windowReads.mediaAssets(for: paths.map(id))
+            for asset in assets.values {
+                _ = try await store.applyContentHash(ContentHashResult(
+                    id: asset.id,
+                    contentHash: #require(ContentDigest(bytes: Array(Insecure.SHA1.hash(data: Data(contentsOf: asset.id.fileURL))))),
+                    sourceSize: asset.byteSize,
+                    sourceMTimeSeconds: MediaAsset.mtimeSeconds(asset.contentModifiedAt)
+                ))
+            }
+        }
+
+        /// Settles a copy of `source` just published at `destination`, as an import does.
+        func land(_ source: String, as destination: String) async throws {
+            let sourceID = id(source)
+            let bytes = try Data(contentsOf: sourceID.fileURL)
+            try bytes.write(to: id(destination).fileURL)
+            let operation = ActiveFileOperation(
+                operationKey: .make(),
+                sourceKind: .library,
+                sourceDeviceIdentity: nil,
+                sourceRootPath: rootPath,
+                sourceRelativePath: sourceID.relativePath,
+                destinationRootPath: rootPath,
+                destinationRelativePath: id(destination).relativePath,
+                stagingURL: nil,
+                companionStagingURLs: [],
+                contentHash: nil,
+                importBatch: ImportBatchID(unixMilliseconds: 1),
+                sourceByteSize: Int64(bytes.count),
+                sourceModifiedAt: Date(timeIntervalSince1970: 1_700_000_000),
+                destinationModifiedAt: Date(timeIntervalSince1970: 1_700_000_001),
+                phase: .publishedPendingSettlement,
+                updatedAt: Date(timeIntervalSince1970: 1_700_000_001)
+            )
+            try await store.beginImportOperation(operation)
+            _ = try await store.backgroundReads.settleImportedAsset(
+                operation: operation,
+                byteSize: Int64(bytes.count),
+                contentModifiedAt: Date(timeIntervalSince1970: 1_700_000_001),
+                companions: []
+            )
         }
 
         func ordered(kinds: Set<MediaKind> = []) async throws -> CatalogOrderedAssets {
@@ -388,7 +602,10 @@ struct PhotoStackStoreTests {
         }
     }
 
-    private func withLibrary(_ files: [String], _ body: (Library) async throws -> Void) async throws {
+    /// Each file holds its own name as its bytes, but `sameBytes`, which are identical copies.
+    private func withLibrary(
+        _ files: [String], sameBytes: Set<String> = [], _ body: (Library) async throws -> Void
+    ) async throws {
         let temp = try makeTestDirectory()
         let root = temp.appending(path: "Photos", directoryHint: .isDirectory)
         for file in files {
@@ -397,7 +614,7 @@ struct PhotoStackStoreTests {
                 at: url.deletingLastPathComponent(),
                 withIntermediateDirectories: true
             )
-            try Data(file.utf8).write(to: url)
+            try Data((sameBytes.contains(file) ? "copies" : file).utf8).write(to: url)
         }
         let databaseURL = temp.appending(path: "Catalog/catalog.sqlite")
         try FileManager.default.createDirectory(

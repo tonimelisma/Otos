@@ -631,6 +631,15 @@ Validates tag sits on a test that can fail.
   Example: Given a RAW, its JPEG and a conversion of the RAW, one photo of three files keyed by the conversion; given the RAW is then edited, the RAW is the key, and the conversion again once it is made with that edit; given the RAW goes to the Trash, the JPEG and the conversion are still one photo; given a file named as a conversion whose bytes do not say so, it is a photo of its own.
   Implemented in: `OtosKit/Models/PhotoStackModels.swift`, `OtosKit/Models/RawConversionName.swift`, `OtosKit/Stores/CatalogQueryGateway.swift`, `OtosKit/Stores/CatalogSchema.swift`
 
+- **ARC-074** Every file of one photo — a pair's, a converted shot's or a shutter press's (ARC-062, ARC-073) — shall hold one choice, Liked, Not Rated or Disliked (ADR 0092), with every identical copy of those files (APP-089) and the files of the copies' own photos. [verified]
+  - An act on any file shall be written on all of them in its own transaction, as one act; what it reports as held before shall be about the files it named, so its undo is exact.
+  - When files of one photo hold different choices, the latest act on any of them (`media_choice_sequence`), a Not Rated act included, shall be the photo's, and a file nobody rated shall take it.
+  - A file that joins a photo shall take the photo's choice once the change that joined it is announced, and an imported copy in the transaction that settles it, its source's choice deciding only for a photo nobody rated.
+  - Once the user's pairing (APP-094) is handed to the Store, and whenever it changes, every photo with a Liked or Disliked file shall be brought to one choice, so photos rated file by file before are too.
+  - The frames of a burst shall be chosen apart, and so shall a RAW and its processed file while Settings shows them separately.
+  Example: Given a RAW, its camera HEIF and the HEIF Otos converted, Like on the camera's is on all three and Not Rated on the RAW takes it off all three; given a HEIF Liked and its RAW set to Not Rated later, both are Not Rated after the launch; given a Liked iPhone original, the copy Photos rendered takes the Like when its metadata is read; given a card's Liked RAW landing beside a JPEG un-Liked since, the photo stays Not Rated.
+  Implemented in: `OtosKit/Stores/PhotoChoiceSQL.swift`, `OtosKit/Stores/CatalogStore.swift`, `OtosKit/ViewModels/CatalogWindowViewModelCuration.swift`
+
 
 ## Media And Originals
 
@@ -1873,7 +1882,7 @@ Validates tag sits on a test that can fail.
 
 - **APP-075** A collapsed stack (ARC-062) shall be one photo in every browser scope but the duplicates list (DES-116). [verified]
   - The projection shall collapse the scoped order, after search, to each stack's key in the key's place — or, when a filter hides the key, its first member present — so the grid, its day counts, On This Day, the Places map and the empty state count it once, and a person's photo count counts it once.
-  - Every action that uses the picture shall act on the shown member — Like and Dislike included, so a collapsed stack is Liked or Disliked as its key is (`PhotoStack.keyChoice`), and On This Day, which leaves Disliked photos out, leaves out every file of a stack whose key is Disliked, its RAW twin included (APP-069).
+  - Every action that uses the picture shall act on the shown member — Like and Dislike included, which every file of its photo takes (ARC-074), so a collapsed stack is Liked or Disliked as its key is (`PhotoStack.keyChoice`), and On This Day, which leaves Disliked photos out, leaves out every file of a stack whose key is Disliked, its RAW twin included (APP-069).
   - Move to Trash and Reveal in Finder shall act on every member of a collapsed stack and on a member of an expanded one alone.
   - Info's File section shall name every file of a pair and the size of a burst (`Stack`: `Burst · 8 photos`).
   - A pair shall be one frame of a burst, so the projection collapses pairs first, then bursts, and a burst is collapsed only while two or more of its frames are present — an expanded pair's two files are one frame.
@@ -1978,7 +1987,7 @@ Validates tag sits on a test that can fail.
 
 - **APP-086** A curation choice — Like, Dislike, Mark as Not Rated, from every surface — shall show its result before the Store records it (DES-120). [verified]
   - In the step that applies the intent, the choice shall be held in `MediaChoiceOverlay`, its targets' tiles take it from the tile store and the grid reconfigures the visible ones in place (`TileChoiceChange`, no structural apply), the loupe and Compare panes and the toolbar control show it, Advance After Choice advances, `Undo Like` is registered, and Projection takes a target the shown choice filter excludes off the window with no read (`CatalogProjectionIntent.choose`).
-  - The choice shall be held and shown on every identical copy (ADR 0054) of a target that the tile store holds, by the digest each tile's detail read (`MediaTileDetail.copyDigest`), as the catalog's trigger writes it on every copy; a failed write withdraws it from each, and only the targets are selected and counted.
+  - The choice shall be held and shown on every file of a target's photo that the grid's stacks hold (ARC-074), and on every identical copy (ADR 0054) of those that the tile store holds, by the copy key each tile's detail read, as the catalog writes it on each; a failed write withdraws it from each, and only the targets are selected and counted.
   - Every tile-detail read shall answer through the overlay, so a read that started before the write landed shows the choice, and the first read that started after the landing retires it; Projection keeps a filtered-out item off until a pass that read the landed write covers it.
   - An undo pressed before the write lands shall show the prior values at once — the Store's priors when its answer has come, else what the window showed — and shall be written after the act from the priors the act's write reported; a second choice on the same item wins whatever the first comes to.
   - If a write finds no row, then it shall be withdrawn and its undo taken off the stack.

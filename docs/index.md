@@ -133,6 +133,8 @@ Reversal plan).
 | [0088](adr/0088-two-autos-for-raw-photos.md) | Two Autos for RAW photos: Normal, and Vivid, learned from a camera's own pictures, in new sliders |
 | [0089](adr/0089-raw-versions-converted-and-kept-as-chosen.md) | RAW versions: converted to HEIF or JPEG on import or on command, and kept as the person chooses |
 | [0090](adr/0090-raw-settings-in-one-tab.md) | Settings about RAWs in one tab, named by what goes to the Trash, and Auto for RAWs apart from Auto for camera videos |
+| [0091](adr/0091-raw-versions-as-wishes-reconciled-with-the-files.md) | RAW versions as wishes the files are reconciled with |
+| [0092](adr/0092-a-choice-is-the-photos-not-the-files.md) | A choice is the photo's, not the file's |
 
 ## Research
 
