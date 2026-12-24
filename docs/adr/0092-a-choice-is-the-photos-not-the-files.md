@@ -19,7 +19,7 @@ APP-075, APP-086.
   (APP-094) that the catalog does not hold.
 - Every read that tests a choice — orders, counts, filters, On This Day, search — reads one
   indexed column, and stays as it is.
-- Photos rated file by file before are brought in line, without losing what the user last said.
+- Photos rated file by file before are brought in line, without losing a Like or a Dislike.
 
 ## Considered options
 
@@ -61,8 +61,11 @@ Every file of a photo holds the photo's choice, written by the Store through one
 - **An act** is written on every file of its photo in its own transaction, under one act number,
   with every identical copy of those files and the files of the copies' own photos: the set is
   closed over both relations.
-- **The latest act wins** wherever files of one photo disagree. `media_choice_sequence` says which
-  it is; a Not Rated act counts, and a file nobody rated never decides.
+- **The latest Like or Dislike wins** wherever files of one photo disagree; `media_choice_sequence`
+  says which it is. Not Rated never wins over either. An act writes the whole photo, so files
+  disagree only when they were rated apart, and Not Rated said of one of them then, as when
+  clearing the Like of a duplicate, was not said of the photo. The two mistakes also differ: a
+  Like that comes back is seen and cleared with one key, one that is gone is not noticed.
 - **Joining.** A change of which files there are, or of what makes them one photo, asks one
   coalesced task to settle the photos of the rows it names. It finds disagreements in a background
   read and takes the writer only for those.
@@ -80,13 +83,15 @@ Every file of a photo holds the photo's choice, written by the Store through one
 
 The filter, counts and stacks can never show half a photo's choice for longer than one background
 pass. Showing RAW and JPEG separately keeps what each file holds, and showing them as one again
-takes the latest act. A choice made on one file while they were separate is then the photo's.
+takes the latest Like or Dislike. A choice made on one file while they were separate is then the
+photo's.
 
 ## Confirmation
 
 ARC-074 by `OtosTests/PhotoStackStoreTests.swift`; the window's half (APP-086) by
 `OtosTests/CatalogWindowViewModelChoiceShownFirstTests.swift`. `op=photoChoice.settle` logs each
-launch pass and each pass that changed a file, with what it read, changed and cost.
+launch pass and each pass that changed a file, with what it read, changed and cost, and
+`phase=overruled` names each file whose Like or Dislike it replaced.
 
 ## Retirement proof
 

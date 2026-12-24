@@ -31,6 +31,11 @@ nonisolated enum PhotoChoiceSQL {
         /// The order of the act that set the choice; nil when nobody ever chose.
         let act: Int64?
 
+        /// Whether the choice is a Like or a Dislike.
+        var isRated: Bool {
+            choice != MediaChoice.notRated.rawValue
+        }
+
         init(_ row: Row) {
             key = AssetKey(rootID: row[0], path: MediaRelativePath(rawValue: row[1]))
             copyKey = row[2]
@@ -159,16 +164,27 @@ nonisolated enum PhotoChoiceSQL {
         }
     }
 
-    /// Gives each photo of `files` whose files disagree the choice of the latest act on any of
-    /// them. A file in `joining` brings the choice another file of the same picture had, so it
+    /// Gives each photo of `files` whose files disagree the latest Like or Dislike on any of
+    /// them. Not Rated never takes one away: files disagree only when they were rated apart, and
+    /// Not Rated said of one of them then, as when clearing a duplicate, was not said of the
+    /// photo. A file in `joining` brings the choice another file of the same picture had, so it
     /// decides only for a photo nobody else's act is on. Returns how many files changed.
     static func settle(_ files: [File], joining: Set<AssetKey> = [], in photos: Photos, db: Database) throws -> Int {
         var changed = 0
         for photo in try disagreeing(files, in: photos, db: db) {
             let settled = photo.filter { $0.act != nil && !joining.contains($0.key) }
-            guard let latest = (settled.isEmpty ? photo : settled).max(by: { ($0.act ?? .min) < ($1.act ?? .min) }) else { continue }
-            try write(latest.choice, act: latest.act, to: photo.filter { $0.choice != latest.choice }, db: db)
-            changed += photo.count { $0.choice != latest.choice }
+            let deciding = settled.isEmpty ? photo : settled
+            let rated = deciding.filter(\.isRated)
+            guard let latest = (rated.isEmpty ? deciding : rated).max(by: { ($0.act ?? .min) < ($1.act ?? .min) }) else { continue }
+            let differing = photo.filter { $0.choice != latest.choice }
+            try write(latest.choice, act: latest.act, to: differing, db: db)
+            changed += differing.count
+            for file in differing where file.isRated {
+                OtosLog.catalog.noticeOperation("photoChoice.settle", phase: "overruled", fields: [
+                    "relativePath": file.key.path.rawValue, "from": file.choice, "to": latest.choice,
+                    "decidedBy": latest.key.path.rawValue,
+                ])
+            }
         }
         return changed
     }

@@ -413,21 +413,23 @@ struct PhotoStackStoreTests {
 
     // Validates: ARC-074
     /// Photos rated before their files shared one choice are brought in line once the Store
-    /// knows how the user pairs files: the latest act on any file of the photo is the photo's,
-    /// a Not Rated act included, and a file nobody rated never undoes one.
-    @Test func photosRatedFileByFileTakeTheirLatestAct() async throws {
-        try await withLibrary(["a/DSC1.ARW", "a/DSC1.HIF", "a/DSC2.ARW", "a/DSC2.JPG", "a/DSC3.JPG"]) { library in
+    /// knows how the user pairs files: the latest Like or Dislike on any file is the photo's. Not
+    /// Rated said of one file, as when clearing a duplicate, never takes it from another.
+    @Test func aLikeOutlivesNotRatedOnAnotherFileOfThePhoto() async throws {
+        try await withLibrary(["a/DSC1.ARW", "a/DSC1.HIF", "a/DSC2.ARW", "a/DSC2.JPG", "a/DSC3.JPG", "a/DSC4.ARW", "a/DSC4.JPG"]) { library in
             try await library.write([
                 "a/DSC1.HIF": ("liked", 85), "a/DSC1.ARW": ("notRated", 137),
                 "a/DSC2.JPG": ("liked", 90), "a/DSC3.JPG": ("disliked", -2),
+                "a/DSC4.JPG": ("liked", 91), "a/DSC4.ARW": ("disliked", 92),
             ])
             #expect(try await library.choices()["a/DSC1.HIF"] == .liked)
 
             await library.store.setRawPairing(.paired)
             await library.store.photoChoicesSettled()
             #expect(try await library.choices() == [
-                "a/DSC1.HIF": .notRated, "a/DSC1.ARW": .notRated,
+                "a/DSC1.HIF": .liked, "a/DSC1.ARW": .liked,
                 "a/DSC2.JPG": .liked, "a/DSC2.ARW": .liked, "a/DSC3.JPG": .disliked,
+                "a/DSC4.JPG": .disliked, "a/DSC4.ARW": .disliked,
             ])
         }
     }
@@ -447,7 +449,7 @@ struct PhotoStackStoreTests {
             await store.photoChoicesSettled()
             let liked = try await relaunched.liked()
             await store.shutdown()
-            #expect(liked.isEmpty)
+            #expect(liked == ["a/DSC1.ARW", "a/DSC1.HIF"])
         }
     }
 
