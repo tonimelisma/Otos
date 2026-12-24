@@ -1,6 +1,7 @@
 # 0091. RAW versions as wishes the files are reconciled with
 
-- Status: accepted
+- Status: accepted; a full disk, and what becomes of a RAW downloaded to be converted, by
+  [0095](0095-a-raw-downloaded-to-convert-leaves-again.md)
 - Date: 2026-12-22
 
 ## Context and problem

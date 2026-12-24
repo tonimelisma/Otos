@@ -99,6 +99,22 @@ struct PreviewHDRRefresherTests {
     }
 
     // Validates: ENR-041
+    /// One photo is settled on request, as a RAW downloaded to be converted is before it leaves.
+    @Test func onePhotoIsSettledWhileItsOriginalIsHere() async throws {
+        try await withEditableLibrary(fileCount: 2, fileExtension: "heic", write: Self.writeHDR) { library in
+            try await Self.storeSDRPreviews(library)
+            let (asked, other) = (library.ids[0], library.ids[1])
+            let refresher = PreviewHDRRefresher(
+                store: library.store, thumbnailDirectory: library.thumbnailDirectory, locality: { _ in .local }
+            )
+            await refresher.refresh(asked)
+            #expect(Self.gain(asked, in: library) != nil)
+            #expect(Self.gain(other, in: library) == nil)
+            #expect(try await Self.owed(library) == [other.relativePath.rawValue])
+        }
+    }
+
+    // Validates: ENR-041
     /// A RAW owed its HDR is rendered again whether it gets any or not: the preview
     /// it has may show another, which must not stay.
     @Test func aRAWNearBlackLosesTheHDRItHad() async throws {

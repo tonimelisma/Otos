@@ -9,6 +9,25 @@ nonisolated protocol MaterializationRequesting: Sendable {
     func locality(of id: MediaAssetID) async -> OriginalLocality
 }
 
+/// An original Otos downloaded for one piece of work, as it was once its bytes were here.
+nonisolated struct DownloadedOriginal: Equatable, Sendable {
+    let id: MediaAssetID
+    let state: OriginalFileState
+}
+
+/// What asking for a downloaded original's bytes to leave this Mac came to.
+nonisolated enum EvictionOutcome: String, Equatable, Sendable {
+    case evicted
+    /// Its bytes had already left.
+    case alreadyCloudOnly
+    /// It is not the file that was downloaded: changed, replaced or gone. It is left alone.
+    case changed
+    /// Someone waits for its bytes, or its provider refused: a program has it open.
+    case busy
+    /// Nothing is evicted from a source that is no folder library, or as the app quits.
+    case notAllowed
+}
+
 /// Where an original's bytes are right now (ADR 0046 §4). Transient, like the
 /// `FileMaterializationStatus` it is read from: a reader still re-checks the file
 /// synchronously right before it reads (ADR 0008).
@@ -267,6 +286,9 @@ actor MaterializationCoordinator: MaterializationRequesting, QuiescentOwner {
     /// The `SF_DATALESS` detector `locality(of:)` reads a file's status with: the one place
     /// that status decides where an original is (ADR 0046 §4).
     private let status: @Sendable (URL) -> FileMaterializationStatus
+    /// Takes a file's bytes off this Mac (`FileMaterialization.evict`): the provider's, so a
+    /// test stands in for it.
+    private let evictFile: @Sendable (URL) throws -> Void
     /// Reads a volume's free space for the floor every background and device download
     /// keeps (ADR 0027). Injected because the floor is otherwise untestable.
     private let volumeCapacity: VolumeCapacityReader
@@ -362,8 +384,10 @@ actor MaterializationCoordinator: MaterializationRequesting, QuiescentOwner {
         policy: MaterializationAdmissionPolicy = .production,
         diagnosticSink: DiagnosticSink? = nil,
         status: @escaping @Sendable (URL) -> FileMaterializationStatus = FileMaterialization.status(of:),
+        evictFile: @escaping @Sendable (URL) throws -> Void = FileMaterialization.evict,
         room: BackgroundRoom? = nil
     ) {
+        self.evictFile = evictFile
         self.room = room
         self.store = store
         self.executor = executor
@@ -439,9 +463,70 @@ actor MaterializationCoordinator: MaterializationRequesting, QuiescentOwner {
         return OriginalLocality.of(kind: kind, status: status(id.fileURL))
     }
 
-    /// Rings each time a transfer this coordinator ran made an original local, so a surface
-    /// that shows where an original is (Info's `Original` row) reads it again. A ring names
-    /// no file: the subscriber re-reads the one it shows, and a newer ring covers an older.
+    /// Has the provider take a downloaded original's bytes off this Mac, unless someone waits
+    /// for them or the file is not the one that was downloaded. The provider refuses what it has
+    /// not uploaded and what a program has open. A refusal changes nothing, so the owner may ask
+    /// again later.
+    func evict(_ original: DownloadedOriginal) async -> EvictionOutcome {
+        let start = clock.now
+        let id = original.id
+        let kind = await store.rootKind(for: id.libraryRootPath)
+        let outcome: EvictionOutcome
+        var refusal = "none"
+        if isShuttingDown || kind != .library {
+            outcome = .notAllowed
+        } else if hasTransfer(for: id) {
+            outcome = .busy
+        } else {
+            (outcome, refusal) = await withTaskExecutorPreference(Self.evictionQueue) { [status, evictFile] in
+                await Self.evict(original, status: status, evictFile: evictFile)
+            }
+        }
+        OtosLog.mediaIO.noticeOperation("original.evict", phase: outcome.rawValue, fields: [
+            "id": id.relativePath.rawValue, "bytes": "\(original.state.size)", "refusal": refusal,
+            "elapsedMs": "\(DiagnosticsTiming.milliseconds(since: start))",
+        ])
+        if outcome == .evicted {
+            ringLandings()
+        }
+        return outcome
+    }
+
+    /// The outcome, and the provider's refusal when it gave one.
+    @concurrent
+    private nonisolated static func evict(
+        _ original: DownloadedOriginal,
+        status: @Sendable (URL) -> FileMaterializationStatus,
+        evictFile: @Sendable (URL) throws -> Void
+    ) async -> (EvictionOutcome, String) {
+        let url = original.id.fileURL
+        guard status(url) != .dataless else { return (.alreadyCloudOnly, "none") }
+        guard FileMaterialization.fileState(of: url) == original.state else { return (.changed, "none") }
+        do {
+            try evictFile(url)
+        } catch {
+            let error = error as NSError
+            let cause = error.userInfo[NSUnderlyingErrorKey] as? NSError ?? error
+            return (.busy, "\(cause.domain):\(cause.code)")
+        }
+        return status(url) == .dataless ? (.evicted, "none") : (.busy, "stillLocal")
+    }
+
+    private func ringLandings() {
+        for continuation in landingContinuations.values {
+            continuation.yield()
+        }
+    }
+
+    /// Evictions block for up to seconds, so they run here and never on the cooperative pool.
+    private nonisolated static let evictionQueue = DispatchQueue(
+        label: "net.melisma.Otos.materialization.evict", qos: .utility
+    )
+
+    /// Rings each time a transfer this coordinator ran made an original local, or an eviction
+    /// made one cloud-only, so a surface that shows where an original is (Info's `Original`
+    /// row) reads it again. A ring names no file: the subscriber re-reads the one it shows, and a
+    /// newer ring covers an older.
     func landings() -> AsyncStream<Void> {
         let (stream, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         guard !isShuttingDown else {
@@ -1183,9 +1268,7 @@ actor MaterializationCoordinator: MaterializationRequesting, QuiescentOwner {
             finishedBytesInRun = entry.request.sourceSize.flatMap { size in finishedBytesInRun.map { $0 + size } }
         }
         if result.outcome == .materialized {
-            for continuation in landingContinuations.values {
-                continuation.yield()
-            }
+            ringLandings()
         }
         let deliveredAt = clock.now
         let providerMs = DiagnosticsTiming.milliseconds(from: entry.dispatchedAt, to: providerFinishedAt)

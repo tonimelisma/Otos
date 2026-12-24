@@ -715,6 +715,14 @@ Validates tag sits on a test that can fail.
   Example: Given an original with a lens in its auxiliary block, a rights mark, a label and a keyword hierarchy in XMP, turned on its side, tagged sRGB with a face region and a city, the HEIC written from it names the lens, the mark, the label and the hierarchy, is upright, says its colours are not sRGB, and holds no region; written with location removed, it holds no GPS and no city, and keeps its keywords.
   Implemented in: `OtosKit/Services/WrittenPhotoMetadata.swift`, `OtosKit/Services/MediaFileWriter.swift`
 
+- **MED-011** When a conversion had a RAW downloaded from a cloud folder and the RAW stays in the library, Otos shall take its bytes off this Mac again once its photo is decided, leaving the cloud-only file, so that no more downloaded RAWs are here than are worked on (ADR 0095). [verified]
+  - Its preview shall first be given what only the original can give it (ENR-041).
+  - A RAW whose bytes were here already, one going to the Trash, one that still owes enrichment work, and one whose size, date or file changed since its download shall be left alone.
+  - A RAW its provider will not give up, because a program has it open or it is not uploaded, or that someone waits for, shall be asked for again after the next photo, and otherwise left to macOS.
+  - When a volume has no room above `FreeSpaceFloor` for the RAW's download and its conversion, or a write is refused for space, the queue shall pause with every wish kept, before anything is let go.
+  Example: Given six RAWs in the cloud alone and one here, converted with every version kept, at most three downloaded RAWs are here at once and the six are in the cloud alone at the end; given 5 GB free, nothing is downloaded and both wishes wait until Resume.
+  Implemented in: `OtosKit/Services/RawVersionCoordinator.swift`, `OtosKit/Services/MaterializationCoordinator.swift`, `OtosKit/Services/PreviewHDRRefresher.swift`
+
 
 ## Product Surface
 
@@ -1393,7 +1401,7 @@ Validates tag sits on a test that can fail.
   - Both shall name the files that go to the Trash, never the ones kept, in words that follow whether RAWs are converted: nothing, the camera's JPEG or HEIF, or the RAW and the camera's JPEG or HEIF with a conversion; nothing, the JPEG or HEIF, or the RAW without one (ADR 0090).
   - The sheet shall say which Auto the photos nobody edited are converted with, or that they have none; Settings ▸ Import shall offer a button that opens Settings ▸ RAW Photos.
   - The command shall act on the selected photos that have a RAW, and be disabled when there is none, on a card or camera, and in an Immich account.
-  - The sheet shall say how much is downloaded first when it is more than 100 MB, and how many photos' edits go to the Trash with their RAWs and show in nothing kept.
+  - The sheet shall say how much is downloaded, a few at a time, when it is more than 100 MB, and how many photos' edits go to the Trash with their RAWs and show in nothing kept.
   - Edit ▸ Undo shall bring back what the command moved to the Trash; photos left as they are because something failed shall be reported once, with Show Photos when the shown scope holds any.
   Example: Given two photos with a RAW and one without selected, the sheet is titled "Manage RAW Versions of 2 Photos"; given no conversion and the RAW to the Trash, a RAW beside a JPEG goes to the Trash, a RAW alone stays, and one undo brings the first back.
   Implemented in: `OtosKit/ViewModels/CatalogWindowViewModelRawVersions.swift`, `OtosKit/Views/RawVersionSheetView.swift`, `OtosKit/Views/SettingsView.swift`, `OtosKit/Models/MediaCompanionModels.swift`
@@ -1405,6 +1413,7 @@ Validates tag sits on a test that can fail.
   Implemented in: `OtosKit/Services/RawVersionCoordinator.swift`, `OtosKit/ViewModels/CatalogWindowViewModelRawVersions.swift`, `OtosKit/Views/MediaAssetTilePresentation.swift`, `OtosKit/Views/MediaAssetTileView.swift`, `OtosKit/Views/MediaGridBridge.swift`
 
 - **APP-120** While RAWs are converted, the converting status bar (DES-094) shall say how many and offer Pause; while every RAW left is paused it shall read `Converting paused` over how many RAW photos wait, and offer Resume (ADR 0091). [verified]
+  - When Otos paused them for want of room (MED-011), the bar shall say `Not enough free space.` before how many wait.
   - Photos still converting come first: with some paused and some not, the bar offers Pause and says how many more are paused.
   Example: Given 280 RAWs converting, 2 done, the bar reads `Converting 280 RAW photos`, 2 of 280, with Pause; given Pause, `Converting paused` · `278 RAW photos waiting`, with Resume.
   Implemented in: `OtosKit/ViewModels/CatalogWindowViewModelRawVersions.swift`, `OtosKit/Views/ProgressStatusBar.swift`, `OtosKit/ContentView.swift`
@@ -2149,7 +2158,7 @@ Validates tag sits on a test that can fail.
 
 - **ENR-008** Otos shall eagerly request every dataless media file that owes any product, its digest alone included (ENR-034), for background enrichment through `MaterializationCoordinator`, accepting the disk growth macOS has not yet evicted. [verified]
   - If a background- or device-priority download would leave its volume below `FreeSpaceFloor` (5 GB, checked against its volume's `FreeSpaceLedger`, which counts the downloads already committed there without counting twice the ones the figure shows, and the figure the app's `VolumeCapacityHold` gives: one CacheDelete calculation per volume per 60 s, never less than the volume's free bytes (CacheDelete reports 0 of every volume but the startup disk), lowered at once by every byte the volume's free count loses), then it shall not be started and shall finish `insufficientLocalSpace`.
-  - A cloud row shall then keep its claim, held by the enrichment scheduler (not outstanding, so it holds back no other row), and be offered again after the 60 s space recheck, and interactive and command downloads shall never wait for the floor.
+  - A cloud row shall then keep its claim, held by the enrichment scheduler (not outstanding, so it holds back no other row), and be offered again after the 60 s space recheck, and interactive and command downloads shall never wait for the floor. The RAW conversion queue asks for room before its downloads itself (MED-011).
   - Interactive work shall outrank command work (user-commanded, off-screen: Move to Trash downloads), which outranks device work, which outranks background work.
   - Command work shall run under the bounded background persistence (120 s, fail-fast on provider refusal), be exempt from the background per-root cap, and like interactive stop its transfer when its last waiter leaves.
   - Background work of rows not on screen shall use at most 15 global slots and four active transfers per root, and download one large video (at least 256 MiB) at a time; every priority shares the 2 GiB byte budget.

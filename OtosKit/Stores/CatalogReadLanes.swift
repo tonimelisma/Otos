@@ -525,6 +525,16 @@ extension CatalogReads where Lane == BackgroundLane {
         try await store.previewHDRCandidates(after: cursor, limit: limit, lane: lane)
     }
 
+    /// Whether a library's photo is cataloged and owes enrichment nothing, so nothing Otos does
+    /// unasked reads its original again.
+    func hasEveryProduct(_ id: MediaAssetID) async throws -> Bool {
+        try await store.mediaAssets(for: [id], lane: lane)[id]?.needsEnrichment(.library) == false
+    }
+
+    func previewHDRCandidate(for id: MediaAssetID) async throws -> PreviewHDRCandidate? {
+        try await store.previewHDRCandidate(for: id, lane: lane)
+    }
+
     func sourceLastSynced(rootPath: LibraryRootPath) async throws -> Date? {
         try await store.sourceLastSynced(rootPath: rootPath, lane: lane)
     }

@@ -51,7 +51,7 @@ struct CatalogWindowViewModelRawVersionsTests {
     // Validates: APP-118
     @Test func theSheetSaysWhenRawsAreDownloadedFirst() {
         #expect(Self.sheet(download: 2_300_000_000).notes(look: .normal) == [
-            "Unedited photos are converted with Normal Auto.", "2.3 GB of RAWs is downloaded first.",
+            "Unedited photos are converted with Normal Auto.", "2.3 GB of RAWs is downloaded, a few at a time.",
         ])
         #expect(Self.sheet(download: 50_000_000).notes(look: .normal).count == 1)
         var sheet = Self.sheet(download: 2_300_000_000)
@@ -99,6 +99,10 @@ struct CatalogWindowViewModelRawVersionsTests {
         #expect(paused.action == .resume)
         #expect(paused.action.title == "Resume")
         #expect(paused.completed == 2 && paused.total == 280)
+
+        let full = RawConversionBar(RawVersionCoordinator.Progress(finished: 2, total: 2, paused: 278, pausedForSpace: true))
+        #expect(full.detail == "Not enough free space. 278 RAW photos waiting")
+        #expect(full.action == .resume)
 
         let mixed = RawConversionBar(RawVersionCoordinator.Progress(finished: 1, total: 3, paused: 5))
         #expect(mixed.action == .pause, "photos still converting come first")

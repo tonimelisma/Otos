@@ -2,6 +2,15 @@ import Foundation
 import OSLog
 import Synchronization
 
+/// Which file an original is and which version of it: what must be unchanged since Otos
+/// downloaded it for its bytes to be taken off this Mac again (ADR 0095).
+nonisolated struct OriginalFileState: Equatable, Sendable {
+    let inode: UInt64
+    let size: Int64
+    let modifiedSeconds: Int64
+    let modifiedNanoseconds: Int64
+}
+
 /// File materialization guide
 ///
 /// Most Otos media lives in cloud-synced folders (iCloud Drive, OneDrive, Dropbox,
@@ -90,6 +99,24 @@ nonisolated enum FileMaterialization {
 /// it has deliberately chosen to download a dataless file for enrichment. They are
 /// not scanner helpers and must stay out of filesystem-fact catalog reads.
 extension FileMaterialization {
+    /// What `url` is on disk now, read without its bytes; nil when it cannot be read.
+    nonisolated static func fileState(of url: URL) -> OriginalFileState? {
+        var info = stat()
+        guard lstat(url.path(percentEncoded: false), &info) == 0 else { return nil }
+        return OriginalFileState(
+            inode: UInt64(info.st_ino), size: Int64(info.st_size),
+            modifiedSeconds: Int64(info.st_mtimespec.tv_sec), modifiedNanoseconds: Int64(info.st_mtimespec.tv_nsec)
+        )
+    }
+
+    /// Has the provider take `url`'s bytes off this Mac, leaving the cloud-only file. Blocks up
+    /// to seconds, so never on the cooperative pool. The provider refuses a file it has not
+    /// uploaded (`NSFileProviderError.nonEvictable`) and one a program holds open (`EBUSY`)
+    /// (research 2026-12-23).
+    nonisolated static func evict(_ url: URL) throws {
+        try FileManager.default.evictUbiquitousItem(at: url)
+    }
+
     /// Asks the provider to download `url` and returns immediately. Non-blocking: the
     /// transfer proceeds in the background and is observed via `status(of:)`. Throws
     /// if the provider rejects the request.

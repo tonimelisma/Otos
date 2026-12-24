@@ -217,6 +217,91 @@ struct RawVersionCoordinatorTests {
         await relaunched.close()
     }
 
+    // Validates: MED-011
+    /// A RAW downloaded to be converted leaves this Mac again once its photo is decided and its
+    /// preview is settled, so no more are here than are worked on; one that was here stays.
+    @Test func aRawDownloadedToBeConvertedLeavesAgain() async throws {
+        let cloud = CloudOriginals(["DSC1.ARW", "DSC2.ARW", "DSC3.ARW", "DSC4.ARW", "DSC5.ARW", "DSC6.ARW"])
+        let names = (1 ... 7).map { "a/DSC\($0).ARW" }
+        let library = try await Library.make(names, cloud: cloud)
+        try await library.enrichmentIsDone()
+        let outcome = try await library.run(names.map(library.id), .init(converts: .heif, keeps: .all))
+        #expect(outcome.converted == 7)
+        let seen = cloud.seen.withLock { $0 }
+        #expect(seen.evicted.sorted() == ["DSC1.ARW", "DSC2.ARW", "DSC3.ARW", "DSC4.ARW", "DSC5.ARW", "DSC6.ARW"])
+        #expect(seen.mostHere <= RawVersionCoordinator.inFlight)
+        #expect(seen.evictedBeforePreview.isEmpty)
+        #expect(try library.files().count == 14, "every RAW is still in the library")
+        await library.close()
+    }
+
+    // Validates: MED-011
+    /// A RAW a program still has open is asked for again after the next photo.
+    @Test func aBusyRawLeavesAfterTheNextPhoto() async throws {
+        let cloud = CloudOriginals(["DSC1.ARW"], busyOnce: ["DSC1.ARW"])
+        let library = try await Library.make(["a/DSC1.ARW", "a/DSC2.ARW"], cloud: cloud)
+        try await library.enrichmentIsDone()
+        _ = try await library.run([library.id("a/DSC1.ARW")], .init(converts: .heif, keeps: .all))
+        #expect(cloud.seen.withLock { $0.evicted } == [])
+        try await library.request([library.id("a/DSC2.ARW")], .init(converts: .heif, keeps: .all))
+        library.coordinator.kick()
+        _ = try #require(await library.nextOutcome())
+        #expect(cloud.seen.withLock { $0.evicted } == ["DSC1.ARW"])
+        await library.close()
+    }
+
+    // Validates: MED-011
+    /// A RAW on its way to the Trash keeps its bytes, which the Trash needs, and one that still
+    /// owes enrichment work keeps them for it.
+    @Test func aRawStillNeededIsNotEvicted() async throws {
+        let trashed = CloudOriginals(["DSC1.ARW"])
+        let one = try await Library.make(["a/DSC1.ARW"], cloud: trashed)
+        try await one.enrichmentIsDone()
+        #expect(try await one.run([one.id("a/DSC1.ARW")], .init(converts: .heif, keeps: .processed)).trashed == [one.id("a/DSC1.ARW")])
+        #expect(trashed.seen.withLock { $0.evicted } == [])
+        await one.close()
+
+        let owing = CloudOriginals(["DSC1.ARW"])
+        let other = try await Library.make(["a/DSC1.ARW"], cloud: owing)
+        #expect(try await other.run([other.id("a/DSC1.ARW")], .init(converts: .heif, keeps: .all)).converted == 1)
+        #expect(owing.seen.withLock { $0.evicted } == [])
+        await other.close()
+    }
+
+    // Validates: MED-011
+    /// A disk with no room for the next RAW pauses the queue with every wish kept, before
+    /// anything is downloaded; Resume goes on once there is room.
+    @Test func aFullDiskPausesTheQueueAndKeepsEveryWish() async throws {
+        let room = Mutex(FreeSpaceFloor.bytes)
+        let cloud = CloudOriginals(["DSC1.ARW", "DSC2.ARW"])
+        let library = try await Library.make(
+            ["a/DSC1.ARW", "a/DSC2.ARW"], cloud: cloud, volumeCapacity: { _ in room.withLock { $0 } }
+        )
+        try await library.enrichmentIsDone()
+        try await library.request([library.id("a/DSC1.ARW"), library.id("a/DSC2.ARW")], .init(converts: .heif, keeps: .processed))
+        await library.coordinator.start()
+        var paused: RawVersionCoordinator.Progress?
+        waiting: for await event in library.coordinator.events {
+            switch event {
+            case let .progress(progress?) where progress.paused == 2:
+                paused = progress
+                break waiting
+            case .finished: break waiting
+            default: break
+            }
+        }
+        try #require(paused?.pausedForSpace == true, "the photos were given up instead")
+        #expect(cloud.seen.withLock { $0.mostHere } == 0)
+        #expect(try library.files() == ["DSC1.ARW", "DSC2.ARW"])
+
+        room.withLock { $0 = .max / 2 }
+        await library.coordinator.resume()
+        let outcome = try #require(await library.nextOutcome())
+        #expect(outcome.converted == 2)
+        #expect(outcome.failures.isEmpty)
+        await library.close()
+    }
+
     // Validates: MED-008
     /// A wish replaced by a choice that changes nothing ends: the photo stays as it is.
     @Test func aWishThatChangesNothingEndsAndLeavesThePhoto() async throws {
@@ -347,7 +432,10 @@ private struct Library {
     let databaseURL: URL
 
     static func make(
-        _ files: [String], room: BackgroundRoom = BackgroundRoom(), convert: @escaping RawVersionCoordinator.Converter = Library.still
+        _ files: [String], room: BackgroundRoom = BackgroundRoom(),
+        cloud: CloudOriginals = CloudOriginals([]),
+        convert: @escaping RawVersionCoordinator.Converter = Library.still,
+        volumeCapacity: @escaping VolumeCapacityReader = ampleVolumeCapacity
     ) async throws -> Library {
         let directory = try makeTestDirectory()
         let folder = directory.appending(path: "Pictures", directoryHint: .isDirectory)
@@ -363,10 +451,12 @@ private struct Library {
         let state = try await waitForCatalogStoreState(store) { !$0.isScanning && $0.testAssets.count == files.count }
         let coordinator = RawVersionCoordinator(
             store: store,
-            materialization: LocalOriginals(),
-            volumeCapacity: ampleVolumeCapacity,
+            materialization: cloud,
+            volumeCapacity: volumeCapacity,
             convert: convert,
             readAuto: { _ in nil },
+            refreshPreview: { cloud.previewed($0) },
+            evict: { await cloud.evict($0) },
             room: room,
             trashKick: {}
         )
@@ -451,8 +541,8 @@ private struct Library {
         Library(
             store: store,
             coordinator: RawVersionCoordinator(
-                store: store, materialization: LocalOriginals(), volumeCapacity: ampleVolumeCapacity,
-                convert: Library.still, readAuto: { _ in nil }, trashKick: {}
+                store: store, materialization: CloudOriginals([]), volumeCapacity: ampleVolumeCapacity,
+                convert: Library.still, readAuto: { _ in nil }, refreshPreview: { _ in }, evict: { _ in .notAllowed }, trashKick: {}
             ),
             root: root,
             databaseURL: databaseURL
@@ -502,17 +592,70 @@ private struct Library {
         try queue.close()
     }
 
+    /// Every photo has all its products, as a library Otos has read has.
+    func enrichmentIsDone() async throws {
+        try await write { db in
+            try db.execute(sql: """
+            UPDATE media_asset SET
+                metadata_source_size = byte_size, metadata_source_mtime = CAST(content_modified_at_unix AS INTEGER),
+                rendered_source_size = byte_size, rendered_source_mtime = CAST(content_modified_at_unix AS INTEGER),
+                content_sha1 = randomblob(20),
+                content_hash_source_size = byte_size, content_hash_source_mtime = CAST(content_modified_at_unix AS INTEGER)
+            """)
+        }
+    }
+
     func close() async {
         await coordinator.shutdown()
     }
 }
 
-private struct LocalOriginals: MaterializationRequesting {
-    func materialize(_: MaterializationCoordinator.Request) async -> MaterializationResult {
-        MaterializationResult(outcome: .refusedReadOnly, rerequestCount: 0, elapsedMs: 0)
+/// Originals of which some are in the cloud alone until asked for, by file name.
+private final nonisolated class CloudOriginals: MaterializationRequesting {
+    struct Seen {
+        var cloudOnly: Set<String>
+        var busyOnce: Set<String>
+        var here: Set<String> = []
+        var mostHere = 0
+        var previewed: Set<String> = []
+        var evicted: [String] = []
+        var evictedBeforePreview: [String] = []
     }
 
-    func locality(of _: MediaAssetID) async -> OriginalLocality {
-        .local
+    let seen: Mutex<Seen>
+
+    init(_ cloudOnly: Set<String>, busyOnce: Set<String> = []) {
+        seen = Mutex(Seen(cloudOnly: cloudOnly, busyOnce: busyOnce))
+    }
+
+    func previewed(_ id: MediaAssetID) {
+        _ = seen.withLock { $0.previewed.insert(id.relativePath.fileName) }
+    }
+
+    func materialize(_ request: MaterializationCoordinator.Request) async -> MaterializationResult {
+        seen.withLock {
+            $0.cloudOnly.remove(request.id.relativePath.fileName)
+            $0.here.insert(request.id.relativePath.fileName)
+            $0.mostHere = max($0.mostHere, $0.here.count)
+        }
+        return MaterializationResult(outcome: .materialized, rerequestCount: 0, elapsedMs: 0)
+    }
+
+    func locality(of id: MediaAssetID) async -> OriginalLocality {
+        seen.withLock { $0.cloudOnly.contains(id.relativePath.fileName) } ? .fetchable : .local
+    }
+
+    func evict(_ original: DownloadedOriginal) async -> EvictionOutcome {
+        let name = original.id.relativePath.fileName
+        return seen.withLock {
+            guard $0.busyOnce.remove(name) == nil else { return .busy }
+            if !$0.previewed.contains(name) {
+                $0.evictedBeforePreview.append(name)
+            }
+            $0.here.remove(name)
+            $0.cloudOnly.insert(name)
+            $0.evicted.append(name)
+            return .evicted
+        }
     }
 }

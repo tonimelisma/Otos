@@ -269,14 +269,15 @@ subordinate, rebuildable overlay.
    (`startDownloadingUbiquitousItem`, proof-of-concept verified to fire for the
    third-party OneDrive provider) and await `SF_DATALESS` clearing off-thread, instead
    of blocking a worker on a read-fault. This reverses the earlier "defer materialization
-   to explicit user action" rule. Otos does not free the bytes it downloads. macOS does:
+   to explicit user action" rule. Otos frees the bytes of one kind of download, a RAW's fetched to be
+   converted (ADR 0095). Every other download is macOS's to free:
    a File Provider root's default content policy allows eviction under disk pressure,
    and the system evicts uploaded, idle, unmodified items up to its purge goal — none
    while the provider is down or uploads are pending (research `docs/research/2026-10-25-library-storage-and-previews.md`). The
    `NSFileProviderManager` eviction call fails for a consumer app
    (`NSFileProviderErrorProviderNotFound`); `FileManager.evictUbiquitousItem(at:)`
-   evicted OneDrive files in one probe (`trash-dataless-placeholders.md`) but is
-   documented for iCloud only, so Otos does not rely on it. Background and device
+   evicts OneDrive files (research `2026-12-23-evicting-downloaded-originals.md`) but is
+   documented for iCloud only, so nothing depends on it succeeding. Background and device
    downloads never take the volume below the free-space floor (ADR 0027). Eagerly
    materializing the whole media library to enrich it is a permitted, deliberate
    product choice; that enrichment choice, how it prioritizes the viewport, and where the
@@ -336,7 +337,7 @@ and never overrides live filesystem truth.
   because regenerating them depends on expensive cloud materialization.
 - Background enrichment may silently materialize dataless originals, which grows
   local disk use until macOS evicts uploaded, idle files under pressure; Otos itself
-  frees nothing and keeps the free-space floor. ADR 0009 deliberately spends that
+  frees only a RAW it downloaded to convert (ADR 0095) and keeps the free-space floor. ADR 0009 deliberately spends that
   cost for complete enrichment coverage, up to
   eager full-library materialization by the enrichment owner; the scanner itself
   still materializes nothing.
