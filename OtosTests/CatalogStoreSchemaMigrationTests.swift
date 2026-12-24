@@ -116,8 +116,8 @@ struct CatalogStoreSchemaMigrationTests {
         let run = try CatalogStore.applyPendingMigrations(queue) { step, total in
             steps.record("\(step)/\(total)")
         }
-        #expect(steps.recorded == (1 ... 40).map { "\($0)/40" })
-        #expect(run.applied == 40)
+        #expect(steps.recorded == (1 ... 41).map { "\($0)/41" })
+        #expect(run.applied == 41)
         let applied = try await queue.read { db in try CatalogStore.migrator.appliedIdentifiers(db) }
         #expect(applied == Set(CatalogStore.knownMigrationIdentifiers))
 
@@ -151,8 +151,8 @@ struct CatalogStoreSchemaMigrationTests {
         let run = try CatalogStore.applyPendingMigrations(queue) { step, total in
             steps.record("\(step)/\(total)")
         }
-        #expect(steps.recorded == (1 ... 40).map { "\($0)/40" })
-        #expect(run.applied == 40)
+        #expect(steps.recorded == (1 ... 41).map { "\($0)/41" })
+        #expect(run.applied == 41)
     }
 
     private final class StepLog: Sendable {
@@ -388,6 +388,7 @@ struct CatalogStoreSchemaMigrationTests {
             CatalogSchema.rawPreviewHDRMigrationIdentifier,
             CatalogSchema.vividPreviewHDRMigrationIdentifier,
             CatalogSchema.rawIPhoneLookMigrationIdentifier,
+            CatalogSchema.photoFramingMigrationIdentifier,
         ])
         #expect(columns.contains("file_identifier"))
         #expect(rows == 1)
@@ -965,8 +966,13 @@ struct CatalogStoreSchemaMigrationTests {
                 try Row.fetchAll(db, sql: "SELECT relative_path, edit_recipe_json FROM media_asset")
                     .reduce(into: [String: String?]()) { $0[$1["relative_path"]] = $1["edit_recipe_json"] as String? }
             }
+            let framing = try await queue.read { db in
+                try String.fetchOne(db, sql: "SELECT framing_json FROM media_asset WHERE relative_path = 'none.MOV'")
+            }
+            // v103 keeps the crop beside the recipe (ADR 0095).
             let crop = EditCrop(left: 0.25, top: 0.25, width: 0.5, height: 0.5)
-            #expect(try migrated["none.MOV"] == CatalogStore.editRecipeJSON(EditRecipe(exposure: 1, crop: crop, source: .neutral)))
+            #expect(try migrated["none.MOV"] == CatalogStore.editRecipeJSON(EditRecipe(exposure: 1, source: .neutral)))
+            #expect(try CatalogStore.framing(json: framing) == EditFraming(crop: crop))
             let sLog3 = LogEncoding(curve: .sLog3, gamut: .sGamut3Cine)
             #expect(try migrated["slog.MOV"] == CatalogStore.editRecipeJSON(EditRecipe(trimStart: 1.5, source: .log(sLog3))))
             #expect(migrated["plain.MOV"] == stored["plain.MOV"])

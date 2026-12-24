@@ -240,7 +240,8 @@ extension CatalogReads {
     /// The photo's current recipe, or nil when it was never edited (ADR 0036).
     func editRecipe(for id: MediaAssetID) async throws -> StoredEditRecipe? {
         let edit = try await store.renderingEdit(for: id, lane: lane)
-        return edit.saved.map { StoredEditRecipe(recipe: $0, revision: edit.revision) }
+        guard edit.saved != nil || !edit.framing.isNeutral else { return nil }
+        return StoredEditRecipe(recipe: edit.recipe, revision: edit.revision)
     }
 
     func renderingEdit(for id: MediaAssetID) async throws -> RenderingEdit {

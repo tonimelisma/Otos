@@ -425,7 +425,7 @@ struct PhotoStackStoreTests {
             #expect(try await library.choices()["a/DSC1.HIF"] == .liked)
 
             await library.store.setRawPairing(.paired)
-            await library.store.photoChoicesSettled()
+            await library.store.photosSettled()
             #expect(try await library.choices() == [
                 "a/DSC1.HIF": .liked, "a/DSC1.ARW": .liked,
                 "a/DSC2.JPG": .liked, "a/DSC2.ARW": .liked, "a/DSC3.JPG": .disliked,
@@ -446,7 +446,7 @@ struct PhotoStackStoreTests {
             let relaunched = Library(store: store, rootPath: library.rootPath, databaseURL: library.databaseURL)
             await store.setRawPairing(.paired)
             try await store.start(scansSavedLibraries: false)
-            await store.photoChoicesSettled()
+            await store.photosSettled()
             let liked = try await relaunched.liked()
             await store.shutdown()
             #expect(liked == ["a/DSC1.ARW", "a/DSC1.HIF"])
@@ -465,7 +465,7 @@ struct PhotoStackStoreTests {
             #expect(try await library.liked() == ["IMG_1.HEIC"])
 
             try await library.enrich(["Edited/IMG_1.HEIC"], as: press)
-            await library.store.photoChoicesSettled()
+            await library.store.photosSettled()
             #expect(try await library.liked() == ["IMG_1.HEIC", "Edited/IMG_1.HEIC"])
         }
     }
@@ -479,7 +479,7 @@ struct PhotoStackStoreTests {
             _ = try await library.store.setMediaChoice(.liked, for: [library.id("DCIM/DSC1.ARW"), library.id("DSC1.JPG")])
             _ = try await library.store.setMediaChoice(.notRated, for: [library.id("DSC1.JPG")])
             try await library.land("DCIM/DSC1.ARW", as: "DSC1.ARW")
-            await library.store.photoChoicesSettled()
+            await library.store.photosSettled()
             #expect(try await library.choices() == [
                 "DCIM/DSC1.ARW": .liked, "DSC1.ARW": .notRated, "DSC1.JPG": .notRated,
             ])
@@ -493,11 +493,11 @@ struct PhotoStackStoreTests {
         try await withLibrary(["DSC1.ARW", "DSC1.JPG"]) { library in
             await library.store.setRawPairing(.separate)
             _ = try await library.store.setMediaChoice(.liked, for: [library.id("DSC1.JPG")])
-            await library.store.photoChoicesSettled()
+            await library.store.photosSettled()
             #expect(try await library.liked() == ["DSC1.JPG"])
 
             await library.store.setRawPairing(.paired)
-            await library.store.photoChoicesSettled()
+            await library.store.photosSettled()
             #expect(try await library.liked() == ["DSC1.ARW", "DSC1.JPG"])
         }
     }

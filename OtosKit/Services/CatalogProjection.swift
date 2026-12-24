@@ -1267,7 +1267,8 @@ private extension CatalogProjection {
     }
 
     /// Whether `change` is published now rather than on the cadence: the catalog's first load
-    /// (APP-044), and a change of which rows exist (`.membership`: rows added, a root added
+    /// (APP-044); the file the user chose to show a stack, which until then keeps showing the
+    /// file it showed (APP-076); and a change of which rows exist (`.membership`: rows added, a root added
     /// or removed) while the window shows no item. The cadence spares the main actor the
     /// apply of a shown grid that a background change reorders; a window that shows no item
     /// has no grid to reorder, and what it waits for is its first rows — a newly added
@@ -1275,6 +1276,9 @@ private extension CatalogProjection {
     /// library's size, `docs/research/2026-11-17-a-new-library-at-the-reference-size.md`).
     private func publishesAtOnce(_ change: CatalogStoreChange) -> Bool {
         if publishedBeforeCatalogLoad {
+            return true
+        }
+        if change.facts.contains(.stackKeys) {
             return true
         }
         guard change.facts.contains(.membership) else {

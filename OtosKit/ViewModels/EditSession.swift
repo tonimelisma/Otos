@@ -845,8 +845,9 @@ final class EditSession {
 
     func commitEdit(actionName: String) {
         guard let target = editTarget, editDraft != editSavedRecipe else { return }
+        // Framing alone leaves the file's own edit the catalog's default (ADR 0095).
+        editSavedFollowsCatalog = editSavedFollowsCatalog && editDraft.unframed == editSavedRecipe.unframed
         editSavedRecipe = editDraft
-        editSavedFollowsCatalog = false
         enqueueEdit(EditCommand(id: target.id, recipe: editDraft, actionName: actionName, origin: .user))
         OtosLog.ui.noticeOperation("edit.submit", phase: "submitted", fields: [
             "id": target.id.relativePath.rawValue, "action": actionName,
@@ -1273,8 +1274,8 @@ final class EditSession {
         undoManager.setActionName(actionName)
         window.revealUndoneChange([id])
         if editTarget?.id == id {
+            editSavedFollowsCatalog = editSavedFollowsCatalog && recipe.unframed == editSavedRecipe.unframed
             editSavedRecipe = recipe
-            editSavedFollowsCatalog = false
             editDraft = recipe
             requestLiveEditRender()
         }
@@ -1381,7 +1382,7 @@ nonisolated struct EditPipeline: Sendable {
             return nil
         }
         do {
-            guard try await store.windowReads.editRecipe(for: id)?.revision == saved.revision else {
+            guard try await store.windowReads.renderingEdit(for: id).revision == saved.revision else {
                 OtosLog.rendering.debugOperation("render.editProducts", phase: "superseded", fields: [
                     "id": id.relativePath.rawValue, "revision": "\(saved.revision)",
                 ])

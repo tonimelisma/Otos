@@ -19,13 +19,18 @@
     @Suite(.testScope, .serialized)
     struct CatalogMigrationCostTests {
         /// The newest migration, and the statements that put a catalog it migrated back to the
-        /// schema before it: v102 owes RAWs their previews' HDR again, so none is owed, and its
-        /// record goes.
-        static let newest = CatalogSchema.rawIPhoneLookMigrationIdentifier
+        /// schema before it: v103 adds the framing's columns and index, so they go, with its record,
+        /// and one photo in a hundred holds a crop in its recipe, as v102 wrote it.
+        static let newest = CatalogSchema.photoFramingMigrationIdentifier
 
         static func schemaBeforeNewest() throws -> [String] {
-            [
-                "UPDATE media_asset SET preview_hdr_owed = 0",
+            var cropped = EditRecipe.neutral
+            cropped.crop = EditCrop(left: 0.1, top: 0.1, width: 0.5, height: 0.5)
+            return try [
+                "DROP INDEX \(PhotoFramingSQL.indexName)",
+                "ALTER TABLE media_asset DROP COLUMN framing_json",
+                "ALTER TABLE media_asset DROP COLUMN framing_sequence",
+                "UPDATE media_asset SET edit_recipe_json = '\(CatalogStore.editRecipeJSON(cropped))' WHERE byte_size % 100 = 1",
                 "DELETE FROM grdb_migrations WHERE identifier = '\(newest)'",
             ]
         }

@@ -53,7 +53,7 @@ nonisolated extension CatalogChangedFacts {
     /// Duplicates rows; and On This Day's labels, with the thumbnails they were read from, there. Search is applied after the read,
     /// from the index's own answer, so it is not among them.
     static func orderInputs(of descriptor: CatalogQueryDescriptor) -> CatalogChangedFacts {
-        var facts: CatalogChangedFacts = [.membership, .captureDate, .kindAndFormat, .grouping, .choices]
+        var facts: CatalogChangedFacts = [.membership, .captureDate, .kindAndFormat, .grouping, .choices, .stackKeys]
         facts.formUnion(scopeInputs(of: descriptor.scope))
         if descriptor.filter.places != nil {
             facts.formUnion([.location, .placeNames])
@@ -68,7 +68,7 @@ nonisolated extension CatalogChangedFacts {
     /// stack keys, and the facts of the stills that are or can become stack candidates
     /// (`stacks`). A capture date, kind or grouping moving on a row no stack can hold — an
     /// Immich still alone in its asset's folder — leaves them standing.
-    static let stackInputs: CatalogChangedFacts = [.membership, .choices, .stacks]
+    static let stackInputs: CatalogChangedFacts = [.membership, .choices, .stackKeys, .stacks]
 
     /// What the import batches' photo counts are built from: which rows exist and carry a
     /// batch, the Live Photo identifiers that hide a movie, and what decides the stacks that

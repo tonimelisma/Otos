@@ -568,7 +568,7 @@ nonisolated enum CatalogQueryGateway {
                 SELECT m.library_root_id, m.relative_path, m.byte_size,
                        m.rendered_source_size, m.rendered_source_mtime, m.thumbnail_path, m.preview_path,
                        m.duration_seconds, m.best_kind, m.media_choice,
-                       m.edit_recipe_json, \(EditSQL.isDefaultAuto("m.")) AS edit_is_default_auto, m.rendered_revision,
+                       \(EditSQL.recipeColumns("m.")), \(EditSQL.isDefaultAuto("m.")) AS edit_is_default_auto, m.rendered_revision,
                        m.copy_key AS copy_key,
                        a.pixel_width, a.pixel_height, a.orientation
                 FROM media_asset m
@@ -1494,7 +1494,7 @@ nonisolated enum PhotoStackSQL {
                still.stack_key_chosen_at_unix_ms, still.burst_identifier,
                still.best_capture_local, still.media_choice, still.burst_key_chosen_at_unix_ms,
                still.capture_request_identifier, still.is_raw_conversion,
-               (still.converted_recipe_json IS NOT NULL AND \(EditSQL.isAuthored("still."))
+               (still.converted_recipe_json IS NOT NULL AND \(EditSQL.isOwnAuthored("still."))
                 AND still.converted_recipe_json <> still.edit_recipe_json)
     """
 
@@ -2532,7 +2532,7 @@ private nonisolated func storedTileDetail(from row: Row) throws -> StoredTileDet
         thumbnailPath: row["thumbnail_path"],
         previewPath: row["preview_path"],
         nativePixelSize: nativePixelSize,
-        editRecipe: CatalogStore.editRecipe(json: row["edit_recipe_json"]),
+        editRecipe: CatalogStore.editRecipe(row),
         editIsDefaultAuto: row["edit_is_default_auto"] ?? false,
         renderedRevision: row["rendered_revision"] ?? 0,
         bestKind: bestKindRaw.flatMap(MediaKind.init(rawValue:)),

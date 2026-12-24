@@ -960,13 +960,15 @@ nonisolated enum DuplicateItemNoun: Equatable, Sendable {
 nonisolated struct DuplicateCarryRecord: Equatable, Sendable {
     enum Previous: Equatable, Sendable {
         case choice(MediaChoice)
-        /// The kept copy's edit recipe JSON before the carry; nil when it had none.
-        case edit(String?)
+        /// The kept copy had no edit of its own, no framing, or neither, and took each named.
+        case edit(own: Bool, framing: Bool)
     }
 
     let from: MediaAssetID
     let to: MediaAssetID
     let previous: Previous
+    /// The other files of the kept copy's photo, which take the framing it carried (ADR 0095).
+    var alsoFramed: Set<MediaAssetID> = []
 }
 
 /// One piece of authored work the duplicates act moves from a copy going to the Trash onto a

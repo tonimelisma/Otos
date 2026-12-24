@@ -640,6 +640,15 @@ Validates tag sits on a test that can fail.
   Example: Given a RAW, its camera HEIF and the HEIF Otos converted, Like on the camera's is on all three and Not Rated on the RAW takes it off all three; given a HEIF Liked and its RAW set to Not Rated later, when each file was rated apart, both are Liked after the launch; given a Liked iPhone original, the copy Photos rendered takes the Like when its metadata is read; given a card's Liked RAW landing beside a JPEG un-Liked since, the photo stays Not Rated.
   Implemented in: `OtosKit/Stores/PhotoChoiceSQL.swift`, `OtosKit/Stores/CatalogStore.swift`, `OtosKit/ViewModels/CatalogWindowViewModelCuration.swift`
 
+- **ARC-075** Every file of one photo (ARC-074) that shows the same frame shall hold one framing: its crop, level, turns and flips (ADR 0095). [verified]
+  - A framing set, changed or taken off on any file, undo included, shall be written on all of them in the save's transaction; light, color and every other adjustment shall stay the file's own, and a file nobody edited shall go on taking Auto by default (APP-108).
+  - Files show the same frame when their upright width over height agrees within 0.5%. A file of another shape shall be framed apart, one whose size is not known shall take the framing once it is read, and a conversion developed already cropped shall never be cropped again.
+  - When files of one photo hold different framings, the latest act (`framing_sequence`) shall be the photo's; a file never framed decides nothing.
+  - A file that joins a photo, an imported copy, a new conversion and the photos framed file by file before shall be brought in line as a choice is (ARC-074); the framings made before acts were ordered shall be ordered by when each file's preview was last written.
+  - A framing shall not count as an edit of a RAW made since its conversion (ADR 0089).
+  Example: Given a RAW, its camera HEIF and the HEIF Otos converted, a crop on the camera's is on all three and its exposure on it alone; a later crop on the conversion replaces it on all three, and taking it off uncrops all three; given a 16:9 JPEG beside a 3:2 RAW, each keeps its own crop; given two files cropped differently before, both hold the later crop after the launch.
+  Implemented in: `OtosKit/Stores/PhotoFramingSQL.swift`, `OtosKit/Stores/PhotoFilesSQL.swift`, `OtosKit/Stores/CatalogStore.swift`, `OtosKit/Stores/CatalogSchema.swift`, `OtosKit/Models/EditRecipe.swift`
+
 
 ## Media And Originals
 
@@ -1894,7 +1903,7 @@ Validates tag sits on a test that can fail.
 
 - **APP-076** Expanding, collapsing and choosing a stack's key shall each be one intent (DES-116, DES-117). [verified]
   - S, Photo ▸ Expand Stack / Collapse Stack and a click on a tile's stack badge shall toggle expansion, held by the window and sent with the query request outside the descriptor, so the selection and the browser place stay, and the projection re-collapses the order it last read (its day buckets and map coordinates with it) without running the order query again.
-  - Make Key Photo (⇧S) on one member of an expanded stack, and the `JPG`/`RAW` switch on a collapsed pair — in the inspector's header, Info's and the edit panel's, never on the loupe (DES-117) — shall make that member the key through one serial lane, undoable.
+  - Make Key Photo (⇧S) on one member of an expanded stack, and the `JPG`/`RAW` switch on a collapsed pair — in the inspector's header, Info's and the edit panel's, never on the loupe (DES-117) — shall make that member the key through one serial lane, undoable, and the window shall be published as soon as the choice is written, not on the publication cadence, so the photo is never shown by the file chosen before it, with that file's own edit, while it waits.
   - A selection or focus on a member its stack now hides shall move to the member shown in its place.
   - A click on a badge shall expand the stack the tile stands for (a collapsed burst before its pair) or collapse the innermost expanded stack it is in.
   - Make Key Photo shall choose a pair's file or a burst's frame, each in its own column.

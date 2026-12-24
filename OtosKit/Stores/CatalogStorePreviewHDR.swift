@@ -31,7 +31,7 @@ nonisolated enum PreviewHDRSQL {
 
     /// Only a row whose rendering is current: enrichment renders any other again, and answers.
     static let candidatesSQL = """
-    SELECT library_root_id, relative_path, kind, edit_recipe_json, edit_revision, rendered_source_size, rendered_source_mtime
+    SELECT library_root_id, relative_path, kind, \(EditSQL.recipeColumns()), edit_revision, rendered_source_size, rendered_source_mtime
     FROM media_asset INDEXED BY \(owedIndexName)
     WHERE library_root_id = ? AND relative_path > ?
       AND \(owedPredicate)

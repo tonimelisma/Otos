@@ -42,7 +42,7 @@ nonisolated enum AssetRowSQL {
       AND trash_path IS NULL
     """
 
-    static let carriedWorkSQL = "SELECT media_choice, edit_recipe_json FROM media_asset WHERE \(AssetKey.exactText())"
+    static let carriedWorkSQL = "SELECT media_choice, \(EditSQL.recipeColumns()) FROM media_asset WHERE \(AssetKey.exactText())"
 
     static let restoredRowIsBackSQL = """
     SELECT EXISTS(
@@ -75,7 +75,7 @@ nonisolated enum AssetRowSQL {
     /// An item's saved edit and Settings' Apply Auto, read together (`RenderingEdit`): one row
     /// whether or not the item exists, its recipe columns NULL when it does not.
     static let renderingEditSQL = """
-    SELECT d.raw_auto, d.videos, m.edit_recipe_json, m.edit_revision
+    SELECT d.raw_auto, d.videos, \(EditSQL.recipeColumns("m.")), m.edit_revision
     FROM default_auto AS d LEFT JOIN media_asset AS m ON \(AssetKey.exactText("m"))
     """
 
@@ -114,8 +114,9 @@ nonisolated enum AssetRowSQL {
     """
 
     static let editRecipeRowSQL = """
-    SELECT edit_recipe_json, edit_revision, byte_size, content_modified_at_unix, best_kind,
-           converted_recipe_json IS NOT NULL AS is_converted
+    SELECT \(EditSQL.recipeColumns()), edit_revision, byte_size, content_modified_at_unix, best_kind,
+           converted_recipe_json IS NOT NULL AS is_converted,
+           (default_auto_revision IS NOT NULL AND default_auto_revision = edit_revision) AS is_auto
     FROM media_asset
     WHERE \(AssetKey.exactText())
     """
@@ -123,6 +124,14 @@ nonisolated enum AssetRowSQL {
     static let writeEditRecipeSQL = """
     UPDATE media_asset SET edit_recipe_json = ?, edit_revision = ?,
         rendered_revision = CASE WHEN ? THEN ? ELSE rendered_revision END
+    WHERE \(AssetKey.exactText())
+    """
+
+    /// A save that frames the photo or takes its framing off, under the revision just written. Auto's
+    /// own edit under it stays Auto's (`?`: the revision it was Auto's at, when it was).
+    static let writeFramingSQL = """
+    UPDATE media_asset SET framing_json = ?, framing_sequence = ?,
+        default_auto_revision = CASE WHEN ? THEN edit_revision ELSE default_auto_revision END
     WHERE \(AssetKey.exactText())
     """
 
@@ -414,6 +423,16 @@ nonisolated enum AssetRowSQL {
             (SELECT edit_recipe_json FROM media_asset
              WHERE \(AssetKey.exactText())),
             edit_recipe_json
+        ),
+        framing_json = COALESCE(
+            (SELECT framing_json FROM media_asset
+             WHERE \(AssetKey.exactText())),
+            framing_json
+        ),
+        framing_sequence = COALESCE(
+            (SELECT framing_sequence FROM media_asset
+             WHERE \(AssetKey.exactText())),
+            framing_sequence
         ),
         edit_revision = COALESCE(
             (SELECT edit_revision FROM media_asset
