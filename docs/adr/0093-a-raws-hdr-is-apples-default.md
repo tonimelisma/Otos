@@ -1,4 +1,4 @@
-# 0092. A RAW's HDR is Apple's default rendering of it
+# 0093. A RAW's HDR is Apple's default rendering of it
 
 - Status: accepted
 - Date: 2026-12-23

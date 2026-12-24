@@ -4082,7 +4082,7 @@ nonisolated enum CatalogSchema {
         "ALTER TABLE raw_version_import_v99 RENAME TO raw_version_import",
     ]
 
-    /// v100 (ADR 0092): a RAW's HDR is Apple's own rendering of its light. A RAW's preview stored
+    /// v100 (ADR 0093): a RAW's HDR is Apple's own rendering of its light. A RAW's preview stored
     /// before holds another, so it is owed its HDR again (`PreviewHDRRefresher`). Vivid's was
     /// always its own light alone, and stays.
     static let rawPreviewHDRMigrationIdentifier = "v100_raw_preview_hdr"

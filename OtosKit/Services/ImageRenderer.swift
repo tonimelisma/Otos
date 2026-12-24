@@ -523,7 +523,7 @@ final nonisolated class ImageRenderer: Sendable {
     }
 
     /// The gain of a RAW developed as `sdr`, from `hdr`: the same develop, edited and framed the
-    /// same, with its light above white kept. The map Core Image writes for the two (ADR 0092).
+    /// same, with its light above white kept. The map Core Image writes for the two (ADR 0093).
     static func rawGain(sdr: CGImage, hdr: CIImage, context: CIContext) throws -> GainMap? {
         let placed = hdr.resampled(toWidth: sdr.width, height: sdr.height)
         guard let gain = HDRLook.recorded(sdr: CIImage(cgImage: sdr), hdr: placed, headroom: exp2(GainMap.measuredStops)) else { return nil }

@@ -1125,7 +1125,7 @@ struct CatalogStoreSchemaMigrationTests {
     }
 
     // Validates: ENR-041
-    /// v100 (ADR 0092): a RAW's preview is owed its HDR again; Vivid's, a preview not yet made and
+    /// v100 (ADR 0093): a RAW's preview is owed its HDR again; Vivid's, a preview not yet made and
     /// any other still are not.
     @Test func theRAWPreviewHDRMigrationOwesRAWsTheirHDRAgain() async throws {
         let databaseURL = try makeTestDirectory().appending(path: "db/catalog.sqlite")

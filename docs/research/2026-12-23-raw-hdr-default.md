@@ -1,6 +1,6 @@
 # What Apple's default HDR of a RAW is, and what making it costs (2026-12-23)
 
-Serves ADR 0092. Apple M1 Pro with 16 GB, macOS 27.2. ARWs of 6192 × 4128 already on the Mac,
+Serves ADR 0093. Apple M1 Pro with 16 GB, macOS 27.2. ARWs of 6192 × 4128 already on the Mac,
 developed with RAW9 as `ImageRenderer` does. Otos was converting other RAWs meanwhile, so the times
 are of a busy machine; the options were rotated from file to file so each met the same load.
 
