@@ -1003,6 +1003,7 @@ final class CatalogWindowViewModel {
             store: catalogStore,
             materialization: materializationCoordinator,
             volumeCapacity: volumeCapacity,
+            room: backgroundRoom,
             trashKick: { [mediaTrashCoordinator] in mediaTrashCoordinator.kick() }
         )
         // One analyzer reads every face, a still's preview and a video's frames, so the

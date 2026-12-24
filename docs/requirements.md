@@ -2470,6 +2470,7 @@ Validates tag sits on a test that can fail.
   - `BackgroundRoom` shall decide per kind of work whether a new unit may start.
   - Under memory `critical`, a `serious` or `critical` thermal state, or Low Power Mode, no description request, page of text reading, background download of a cloud original or background heavy load (a People pass, a duplicates build, the search index's build, a mirror pairing) shall start.
   - Under memory `warning` none of them shall start but a description request, which also starts while Otos is the active app.
+  - While RAWs are being converted (MED-007), no description request shall start: `RawVersionCoordinator` tells the room from the first RAW it works on to the last, and not while the queue is paused or only lets versions go.
   - A description request in flight shall never be stopped by a change of level.
   - A held unit shall start exactly once, in the step that delivers conditions that open its kind, never on a timer.
   - A download, load or render the person waits on, the load the current view needs, and every window read shall never be held.

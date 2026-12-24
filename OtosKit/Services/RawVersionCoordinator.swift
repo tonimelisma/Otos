@@ -87,6 +87,8 @@ actor RawVersionCoordinator {
     private let convert: Converter
     private let readAuto: AutoReader
     private let trashKick: @Sendable () -> Void
+    /// Told while RAWs are converted, so no description starts beside their develops (ADR 0057).
+    private let room: BackgroundRoom
 
     nonisolated let events: AsyncStream<Event>
     private let eventContinuation: AsyncStream<Event>.Continuation
@@ -114,6 +116,7 @@ actor RawVersionCoordinator {
         volumeCapacity: @escaping VolumeCapacityReader,
         convert: @escaping Converter = RawVersionCoordinator.developAndWrite,
         readAuto: @escaping AutoReader = { try await LiveEditRenderer.defaultAuto.defaultAutoReading($0).recipe },
+        room: BackgroundRoom = BackgroundRoom(),
         trashKick: @escaping @Sendable () -> Void
     ) {
         self.store = store
@@ -122,6 +125,7 @@ actor RawVersionCoordinator {
         self.convert = convert
         self.readAuto = readAuto
         self.trashKick = trashKick
+        self.room = room
         (events, eventContinuation) = AsyncStream<Event>.makeStream(bufferingPolicy: .unbounded)
         (wakeStream, wakeContinuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
     }
@@ -178,6 +182,9 @@ actor RawVersionCoordinator {
     // MARK: - Reconciling
 
     private func drain() async {
+        // Told for the queue, not RAW by RAW: a description started between two would run beside
+        // the next one's develop.
+        defer { room.update { $0.convertsRAWs = false } }
         while !isShuttingDown {
             let wishes: [RawVersionWish]
             do {
@@ -189,6 +196,7 @@ actor RawVersionCoordinator {
             }
             let runnable = settle(wishes)
             guard !runnable.isEmpty else { return }
+            room.update { $0.convertsRAWs = runnable.contains { $0.choice.converts != nil } }
             guard await work(on: runnable) else { return }
         }
     }
