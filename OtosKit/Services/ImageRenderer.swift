@@ -60,8 +60,8 @@ final nonisolated class ImageRenderer: Sendable {
         /// `image` as a layer shows it, when its decode already drew it as one (a JPEG's
         /// `wholeDrawn` route); a pane draws any other rendering once (`DisplayImage.shown`).
         let shown: DisplayImage?
-        /// How much brighter each part of `image` is in HDR (`HDRLook`, ADR 0087): a RAW's by
-        /// Apple's own rendering of its light, an HDR file's by its own; nil for an SDR photo.
+        /// How much brighter each part of `image` is in HDR (`HDRLook`, ADR 0087): a RAW's by the
+        /// look, an HDR file's by its own; nil for an SDR photo.
         /// `image` is the same either way.
         var gain: GainMap?
         /// The GPU work a RAW's develop took; nil for a still Image I/O decoded.
@@ -522,13 +522,11 @@ final nonisolated class ImageRenderer: Sendable {
         }
     }
 
-    /// The gain of a RAW developed as `sdr`, from `hdr`: the same develop, edited and framed the
-    /// same, with its light above white kept. The map Core Image writes for the two (ADR 0093).
+    /// The gain of a RAW developed as `sdr`, by the look (ADR 0094), from `hdr`: the same develop,
+    /// edited and framed the same, with its light above white kept.
     static func rawGain(sdr: CGImage, hdr: CIImage, context: CIContext) throws -> GainMap? {
         let placed = hdr.resampled(toWidth: sdr.width, height: sdr.height)
-        guard let gain = HDRLook.recorded(
-            sdr: CIImage(cgImage: sdr), hdr: placed, headroom: exp2(GainMap.measuredStops), dark: HDRLook.rawDark
-        ) else { return nil }
+        guard let gain = HDRLook.developed(sdr: CIImage(cgImage: sdr), extended: placed, stops: GainMap.measuredStops) else { return nil }
         return try GainMap.measured(gain, context: context)
     }
 

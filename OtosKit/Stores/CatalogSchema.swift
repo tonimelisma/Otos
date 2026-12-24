@@ -4103,11 +4103,11 @@ nonisolated enum CatalogSchema {
       AND edit_recipe_json LIKE '%"auto":"vivid"%'
     """
 
-    /// v102 (ADR 0093): a RAW's gain map leaves its dark tones alone. One stored before may light
-    /// a dark edge and hold a false peak, so every RAW's preview is owed its HDR again.
-    static let rawDarkTonesMigrationIdentifier = "v102_raw_dark_tones"
+    /// v102 (ADR 0094): a RAW's HDR is the iPhone's look. A RAW's preview stored before shows only
+    /// its light above white, and may light a dark edge, so every one is owed its HDR again.
+    static let rawIPhoneLookMigrationIdentifier = "v102_raw_iphone_look"
 
-    static let rawDarkTonesStatement = """
+    static let rawIPhoneLookStatement = """
     UPDATE media_asset SET preview_hdr_owed = 1
     WHERE kind = 'raw' AND preview_path IS NOT NULL AND rendered_source_size IS NOT NULL
     """

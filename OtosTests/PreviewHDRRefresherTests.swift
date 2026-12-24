@@ -99,11 +99,11 @@ struct PreviewHDRRefresherTests {
     }
 
     // Validates: ENR-041
-    /// A RAW owed its HDR is rendered again whether it has light above white or not: the preview
+    /// A RAW owed its HDR is rendered again whether it gets any or not: the preview
     /// it has may show another, which must not stay.
-    @Test func aRAWWithNoLightAboveWhiteLosesTheHDRItHad() async throws {
+    @Test func aRAWNearBlackLosesTheHDRItHad() async throws {
         try await withEditableLibrary(fileCount: 1, fileExtension: "dng", write: { url in
-            try RAWFixtures.linearDNG(width: 300, height: 200) { _, _ in SIMD3(repeating: 0.1) }.write(to: url)
+            try RAWFixtures.linearDNG(width: 300, height: 200) { _, _ in SIMD3(repeating: 0.002) }.write(to: url)
         }) { library in
             try await Self.storeSDRPreviews(library)
             let id = library.ids[0], directory = library.thumbnailDirectory

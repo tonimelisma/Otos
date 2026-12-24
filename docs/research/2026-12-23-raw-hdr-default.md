@@ -1,6 +1,6 @@
 # What Apple's default HDR of a RAW is, and what making it costs (2026-12-23)
 
-Serves ADR 0093. Apple M1 Pro with 16 GB, macOS 27.2. ARWs of 6192 × 4128 already on the Mac,
+Serves ADR 0093 and ADR 0094. Apple M1 Pro with 16 GB, macOS 27.2. ARWs of 6192 × 4128 already on the Mac,
 developed with RAW9 as `ImageRenderer` does. Otos was converting other RAWs meanwhile, so the times
 are of a busy machine; the options were rotated from file to file so each met the same load.
 
@@ -48,3 +48,14 @@ Highlights at -100. With Highlights at -100 the light above white starts to show
 light of the darkest tones away and none of the real. With it that RAW peaks at 4.4. A misplaced
 edge in a brighter tone still gets the ratio of the two: up to 2.7 stops in that RAW between 0.1
 and 0.15, before the ramp, and 2.0 above it.
+
+## How much of a photo each look lifts
+
+Eight RAWs with Vivid at 2,560 pixels, the share of pixels lifted by more than half a stop:
+
+| | Apple's default | The iPhone's curve |
+|---|---|---|
+| Seven of them | 0 to 0.99 % | 26 to 70 % |
+| One with a large white area | 4.2 % | 46 % |
+
+Two of the eight had no light above white, and no HDR under Apple's default.

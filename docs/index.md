@@ -135,7 +135,8 @@ Reversal plan).
 | [0090](adr/0090-raw-settings-in-one-tab.md) | Settings about RAWs in one tab, named by what goes to the Trash, and Auto for RAWs apart from Auto for camera videos |
 | [0091](adr/0091-raw-versions-as-wishes-reconciled-with-the-files.md) | RAW versions as wishes the files are reconciled with |
 | [0092](adr/0092-a-choice-is-the-photos-not-the-files.md) | A choice is the photo's, not the file's |
-| [0093](adr/0093-a-raws-hdr-is-apples-default.md) | A RAW's HDR is Apple's default rendering of it, on a full-size gain map |
+| [0093](adr/0093-a-raws-hdr-is-apples-default.md) | A RAW's HDR as Apple's default rendering (the look superseded by 0094), on a full-size gain map |
+| [0094](adr/0094-a-raws-hdr-is-the-iphones-look.md) | A RAW's HDR is the iPhone's look: every tone lifted, highlights the RAW's own |
 
 ## Research
 

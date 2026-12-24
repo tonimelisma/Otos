@@ -1,7 +1,8 @@
 # 0087. HDR photos as an iPhone makes them
 
-- Status: accepted; a RAW's look and its map's size superseded by
-  [0093](0093-a-raws-hdr-is-apples-default.md)
+- Status: accepted; a RAW's map's size superseded by
+  [0093](0093-a-raws-hdr-is-apples-default.md), its look restated by
+  [0094](0094-a-raws-hdr-is-the-iphones-look.md)
 - Date: 2026-12-16
 
 ## Context and problem

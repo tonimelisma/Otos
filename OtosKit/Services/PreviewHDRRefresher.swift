@@ -5,7 +5,7 @@ import OSLog
 /// Preview HDR refresh guide (ADR 0087, ENR-041)
 ///
 /// Gives the previews an Otos without HDR stored their gain maps, and the RAWs' an Otos that lit
-/// them otherwise stored the ones they have now (v100, ADR 0093). Every rendering it makes now
+/// them otherwise stored the ones they have now (v100 to v102, ADR 0094). Every rendering it makes now
 /// says whether the photo is HDR; a row whose preview was rendered before says nothing
 /// (`media_asset.preview_hdr_owed`), and this owner answers for it: a RAW, and a file whose
 /// header says it is HDR (`OriginalHeader.hdrForm`), is rendered again with the edit it has; any

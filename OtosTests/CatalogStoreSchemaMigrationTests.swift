@@ -387,7 +387,7 @@ struct CatalogStoreSchemaMigrationTests {
             CatalogSchema.rawVersionWishMigrationIdentifier,
             CatalogSchema.rawPreviewHDRMigrationIdentifier,
             CatalogSchema.vividPreviewHDRMigrationIdentifier,
-            CatalogSchema.rawDarkTonesMigrationIdentifier,
+            CatalogSchema.rawIPhoneLookMigrationIdentifier,
         ])
         #expect(columns.contains("file_identifier"))
         #expect(rows == 1)
@@ -1127,7 +1127,7 @@ struct CatalogStoreSchemaMigrationTests {
     }
 
     // Validates: ENR-041
-    /// v100, v101 and v102 (ADR 0093): a RAW's preview is owed its HDR again, Vivid's from v101; a preview
+    /// v100, v101 (ADR 0093) and v102 (ADR 0094): a RAW's preview is owed its HDR again, Vivid's from v101; a preview
     /// not yet made and any other still's are not.
     @Test func theRAWPreviewHDRMigrationOwesRAWsTheirHDRAgain() async throws {
         let databaseURL = try makeTestDirectory().appending(path: "db/catalog.sqlite")
@@ -1167,7 +1167,7 @@ struct CatalogStoreSchemaMigrationTests {
         }
         // v102: one rendered again since is owed it once more.
         try await queue.write { db in try db.execute(sql: "UPDATE media_asset SET preview_hdr_owed = 0") }
-        try CatalogStore.migrator.migrate(queue, upTo: CatalogSchema.rawDarkTonesMigrationIdentifier)
+        try CatalogStore.migrator.migrate(queue, upTo: CatalogSchema.rawIPhoneLookMigrationIdentifier)
         let owed = try await queue.read { db in
             try String.fetchAll(db, sql: "SELECT relative_path FROM media_asset WHERE preview_hdr_owed = 1 ORDER BY relative_path")
         }

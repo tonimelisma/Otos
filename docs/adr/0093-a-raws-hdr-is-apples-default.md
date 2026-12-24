@@ -1,6 +1,6 @@
 # 0093. A RAW's HDR is Apple's default rendering of it
 
-- Status: accepted
+- Status: accepted; the look superseded by [0094](0094-a-raws-hdr-is-the-iphones-look.md), its map kept
 - Date: 2026-12-23
 
 ## Context and problem
@@ -55,19 +55,13 @@ holds. Serves APP-114 and ENR-041.
   since drawing it again develops the RAW again.
 - **A gain that never reaches an eighth of a stop is none**: the SDR picture's rounding to 8 bits
   alone reads as up to 0.07 stops just above black. The RAW is then SDR.
-- **A dark tone has no gain** (`HDRLook.rawDark`): none where the SDR picture's brightest channel is
-  under 0.1, all of it from 0.25 on. The decoder corrects the lens in each develop by itself, so the
-  two can sit a pixel apart, and a dark leaf is then compared with the bright rock beside it: one
-  such pixel gave a photo a peak of 228 times white, and the map's 255 with it. The decoder puts no
-  light above white in tones this dark, even with Highlights at -100. Turning its lens correction
-  off, or aligning the two, would change the picture or guess at what the decoder did.
 - **Vivid's is made the same way** (ADR 0088), through Vivid's own sliders. It was first left at the
   1.22 times white of the camera's Vivid pictures, but those are SDR: that number is the room their
   video range leaves above white, not a look in HDR. Six RAWs with Vivid reach 1.9 to 4.3 times
   white, and clouds that are plain white in SDR show their detail.
 - **Files that are HDR themselves are unchanged**: their own HDR, on a map of half their size.
-- **Previews stored before** are owed their HDR again (v100, v101 for Vivid's, and v102 for the
-  dark tones), and `PreviewHDRRefresher` renders them from originals already on the Mac.
+- **Previews stored before** are owed their HDR again (v100, and v101 for Vivid's), and
+  `PreviewHDRRefresher` renders them from originals already on the Mac.
 
 ## Consequences
 
@@ -78,9 +72,9 @@ holds. Serves APP-114 and ENR-041.
 
 ## Confirmation
 
-`HDRLookTests` (a RAW's own light, a dark RAW, a dark tone beside a bright one, the map against
-Core Image's), `ColorGradeTests` (Vivid), `PreviewHDRRefresherTests` (a RAW that loses its HDR) and `CatalogStoreSchemaMigrationTests`
-(v100, v101, v102). Measurements: `docs/research/2026-12-23-raw-hdr-default.md`.
+`HDRLookTests` (a RAW's own light, a dark RAW, the map against Core Image's), `ColorGradeTests`
+(Vivid), `PreviewHDRRefresherTests` (a RAW that loses its HDR) and `CatalogStoreSchemaMigrationTests`
+(v100, v101). Measurements: `docs/research/2026-12-23-raw-hdr-default.md`.
 
 ## Retirement proof
 
