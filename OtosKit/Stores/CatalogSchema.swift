@@ -4112,6 +4112,84 @@ nonisolated enum CatalogSchema {
     WHERE kind = 'raw' AND preview_path IS NOT NULL AND rendered_source_size IS NOT NULL
     """
 
+    /// v103 (ADR 0095): a photo's framing is one for its files, so it is stored apart from the
+    /// edit that is each file's own.
+    /// - `media_asset.framing_json` takes the turns, flips, level and crop out of
+    ///   `edit_recipe_json`, which keeps their neutral values, as a recipe without them is
+    ///   written; null when the photo is as shot.
+    /// - `media_asset.framing_sequence` orders the acts that set it. The photos cropped before
+    ///   are ordered by when each one's preview was last written, which a save of its edit does:
+    ///   the catalog held no order of its own. v102 has every RAW's preview drawn again, so a
+    ///   RAW's tells when only while that is still owed (`preview_hdr_owed`). A file whose date
+    ///   is not known comes before those whose is, and its edit revision decides between equals.
+    ///
+    /// `converted_recipe_json` stays: a framing in it says the conversion was developed framed.
+    /// No image shows anything else, so no rendering is owed; the Store brings the files of a
+    /// photo in line once it knows how the user pairs them (`CatalogStore.settlePhotos`).
+    static let photoFramingMigrationIdentifier = "v103_photo_framing"
+
+    private static let v103NeutralFraming = [
+        "flipHorizontal": "false", "flipVertical": "false", "quarterTurns": "0", "straighten": "0",
+    ]
+
+    /// Runs with the folder the previews are in, when the catalog has one.
+    static func migrateToPhotoFraming(_ db: Database, previews: URL?) throws {
+        try db.execute(sql: "ALTER TABLE media_asset ADD COLUMN framing_json TEXT")
+        try db.execute(sql: "ALTER TABLE media_asset ADD COLUMN framing_sequence INTEGER")
+        struct Framed {
+            let rowID: Int64
+            let own: String
+            let framing: String
+            /// When its preview was last written; the distant past when that does not say.
+            let drawn: Date
+            let revision: Int64
+        }
+        var framed: [Framed] = []
+        let rows = try Row.fetchCursor(db, sql: """
+        SELECT rowid, edit_recipe_json, edit_revision, preview_path, kind = 'raw' AND preview_hdr_owed = 0 AS redrawn
+        FROM media_asset WHERE edit_recipe_json IS NOT NULL
+        """)
+        while let row = try rows.next() {
+            var own: [String] = []
+            var framing: [String] = []
+            var frames = false
+            for (key, value) in v86TopLevelMembers(row["edit_recipe_json"]) {
+                if key == "crop" {
+                    guard value != "null" else { continue }
+                    framing.append("\"crop\":\(value)")
+                    frames = true
+                } else if let neutral = v103NeutralFraming[key] {
+                    own.append("\"\(key)\":\(neutral)")
+                    framing.append("\"\(key)\":\(value)")
+                    frames = frames || value != neutral
+                } else {
+                    own.append("\"\(key)\":\(value)")
+                }
+            }
+            guard frames else { continue }
+            let isRedrawn: Bool = row["redrawn"] ?? false
+            let preview = isRedrawn ? nil : (row["preview_path"] as String?).flatMap { previews?.appending(path: $0) }
+            let drawn = preview.flatMap { try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }
+            framed.append(Framed(
+                rowID: row["rowid"], own: "{\(own.joined(separator: ","))}", framing: "{\(framing.joined(separator: ","))}",
+                drawn: drawn ?? .distantPast, revision: row["edit_revision"]
+            ))
+        }
+        framed.sort { ($0.drawn, $0.revision, $0.rowID) < ($1.drawn, $1.revision, $1.rowID) }
+        for (index, photo) in framed.enumerated() {
+            try db.execute(
+                sql: "UPDATE media_asset SET edit_recipe_json = ?, framing_json = ?, framing_sequence = ? WHERE rowid = ?",
+                arguments: [photo.own, photo.framing, index + 1, photo.rowID]
+            )
+        }
+        try db.execute(sql: """
+        CREATE INDEX idx_media_asset_framed ON media_asset(framing_sequence) WHERE framing_sequence IS NOT NULL
+        """)
+        OtosLog.persistence.noticeOperation("catalog.migration.photoFraming", phase: "finish", fields: [
+            "framed": "\(framed.count)", "undated": "\(framed.count { $0.drawn == .distantPast })",
+        ])
+    }
+
     /// v90, and how many recipes it took back (`op=catalog.migration.exposureRange`).
     static func migrateToExposureRange(_ db: Database) throws {
         try db.execute(sql: exposureRangeStatement)

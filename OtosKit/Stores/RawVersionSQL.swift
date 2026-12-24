@@ -165,11 +165,12 @@ nonisolated enum RawVersionSQL {
         return shots
     }
 
-    /// Whether the RAW holds an edit the person made, and its size.
+    /// Whether the RAW holds an edit of its own the person made, and its size. Its framing is its
+    /// photo's, which the files kept hold too (ADR 0095).
     static func rawFacts(_ key: AssetKey, db: Database) throws -> (hasEdit: Bool, byteSize: Int64?) {
         let row = try Row.fetchOne(
             db,
-            sql: "SELECT \(EditSQL.isAuthored()) AS edited, byte_size FROM media_asset WHERE \(AssetKey.exactText())",
+            sql: "SELECT \(EditSQL.isOwnAuthored()) AS edited, byte_size FROM media_asset WHERE \(AssetKey.exactText())",
             arguments: key.arguments
         )
         return (row?["edited"] ?? false, row?["byte_size"])

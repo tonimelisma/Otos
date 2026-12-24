@@ -394,7 +394,7 @@ struct CatalogChangeNamingTests {
         #expect(choice.facts == .choices)
         #expect(choice.rows == [to])
         var edit = CarriedWorkWrite()
-        edit.record(DuplicateCarryRecord(from: from, to: to, previous: .edit(nil)))
+        edit.record(DuplicateCarryRecord(from: from, to: to, previous: .edit(own: true, framing: false)))
         #expect(edit.facts == CatalogChangedFacts.edit.union(.duplicateFacts))
     }
 }

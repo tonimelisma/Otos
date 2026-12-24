@@ -542,14 +542,16 @@ actor RawVersionCoordinator {
         return conversion
     }
 
-    /// The recipe a rendering of the RAW is drawn with now, as enrichment decides it (ADR 0075).
+    /// The RAW's own edit as a rendering of it is drawn with now, as enrichment decides it
+    /// (ADR 0075). Its framing is left out: a conversion holds the whole frame and takes its
+    /// photo's framing as the RAW does (ADR 0095), so the crop can still be changed on either.
     private func recipe(for raw: MediaAssetID) async throws -> EditRecipe {
         let edit = try await store.backgroundReads.renderingEdit(for: raw)
-        guard edit.appliesAuto(to: raw.fileURL) else { return edit.recipe }
+        guard edit.appliesAuto(to: raw.fileURL) else { return edit.recipe.unframed }
         // Vivid's values are the same for every RAW (ADR 0088).
         guard edit.defaultAuto.raw != .vivid else { return EditRecipe.neutral.vivid }
         do {
-            return try await readAuto(raw.fileURL) ?? edit.recipe
+            return try await (readAuto(raw.fileURL) ?? edit.recipe).unframed
         } catch {
             log("autoFailed", error, raw)
             throw Failure.undecodable

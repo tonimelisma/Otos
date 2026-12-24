@@ -73,7 +73,7 @@ actor PeopleAssignment: QuiescentOwner {
     /// face, its capture date, kind and grouping (`.faceTiles`), so a date of a photo nobody is
     /// in wakes nothing. Not `.peopleGallery`, which this owner writes.
     static let inputs: CatalogChangedFacts = [
-        .faces, .membership, .faceTiles, .choices, .copies, .stacks,
+        .faces, .membership, .faceTiles, .choices, .stackKeys, .copies, .stacks,
     ]
 
     private nonisolated let bell: AsyncStream<Void>

@@ -47,7 +47,7 @@ nonisolated enum PreviewHDRSQL {
     """
 
     private static let columns = """
-    SELECT library_root_id, relative_path, kind, edit_recipe_json, edit_revision, rendered_source_size, rendered_source_mtime
+    SELECT library_root_id, relative_path, kind, \(EditSQL.recipeColumns()), edit_revision, rendered_source_size, rendered_source_mtime
     """
 
     private static let currentPredicate = """

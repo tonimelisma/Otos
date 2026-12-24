@@ -33,6 +33,40 @@ struct RawVersionCoordinatorTests {
         await library.close()
     }
 
+    // Validates: ARC-075
+    /// A cropped RAW is developed whole, with its own light, and its conversion takes the crop as
+    /// any file of the photo does: it can still be changed on either.
+    @Test func aCroppedRAWIsDevelopedWholeAndItsConversionTakesTheCrop() async throws {
+        let developed = Mutex<[EditRecipe]>([])
+        let library = try await Library.make(["a/DSC1.ARW"]) { raw, recipe, format, url in
+            developed.withLock { $0.append(recipe) }
+            try await Library.still(raw, recipe, format, url)
+        }
+        let raw = library.id("a/DSC1.ARW"), converted = library.id("a/DSC1 (Otos).heic")
+        let asset = try #require(try await library.store.windowReads.mediaAssets(for: [raw])[raw])
+        // The square the stand-in converter writes.
+        _ = await library.store.applyEnrichmentBatch([EnrichmentResult(
+            id: raw, metadata: AssetMetadata(timestamps: [], pixelWidth: 4000, pixelHeight: 4000), enrichedKind: .raw,
+            thumbnailPath: nil, sourceSize: asset.byteSize,
+            sourceMTimeSeconds: MediaAsset.mtimeSeconds(asset.contentModifiedAt), contentHash: nil
+        )])
+        var light = EditRecipe.neutral
+        light.exposure = 0.5
+        var cropped = light
+        cropped.crop = EditCrop(left: 0.1, top: 0.1, width: 0.5, height: 0.5)
+        _ = try await library.store.setEditRecipe(cropped, for: raw)
+
+        let outcome = try await library.run([raw], .init(converts: .heif, keeps: .all))
+        await library.store.photosSettled()
+
+        #expect(outcome.converted == 1)
+        #expect(developed.withLock { $0 } == [light])
+        let edit = try await library.store.windowReads.renderingEdit(for: converted)
+        #expect(edit.recipe.crop == cropped.crop)
+        #expect(edit.recipe.exposure == 0, "the light is in the picture already")
+        await library.close()
+    }
+
     // Validates: APP-119
     /// The queue says which RAWs wait for a conversion: both asked for while they wait, and
     /// none once both are converted. A request that converts nothing is not waiting.

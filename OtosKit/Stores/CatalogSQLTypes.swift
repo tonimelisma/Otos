@@ -150,7 +150,7 @@ nonisolated struct CarriedWorkWrite: Equatable, Sendable {
         case .choice: facts.insert(.choices)
         case .edit: facts.formUnion(CatalogChangedFacts.edit.union(.duplicateFacts))
         }
-        rows.insert(carried.to)
+        rows.formUnion(carried.alsoFramed.union([carried.to]))
     }
 }
 

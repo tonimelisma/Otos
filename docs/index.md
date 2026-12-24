@@ -137,6 +137,7 @@ Reversal plan).
 | [0092](adr/0092-a-choice-is-the-photos-not-the-files.md) | A choice is the photo's, not the file's |
 | [0093](adr/0093-a-raws-hdr-is-apples-default.md) | A RAW's HDR as Apple's default rendering (the look superseded by 0094), on a full-size gain map |
 | [0094](adr/0094-a-raws-hdr-is-the-iphones-look.md) | A RAW's HDR is the iPhone's look: every tone lifted, highlights the RAW's own |
+| [0095](adr/0095-a-framing-is-the-photos-not-the-files.md) | A photo's crop, level, turns and flips are one for its files; light and color are each file's own |
 | [0096](adr/0096-a-raw-downloaded-to-convert-leaves-again.md) | A RAW downloaded to be converted leaves the Mac again, and a full disk pauses the queue |
 
 ## Research

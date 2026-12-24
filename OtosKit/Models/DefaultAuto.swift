@@ -84,13 +84,16 @@ typealias DefaultAutoReader = @Sendable (URL) async throws -> AutoAdjustmentRead
 /// edit was read. A rendering of an unedited item Auto covers names the setting, so the catalog
 /// refuses one decided under a setting that has since changed (`CatalogStore.EnrichmentResultEdit`).
 nonisolated struct RenderingEdit: Equatable, Sendable {
+    /// The file's own edit; nil when it has none.
     let saved: EditRecipe?
+    /// What the file shares with its photo (ADR 0095), drawn over whatever edit is its own.
+    var framing = EditFraming.neutral
     let revision: Int64
     let defaultAuto: DefaultAutoSetting
 
     /// The recipe a rendering draws; neutral when none is saved.
     var recipe: EditRecipe {
-        saved ?? .neutral
+        (saved ?? .neutral).framed(framing)
     }
 
     /// Whether a rendering of the item at `url` applies Auto first: an item Auto covers with no

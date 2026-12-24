@@ -186,7 +186,7 @@ extension CatalogStore {
                 operation.contentHash?.data,
                 operation.contentHash == nil ? nil : byteSize,
                 operation.contentHash == nil ? nil : Int(contentModifiedAt.timeIntervalSince1970.rounded(.down)),
-            ] + source + source + source
+            ] + source + source + source + source + source
                 + AssetKey(rootID: destinationRootID, path: relativePath).arguments
         )
         try writeLandedProducts(landed, db: db)
@@ -246,7 +246,7 @@ extension CatalogStore {
             renderedSourceSize: row["rendered_source_size"],
             renderedSourceMTimeSeconds: row["rendered_source_mtime"],
             renderedRevision: row["rendered_revision"] ?? 0,
-            recipe: CatalogStore.storedEditRecipe(json: row["edit_recipe_json"], revision: row["edit_revision"] ?? 0),
+            recipe: CatalogStore.storedEditRecipe(row),
             thumbnailPath: row["thumbnail_path"],
             previewPath: row["preview_path"],
             previewHDROwed: row["preview_hdr_owed"]

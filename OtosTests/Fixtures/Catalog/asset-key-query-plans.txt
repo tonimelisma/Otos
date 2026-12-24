@@ -264,7 +264,11 @@ SCALAR SUBQUERY 1
   SEARCH media_asset USING INDEX sqlite_autoindex_media_asset_1 (library_root_id=? AND relative_path=?)
 SCALAR SUBQUERY 2
   SEARCH media_asset USING INDEX sqlite_autoindex_media_asset_1 (library_root_id=? AND relative_path=?)
+SCALAR SUBQUERY 5
+  SEARCH media_asset USING INDEX sqlite_autoindex_media_asset_1 (library_root_id=? AND relative_path=?)
 SCALAR SUBQUERY 3
+  SEARCH media_asset USING INDEX sqlite_autoindex_media_asset_1 (library_root_id=? AND relative_path=?)
+SCALAR SUBQUERY 4
   SEARCH media_asset USING INDEX sqlite_autoindex_media_asset_1 (library_root_id=? AND relative_path=?)
 
 == AssetEnrichmentSQL.reusableEnrichmentOverlaySQL

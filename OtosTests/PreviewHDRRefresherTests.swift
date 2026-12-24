@@ -114,6 +114,24 @@ struct PreviewHDRRefresherTests {
         }
     }
 
+    // Validates: ENR-041, ARC-075
+    /// Asked for alone or in the walk, a photo's preview is drawn with the framing its files share.
+    @Test func onePhotoIsReadWithItsFraming() async throws {
+        try await withEditableLibrary(fileCount: 1, fileExtension: "heic", write: Self.writeHDR) { library in
+            var turned = EditRecipe.neutral
+            turned.quarterTurns = 1
+            try await Self.storeSDRPreviews(library)
+            _ = try await library.store.setEditRecipe(turned, for: library.ids[0])
+            try await Self.database(library).write { db in
+                try db.execute(sql: "UPDATE media_asset SET rendered_revision = edit_revision, preview_hdr_owed = 1")
+            }
+            let reads = library.store.backgroundReads
+            let one = try #require(try await reads.previewHDRCandidate(for: library.ids[0]))
+            #expect(one.recipe.quarterTurns == 1)
+            #expect(try await reads.previewHDRCandidates(after: nil, limit: 10) == [one])
+        }
+    }
+
     // Validates: ENR-041
     /// A RAW owed its HDR is rendered again whether it gets any or not: the preview
     /// it has may show another, which must not stay.
