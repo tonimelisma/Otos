@@ -633,11 +633,11 @@ Validates tag sits on a test that can fail.
 
 - **ARC-074** Every file of one photo — a pair's, a converted shot's or a shutter press's (ARC-062, ARC-073) — shall hold one choice, Liked, Not Rated or Disliked (ADR 0092), with every identical copy of those files (APP-089) and the files of the copies' own photos. [verified]
   - An act on any file shall be written on all of them in its own transaction, as one act; what it reports as held before shall be about the files it named, so its undo is exact.
-  - When files of one photo hold different choices, the latest act on any of them (`media_choice_sequence`), a Not Rated act included, shall be the photo's, and a file nobody rated shall take it.
+  - When files of one photo hold different choices, the latest Like or Dislike on any of them (`media_choice_sequence`) shall be the photo's: Not Rated on one file, set while it was chosen apart, shall never take a Like or a Dislike from another.
   - A file that joins a photo shall take the photo's choice once the change that joined it is announced, and an imported copy in the transaction that settles it, its source's choice deciding only for a photo nobody rated.
   - Once the user's pairing (APP-094) is handed to the Store, and whenever it changes, every photo with a Liked or Disliked file shall be brought to one choice, so photos rated file by file before are too.
   - The frames of a burst shall be chosen apart, and so shall a RAW and its processed file while Settings shows them separately.
-  Example: Given a RAW, its camera HEIF and the HEIF Otos converted, Like on the camera's is on all three and Not Rated on the RAW takes it off all three; given a HEIF Liked and its RAW set to Not Rated later, both are Not Rated after the launch; given a Liked iPhone original, the copy Photos rendered takes the Like when its metadata is read; given a card's Liked RAW landing beside a JPEG un-Liked since, the photo stays Not Rated.
+  Example: Given a RAW, its camera HEIF and the HEIF Otos converted, Like on the camera's is on all three and Not Rated on the RAW takes it off all three; given a HEIF Liked and its RAW set to Not Rated later, when each file was rated apart, both are Liked after the launch; given a Liked iPhone original, the copy Photos rendered takes the Like when its metadata is read; given a card's Liked RAW landing beside a JPEG un-Liked since, the photo stays Not Rated.
   Implemented in: `OtosKit/Stores/PhotoChoiceSQL.swift`, `OtosKit/Stores/CatalogStore.swift`, `OtosKit/ViewModels/CatalogWindowViewModelCuration.swift`
 
 
