@@ -857,6 +857,13 @@ actor CatalogStore {
     /// The user's preference, handed over before the catalog starts and on every change
     /// (`setRawPairing`).
     private(set) var rawPairing: RawPairing = .paired
+    /// The user's pairing has been handed over (`setRawPairing`): until it has, two files may be
+    /// two photos the user rates apart, so no photo's choices are settled.
+    private var isRawPairingChosen = false
+    /// The rows whose photos may hold different choices since the last settling began
+    /// (`requestPhotoChoices`), and the one task that settles them, while it runs.
+    private var photoChoicesOwed = CatalogChangedRows.none
+    private var photoChoicesTask: Task<Void, Never>?
     /// Bytes the WAL file may reach before a bulk write checkpoints it, and the size SQLite
     /// truncates it to when it restarts the log (64 MiB). While readers overlap one another
     /// back to back — the window, enrichment and the derived owners during a listing —
@@ -1115,6 +1122,7 @@ actor CatalogStore {
         filesystemEventSink?.finish()
         filesystemEventConsumer?.cancel()
         integrityScanTask?.cancel()
+        photoChoicesTask?.cancel()
         for task in scanTasks.values {
             task.cancel()
         }
@@ -4430,44 +4438,28 @@ extension CatalogStore {
         return previous
     }
 
+    /// Writes each assignment on every file of its photo (ADR 0092, `PhotoChoiceSQL.act`), in
+    /// the one transaction. The result is about the assets named: what each held before, and how
+    /// many of them changed.
     func setMediaChoices(_ assignments: [MediaAssetID: MediaChoice]) async throws -> MediaChoiceMutationResult {
         guard !assignments.isEmpty else {
             return MediaChoiceMutationResult(existingCount: 0, changedCount: 0)
         }
         let rootIDs = roots.rowIDSnapshot()
-        let dbWriter = try database()
-        let result = try await dbWriter.write { db in
-            var existingCount = 0
-            var changedCount = 0
-            var previous: [MediaAssetID: MediaChoice] = [:]
-            for (id, choice) in assignments {
-                guard let rootID = rootIDs[id.libraryRootPath] else {
-                    continue
-                }
-                guard let current = try String.fetchOne(
-                    db,
-                    sql: AssetRowSQL.mediaChoiceSQL,
-                    arguments: AssetKey(rootID: rootID, path: id.relativePath).arguments
-                ) else {
-                    continue
-                }
-                existingCount += 1
-                previous[id] = MediaChoice(rawValue: current) ?? .default
-                try db.execute(
-                    sql: AssetRowSQL.changeMediaChoiceSQL,
-                    arguments: [choice.rawValue]
-                        + AssetKey(rootID: rootID, path: id.relativePath).arguments
-                        + [choice.rawValue]
-                )
-                changedCount += db.changesCount
-            }
-            return MediaChoiceMutationResult(
-                existingCount: existingCount,
-                changedCount: changedCount,
-                previous: previous
-            )
+        let ids = Dictionary(uniqueKeysWithValues: assignments.keys.compactMap { id in
+            rootIDs[id.libraryRootPath].map { (AssetKey(rootID: $0, path: id.relativePath), id) }
+        })
+        let choices = ids.compactMapValues { assignments[$0] }
+        let photos = PhotoChoiceSQL.Photos(rootPaths: roots.pathsByRowID, pairing: rawPairing)
+        let written = try await database().write { db in
+            try PhotoChoiceSQL.act(choices, in: photos, db: db)
         }
-        if result.changedCount > 0 {
+        let result = MediaChoiceMutationResult(
+            existingCount: written.previous.count,
+            changedCount: written.changedNamed,
+            previous: Dictionary(uniqueKeysWithValues: written.previous.compactMap { key, choice in ids[key].map { ($0, choice) } })
+        )
+        if written.changed > 0 {
             notifyCatalogChanged(.changed(.choices))
         }
         OtosLog.catalog.noticeOperation(
@@ -4478,6 +4470,7 @@ extension CatalogStore {
                 "requested": "\(assignments.count)",
                 "existing": "\(result.existingCount)",
                 "changed": "\(result.changedCount)",
+                "files": "\(written.changed)",
             ]
         )
         return result
@@ -7825,7 +7818,7 @@ extension CatalogStore {
         // The coverage guard waits for the Store's own work this cancels: what it wrote before
         // the shutdown overtook it is announced as that work ends.
         changeAudit?.shutDown(
-            [reconcileLoop, filesystemEventConsumer, integrityScanTask].compactMap(\.self)
+            [reconcileLoop, filesystemEventConsumer, integrityScanTask, photoChoicesTask].compactMap(\.self)
                 + Array(scanTasks.values) + Array(filesystemEventPasses.values)
         )
         reconcileDoorbell?.finish()
@@ -7868,6 +7861,8 @@ extension CatalogStore {
         filesystemEventConsumer = nil
         filesystemWatchingStarted = false
         filesystemWatchingArmed.removeAll()
+        photoChoicesOwed = .none
+        photoChoicesTask?.cancel()
         // This change follows no write: the roots' own state moved, every scan and watch
         // ended, and no row changed. The coverage guard heard the shutdown, and does not hear
         // this as a change announcing a write (`CatalogWriteAudit.shutDown`).
@@ -9299,7 +9294,84 @@ private extension CatalogStore {
     private func notifyCatalogChanged(_ change: CatalogStoreChange) {
         changeAudit?.changeSent(change)
         deliver(change)
+        if !change.facts.isDisjoint(with: [.membership, .kindAndFormat, .grouping, .stacks]) {
+            requestPhotoChoices(change.rows)
+        }
     }
+
+    /// The files of `rows` may be of other photos than before: a file came, went or came back,
+    /// or what makes it part of a photo changed. Their photos are brought to one choice by one
+    /// task, which takes what is asked while it works once it is done with what it has.
+    /// Nothing is asked before the catalog is loaded; the load announces every row, which asks
+    /// for every photo.
+    private func requestPhotoChoices(_ rows: CatalogChangedRows) {
+        guard started, isRawPairingChosen, rows != .none else { return }
+        photoChoicesOwed = switch (photoChoicesOwed, rows) {
+        case (.none, _): rows
+        case let (.named(owed), .named(more)): .rows(owed.ids.union(more.ids))
+        default: .unnamed
+        }
+        guard photoChoicesTask == nil else { return }
+        photoChoicesTask = Task(priority: .utility) { [weak self] in
+            await self?.settlePhotoChoices()
+        }
+    }
+
+    /// Brings the owed photos to one choice each (`PhotoChoiceSQL.settle`). Which photos disagree
+    /// is found by a background read, so a pass that finds none, as nearly all do, never takes
+    /// the writer; those it finds are judged again in the write.
+    private func settlePhotoChoices() async {
+        defer { photoChoicesTask = nil }
+        while photoChoicesOwed != .none, !Task.isCancelled {
+            let owed = photoChoicesOwed
+            photoChoicesOwed = .none
+            let start = ContinuousClock.now
+            let photos = PhotoChoiceSQL.Photos(rootPaths: roots.pathsByRowID, pairing: rawPairing)
+            var keys: [AssetKey]?
+            if case let .named(rows) = owed {
+                let rootIDs = roots.rowIDSnapshot()
+                keys = rows.ids.compactMap { id in
+                    rootIDs[id.libraryRootPath].map { AssetKey(rootID: $0, path: id.relativePath) }
+                }
+            }
+            do {
+                let disagreeing = try await reader(for: backgroundReads.lane).readFreeingConnection { [keys] db in
+                    let files = try keys.map { try PhotoChoiceSQL.files($0, db: db) } ?? PhotoChoiceSQL.chosenFiles(db: db)
+                    return try PhotoChoiceSQL.disagreeing(files, in: photos, db: db).map { $0.map(\.key) }
+                }
+                let readMs = DiagnosticsTiming.milliseconds(since: start)
+                var changed = 0
+                var next = 0
+                while next < disagreeing.count, !Task.isCancelled {
+                    let page = disagreeing[next ..< min(next + Self.photoChoicesPerWrite, disagreeing.count)].flatMap(\.self)
+                    next += Self.photoChoicesPerWrite
+                    changed += try await database().write { db in
+                        try PhotoChoiceSQL.settle(PhotoChoiceSQL.files(page, db: db), in: photos, db: db)
+                    }
+                }
+                if changed > 0 {
+                    notifyCatalogChanged(.changed(.choices))
+                }
+                if changed > 0 || keys == nil {
+                    OtosLog.catalog.noticeOperation("photoChoice.settle", phase: "finish", fields: [
+                        "asked": keys.map { "\($0.count)" } ?? "all",
+                        "photos": "\(disagreeing.count)",
+                        "files": "\(changed)",
+                        "readMs": "\(readMs)",
+                        "ms": "\(DiagnosticsTiming.milliseconds(since: start))",
+                    ])
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                // The photos stay as they were; the next launch asks for every one again.
+                OtosLog.catalog.errorOperation("photoChoice.settle", phase: "failed", fields: ["error": String(describing: error)])
+            }
+        }
+    }
+
+    /// How many photos one write brings to one choice: the first launch after the photos were
+    /// rated file by file can owe thousands, and the user's own writes wait behind each.
+    private static let photoChoicesPerWrite = 500
 
     /// Yields `change` to every subscriber and counts it.
     private func deliver(_ change: CatalogStoreChange) {
@@ -10620,7 +10692,8 @@ extension CatalogStore {
         }
 
         let derivedFolder = derivedFolder
-        let upsert = try writeJournal(dbWriter) { db in
+        let photos = isRawPairingChosen ? PhotoChoiceSQL.Photos(rootPaths: roots.pathsByRowID, pairing: rawPairing) : nil
+        let (upsert, joined) = try writeJournal(dbWriter) { db in
             var landedRendering: LandedRendering?
             if let rendering {
                 let staged = [rendering.thumbnail, rendering.preview].compactMap(\.self)
@@ -10665,17 +10738,24 @@ extension CatalogStore {
                 metadata: metadata,
                 rendering: landedRendering
             ), db: db)
+            // The choice the copy carries is its source's; the photo it joins may have been
+            // rated since, so the photo's own act decides, in this transaction (ADR 0092).
+            let landedKey = AssetKey(rootID: rootRowID, path: operation.destinationRelativePath)
+            let joined = try photos.map { photos in
+                try PhotoChoiceSQL.settle(PhotoChoiceSQL.files([landedKey], db: db), joining: [landedKey], in: photos, db: db)
+            }
             try Self.deleteActiveFileOperation(key: operation.operationKey, db: db)
-            return upsert
+            return (upsert, joined ?? 0)
         }
         if metadataOrigin != .reused || renderingOrigin != .reused {
             localBytesAwaitingProducts.append(destinationID)
         }
         _ = bumpNamespaceRevision(for: operation.destinationRootPath)
-        // A row that moved to the copy's path left one this write does not name.
+        // A row that moved to the copy's path left one this write does not name, and the other
+        // files of the copy's photo may have taken its choice.
         notifyCatalogChanged(.changed(
             CatalogChangedFacts.settledImport.union(upsert.facts),
-            rows: upsert == .moved ? .unnamed : .rows([destinationID])
+            rows: upsert == .moved || joined > 0 ? .unnamed : .rows([destinationID])
         ))
         requestReconcile()
         OtosLog.catalog.noticeOperation("mediaOperation.settle", phase: "finish", fields: [
@@ -11162,10 +11242,25 @@ extension CatalogStore {
 // MARK: - Duplicates (ADR 0042)
 
 extension CatalogStore {
+    /// Waits for the photos asked for so far to hold one choice each.
+    func photoChoicesSettled() async {
+        while let task = photoChoicesTask {
+            await task.value
+        }
+    }
+
     /// A RAW and its processed file are one photo, or two, from now on. A change is a change
     /// of what decides the stacks, so every reader of stacks reads again.
+    ///
+    /// The first call is also when the Store learns how the user pairs files, so it is when it
+    /// may bring every photo's files to one choice (`settlePhotoChoices`), whatever the value.
     func setRawPairing(_ pairing: RawPairing) {
+        let wasChosen = isRawPairingChosen
+        isRawPairingChosen = true
         guard rawPairing != pairing else {
+            if !wasChosen {
+                requestPhotoChoices(.unnamed)
+            }
             return
         }
         rawPairing = pairing

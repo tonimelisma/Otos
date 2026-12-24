@@ -196,6 +196,42 @@ struct CatalogWindowViewModelChoiceShownFirstTests {
         }
     }
 
+    // Validates: APP-086, ARC-074
+    /// A choice on the tile of a photo of several files shows on each file the window holds, so
+    /// a filter takes the whole photo out in one step and no other file of it comes forward,
+    /// and a failed write takes it off each.
+    @Test func aChoiceShowsOnEveryFileOfThePhotoAndAFailureWithdrawsItFromEach() async throws {
+        try await withCatalogedLibrary(fileCount: 3) { library in
+            let held = HeldChoiceWrites(store: library.store, failing: [1])
+            let model = makeShownFirstModel(library, writer: held.writer)
+            defer { model.mediaChoiceForwardingTask?.cancel() }
+            let (raw, still, other) = (library.ids[0], library.ids[1], library.ids[2])
+            let photo = PhotoStack(
+                id: PhotoStackID(kind: .pair, libraryRootPath: library.rootPath, key: "choice"),
+                members: [raw, still], key: still, keyChoice: .notRated, rawMembers: [raw], photos: [still]
+            )
+            let collapsed = PhotoStackCollapse.collapse(
+                ids: library.ids, dayBuckets: [], coordinates: [], stacks: CatalogStacks([photo]), expanded: []
+            )
+            var state = shownFirstWindowState(ids: collapsed.ids, scope: .allMedia)
+            state.mediaGrid = CatalogMediaGridState(
+                descriptor: CatalogQueryDescriptor(scope: .allMedia), orderedAssetIDs: collapsed.ids, stacks: collapsed.grid
+            )
+            model.applyState(state)
+            _ = model.applyGridClick(hit: still, modifiers: [], orderedIDs: collapsed.ids)
+
+            model.submitMediaChoice(.liked, origin: .keyboard)
+            #expect(model.tileContentStore.content(for: still)?.detail.mediaChoice == .liked)
+            #expect(model.mediaChoiceOverlay.choice(for: raw) == .liked)
+            #expect(model.mediaChoiceOverlay.choice(for: other) == nil)
+
+            await held.release()
+            try await waitUntil { model.hasSettledMediaChoices }
+            #expect(model.tileContentStore.content(for: still)?.detail.mediaChoice == .notRated)
+            #expect(model.mediaChoiceOverlay.isEmpty)
+        }
+    }
+
     /// Reads each of `ids`' digest from its bytes, as enrichment would.
     private func digest(_ ids: some Sequence<MediaAssetID>, in library: CatalogedLibrary) async throws {
         let facts = try #require(await library.store.windowReads.planningMedia(for: library.rootPath))

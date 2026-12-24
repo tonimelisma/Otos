@@ -247,11 +247,11 @@ extension CatalogWindowViewModel {
         mediaChoiceOverlay.choice(for: id) ?? tileContentStore.content(for: id)?.detail.mediaChoice ?? .default
     }
 
-    /// Holds `assignments`, and each identical copy of their items the window holds, until
+    /// Holds `assignments`, and each other file and copy of their photos the window holds, until
     /// the catalog's word on them is read, and shows them now. Returns the overlay's command
     /// and the items it holds.
     private func holdChoices(_ assignments: [MediaAssetID: MediaChoice]) -> (command: UInt64, ids: [MediaAssetID]) {
-        let shown = withHeldCopies(assignments)
+        let shown = withHeldFiles(assignments)
         let held = mediaChoiceOverlay.submit(shown, shown: shownChoice(for:))
         showChoices(shown)
         // Command: Projection takes a target out of a choice filter before it hears the
@@ -260,22 +260,30 @@ extension CatalogWindowViewModel {
         return (held, Array(shown.keys))
     }
 
-    /// `choices` with every identical copy (ADR 0054) of their items that the window holds
-    /// taking its copy's choice. The catalog writes a choice on every copy in the act's own
-    /// transaction (`media_asset_choice_made`), so the window shows it on each copy in the
-    /// step that applies the act, and a failed write withdraws it from each. The copies are
-    /// the tiles the tile store holds, each by the copy key its detail read.
-    private func withHeldCopies(_ choices: [MediaAssetID: MediaChoice]) -> [MediaAssetID: MediaChoice] {
-        var byKey: [PhotoCopyKey: MediaChoice] = [:]
+    /// `choices` with the other files of their items' photos (ADR 0092) and every identical copy
+    /// (ADR 0054) the window holds taking the same choice. The catalog writes a choice on each in
+    /// the act's own transaction (`PhotoChoiceSQL.act`), so the window shows it on each in the
+    /// step that applies the act, and a filter that hides the tile's file hides the photo rather
+    /// than bringing its next file forward; a failed write withdraws it from each. The files are
+    /// the grid's own stacks', the copies the tiles the tile store holds, each by the copy key
+    /// its detail read.
+    private func withHeldFiles(_ choices: [MediaAssetID: MediaChoice]) -> [MediaAssetID: MediaChoice] {
+        var expanded = choices
+        let stacks = parts.gridStacks
         for (id, choice) in choices {
+            for file in stacks.photo(shownBy: id)?.members ?? [] where expanded[file] == nil {
+                expanded[file] = choice
+            }
+        }
+        var byKey: [PhotoCopyKey: MediaChoice] = [:]
+        for (id, choice) in expanded {
             if let key = tileContentStore.content(for: id)?.detail.copyKey {
                 byKey[key] = choice
             }
         }
         guard !byKey.isEmpty else {
-            return choices
+            return expanded
         }
-        var expanded = choices
         for (id, key) in tileContentStore.copies(among: Set(byKey.keys)) where expanded[id] == nil {
             expanded[id] = byKey[key]
         }
