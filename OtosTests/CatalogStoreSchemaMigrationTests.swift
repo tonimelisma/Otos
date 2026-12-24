@@ -116,8 +116,8 @@ struct CatalogStoreSchemaMigrationTests {
         let run = try CatalogStore.applyPendingMigrations(queue) { step, total in
             steps.record("\(step)/\(total)")
         }
-        #expect(steps.recorded == (1 ... 39).map { "\($0)/39" })
-        #expect(run.applied == 39)
+        #expect(steps.recorded == (1 ... 40).map { "\($0)/40" })
+        #expect(run.applied == 40)
         let applied = try await queue.read { db in try CatalogStore.migrator.appliedIdentifiers(db) }
         #expect(applied == Set(CatalogStore.knownMigrationIdentifiers))
 
@@ -151,8 +151,8 @@ struct CatalogStoreSchemaMigrationTests {
         let run = try CatalogStore.applyPendingMigrations(queue) { step, total in
             steps.record("\(step)/\(total)")
         }
-        #expect(steps.recorded == (1 ... 39).map { "\($0)/39" })
-        #expect(run.applied == 39)
+        #expect(steps.recorded == (1 ... 40).map { "\($0)/40" })
+        #expect(run.applied == 40)
     }
 
     private final class StepLog: Sendable {
@@ -387,6 +387,7 @@ struct CatalogStoreSchemaMigrationTests {
             CatalogSchema.rawVersionWishMigrationIdentifier,
             CatalogSchema.rawPreviewHDRMigrationIdentifier,
             CatalogSchema.vividPreviewHDRMigrationIdentifier,
+            CatalogSchema.rawDarkTonesMigrationIdentifier,
         ])
         #expect(columns.contains("file_identifier"))
         #expect(rows == 1)
@@ -1126,7 +1127,7 @@ struct CatalogStoreSchemaMigrationTests {
     }
 
     // Validates: ENR-041
-    /// v100 and v101 (ADR 0093): a RAW's preview is owed its HDR again, Vivid's by v101; a preview
+    /// v100, v101 and v102 (ADR 0093): a RAW's preview is owed its HDR again, Vivid's from v101; a preview
     /// not yet made and any other still's are not.
     @Test func theRAWPreviewHDRMigrationOwesRAWsTheirHDRAgain() async throws {
         let databaseURL = try makeTestDirectory().appending(path: "db/catalog.sqlite")
@@ -1164,6 +1165,13 @@ struct CatalogStoreSchemaMigrationTests {
             }
             #expect(owed == expected)
         }
+        // v102: one rendered again since is owed it once more.
+        try await queue.write { db in try db.execute(sql: "UPDATE media_asset SET preview_hdr_owed = 0") }
+        try CatalogStore.migrator.migrate(queue, upTo: CatalogSchema.rawDarkTonesMigrationIdentifier)
+        let owed = try await queue.read { db in
+            try String.fetchAll(db, sql: "SELECT relative_path FROM media_asset WHERE preview_hdr_owed = 1 ORDER BY relative_path")
+        }
+        #expect(owed == ["normal.ARW", "unedited.ARW", "vivid.ARW"])
     }
 
     // Validates: APP-116

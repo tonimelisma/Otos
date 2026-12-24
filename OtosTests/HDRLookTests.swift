@@ -121,6 +121,27 @@ struct HDRLookTests {
     }
 
     // Validates: APP-114
+    /// A RAW's two develops may sit a pixel apart, since the decoder corrects the lens in each by
+    /// itself: a dark leaf in one is then the bright rock beside it in the other. A dark tone has
+    /// no light above white, so it is lifted by nothing and never sets how bright the photo gets.
+    @Test func aDarkToneOfARAWIsNeverLitByWhatLiesBesideIt() throws {
+        func halves(_ left: CGFloat, _ right: CGFloat) -> CIImage {
+            func fill(_ value: CGFloat, width: CGFloat) -> CIImage {
+                CIImage(color: CIColor(red: value, green: value, blue: value, colorSpace: Self.linear)!)
+                    .cropped(to: CGRect(x: 0, y: 0, width: width, height: 96))
+            }
+            return fill(left, width: 64).composited(over: fill(right, width: 128))
+        }
+        let displayP3 = try #require(CGColorSpace(name: CGColorSpace.displayP3))
+        let bounds = CGRect(x: 0, y: 0, width: 128, height: 96)
+        let sdr = try #require(Self.context.createCGImage(halves(1, 0.002), from: bounds, format: .RGBA8, colorSpace: displayP3))
+        let gain = try #require(try ImageRenderer.rawGain(sdr: sdr, hdr: halves(2.5, 0.8), context: Self.context))
+        let stops = Self.stops(gain)
+        #expect(stops.right == 0, "the dark half is lit: \(stops)")
+        #expect(abs(gain.headroom - 2.5) < 0.03, "\(gain.headroom)")
+    }
+
+    // Validates: APP-114
     /// A RAW with no light above the SDR picture is SDR: the rounding of its shadows to 8 bits, the
     /// most there is just above black, is no light.
     @Test func aDarkRAWStaysSDR() async throws {

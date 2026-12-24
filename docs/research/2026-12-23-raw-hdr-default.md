@@ -33,3 +33,18 @@ Given the SDR picture and the develop at `extendedDynamicRangeAmount` 1 as `.hdr
 During an import of 157 RAWs, 73 conversions took a median of 6.3 s to develop, 2.7 s of it the
 gain, after waiting 2.8 s for a thumbnail's develop between each two. Beside description requests
 (604 of 664 s) a develop took 6.3 s; the six with next to none beside them, 4.5 s.
+
+## Where the two develops do not line up
+
+Six of 1,492 previews drawn in 90 minutes logged peaks of 29 to 363 times white. Their stored maps
+were lit in dark pixels along bright edges, most of them near the frame's border. One RAW repeats it
+every time, at 228 times white with Vivid and 76 without. The same RAW with the decoder's lens
+correction off peaks at 4.3, with 3 dark pixels lit in place of 2,793.
+
+Seven RAWs without lens correction, by the SDR picture's brightest channel in linear light: under
+0.15 no gain passes 0.14 stops at the 99.99th percentile, at neutral sliders, with Vivid and with
+Highlights at -100. With Highlights at -100 the light above white starts to show at 0.25, where the
+99.9th percentile is 1.15 stops. So a gain that starts at 0.1 and is whole at 0.25 takes the false
+light of the darkest tones away and none of the real. With it that RAW peaks at 4.4. A misplaced
+edge in a brighter tone still gets the ratio of the two: up to 2.7 stops in that RAW between 0.1
+and 0.15, before the ramp, and 2.0 above it.

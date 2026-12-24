@@ -19,9 +19,9 @@
     @Suite(.testScope, .serialized)
     struct CatalogMigrationCostTests {
         /// The newest migration, and the statements that put a catalog it migrated back to the
-        /// schema before it: v101 owes Vivid RAWs their previews' HDR again, so none is owed, and its
+        /// schema before it: v102 owes RAWs their previews' HDR again, so none is owed, and its
         /// record goes.
-        static let newest = CatalogSchema.vividPreviewHDRMigrationIdentifier
+        static let newest = CatalogSchema.rawDarkTonesMigrationIdentifier
 
         static func schemaBeforeNewest() throws -> [String] {
             [

@@ -18,13 +18,23 @@ nonisolated enum HDRLook {
     /// `CIRAWFilter.extendedDynamicRangeAmount` for the highlights above white: 1 keeps Apple's
     /// own rendering of them, 2 pushes them further.
     static let extendedRangeAmount: Float = 1
+    /// The tones of a RAW's SDR picture, by its brightest channel, under which it has no light
+    /// above white. The decoder keeps its highlights out of tones this dark, even with Highlights
+    /// at -100; but it corrects the lens in each develop by itself, so the two may sit a pixel
+    /// apart, and a dark leaf is then compared with the bright rock beside it
+    /// (`docs/research/2026-12-23-raw-hdr-default.md`).
+    static let rawDark: ClosedRange<Float> = 0.1 ... 0.25
 
     /// The gain of `hdr`, the photo's own HDR, over `sdr`, the picture shown of it, 0…1 over
-    /// `headroom`'s stops. A part darker in HDR than in SDR has no gain. Nil when the kernel does
-    /// not compile.
-    static func recorded(sdr: CIImage, hdr: CIImage, headroom: Float) -> CIImage? {
+    /// `headroom`'s stops. A part darker in HDR than in SDR has no gain, nor has one darker in
+    /// SDR than `dark`, in full from its upper bound on. Nil when the kernel does not compile.
+    static func recorded(sdr: CIImage, hdr: CIImage, headroom: Float, dark: ClosedRange<Float>? = nil) -> CIImage? {
         guard case let .success(kernels) = kernels else { return nil }
-        return kernels.recorded.apply(extent: sdr.extent, arguments: [sdr, hdr, log2(headroom)])
+        // Below any color, so everything is lit.
+        let dark = dark ?? -2 ... -1
+        return kernels.recorded.apply(extent: sdr.extent, arguments: [
+            sdr, hdr, log2(headroom), CIVector(x: CGFloat(dark.lowerBound), y: CGFloat(dark.upperBound)),
+        ])
     }
 
     /// `sdr` with `gain` (a map's image over it) multiplied out: the HDR picture.
@@ -62,9 +72,11 @@ nonisolated enum HDRLook {
     """
 
     private static let recordedSource = MetalKernel.header + luminanceSource + """
-    [[stitchable]] float4 otosHDRRecorded(coreimage::sample_t sdr, coreimage::sample_t hdr, float stops) {
+    [[stitchable]] float4 otosHDRRecorded(coreimage::sample_t sdr, coreimage::sample_t hdr, float stops,
+                                           float2 dark) {
         // The floor keeps noise at black from reading as a gain.
         float gain = log2((luminance(hdr.rgb) + 1e-3f) / (luminance(sdr.rgb) + 1e-3f)) / stops;
+        gain *= smoothstep(dark.x, dark.y, max(sdr.r, max(sdr.g, sdr.b)));
         return float4(float3(clamp(gain, 0.0f, 1.0f)), 1.0f);
     }
     """

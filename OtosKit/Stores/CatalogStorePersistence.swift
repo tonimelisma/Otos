@@ -732,6 +732,9 @@ extension CatalogStore {
         register(CatalogSchema.vividPreviewHDRMigrationIdentifier) { db in
             try db.execute(sql: CatalogSchema.vividPreviewHDRStatement)
         }
+        register(CatalogSchema.rawDarkTonesMigrationIdentifier) { db in
+            try db.execute(sql: CatalogSchema.rawDarkTonesStatement)
+        }
         return migrator
     }
 
