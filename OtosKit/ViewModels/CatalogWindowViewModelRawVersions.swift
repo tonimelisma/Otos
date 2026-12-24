@@ -50,7 +50,8 @@ nonisolated struct RawConversionBar: Equatable, Sendable {
             action = .pause
         } else {
             title = "Converting paused"
-            detail = "\(Self.photos(progress.paused)) waiting"
+            let waiting = "\(Self.photos(progress.paused)) waiting"
+            detail = progress.pausedForSpace ? "Not enough free space. \(waiting)" : waiting
             completed = progress.finished
             total = progress.finished + progress.paused
             action = .resume
@@ -124,7 +125,7 @@ nonisolated struct RawVersionSheet: Equatable, Sendable {
            summary.converted > 0 || summary.raws > 0
         {
             let size = ImportBarByteFormat.string(bytes: download.knownBytes)
-            lines.append("\(download.isExact ? size : "At least \(size)") of RAWs is downloaded first.")
+            lines.append("\(download.isExact ? size : "At least \(size)") of RAWs is downloaded, a few at a time.")
         }
         return lines
     }
@@ -141,9 +142,6 @@ nonisolated struct RawVersionReport: Equatable, Sendable {
     var message: String {
         let reasons = Set(failures.values)
         var lines: [String] = []
-        if reasons.contains(.outOfSpace) {
-            lines.append("There isn’t enough free space to convert them.")
-        }
         if reasons.contains(.unavailable) {
             lines.append("Some files aren’t available now. Their disk may be disconnected, or their download failed.")
         }

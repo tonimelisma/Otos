@@ -31,15 +31,30 @@ nonisolated enum PreviewHDRSQL {
 
     /// Only a row whose rendering is current: enrichment renders any other again, and answers.
     static let candidatesSQL = """
-    SELECT library_root_id, relative_path, kind, \(EditSQL.recipeColumns()), edit_revision, rendered_source_size, rendered_source_mtime
+    \(columns)
     FROM media_asset INDEXED BY \(owedIndexName)
     WHERE library_root_id = ? AND relative_path > ?
-      AND \(owedPredicate)
+      AND \(currentPredicate)
+    ORDER BY relative_path
+    LIMIT ?
+    """
+
+    /// The same answer for one photo, by its key.
+    static let candidateSQL = """
+    \(columns)
+    FROM media_asset
+    WHERE \(AssetKey.exactText()) AND \(currentPredicate)
+    """
+
+    private static let columns = """
+    SELECT library_root_id, relative_path, kind, \(EditSQL.recipeColumns()), edit_revision, rendered_source_size, rendered_source_mtime
+    """
+
+    private static let currentPredicate = """
+    \(owedPredicate)
       AND rendered_revision = edit_revision
       AND rendered_source_size IS byte_size
       AND rendered_source_mtime IS CAST(content_modified_at_unix AS INTEGER)
-    ORDER BY relative_path
-    LIMIT ?
     """
 
     static let settleSQL = """

@@ -19,7 +19,8 @@ byte-reading work must never *accidentally* materialize a file:
 
 The scanner reads only filesystem facts. `EnrichmentCoordinator` owns deliberate
 background materialization, which may go as far as the whole library. Otos frees nothing
-it downloads, and downloads never take a volume below the 5 GB floor (`FreeSpaceFloor`,
+it downloads but a RAW fetched to be converted, through `MaterializationCoordinator.evict`
+(ADR 0096), and downloads never take a volume below the 5 GB floor (`FreeSpaceFloor`,
 ADR 0027). See ADR 0008 and ADR 0009.
 
 ## MediaMetadata is ours, and lives here

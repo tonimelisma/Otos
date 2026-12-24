@@ -220,6 +220,50 @@ struct MaterializationCoordinatorTests {
         #expect(await rings.next() == nil)
     }
 
+    // Validates: MED-011
+    /// An original Otos downloaded leaves this Mac again only as the very file that was
+    /// downloaded, while nobody waits for it and its provider agrees; and only from a library.
+    @Test func aDownloadedOriginalIsEvictedOnlyAsItWasDownloaded() async throws {
+        let folder = try makeTestDirectory()
+        let files = ["done.arw", "changed.arw", "open.arw"]
+        for file in files {
+            try writeCatalogStoreFile(folder.appending(path: file), contents: file)
+        }
+        let store = makeTestStore(location: .inMemory, scanCadence: .milliseconds(10))
+        try await store.start(scansSavedLibraries: false)
+        try await store.addLibrary(url: folder)
+        let state = try await waitForCatalogStoreState(store) { !$0.isScanning && $0.testAssets.count == files.count }
+        let root = try #require(state.testAssets.first?.id.libraryRootPath)
+        let cloudOnly = Mutex<Set<URL>>([])
+        let coordinator = MaterializationCoordinator(
+            store: store,
+            executor: { _, _ in MaterializationResult(outcome: .alreadyMaterialized, rerequestCount: 0, elapsedMs: 0) },
+            volumeCapacity: ampleVolumeCapacity,
+            status: { url in cloudOnly.withLock { $0.contains(url) } ? .dataless : .materialized },
+            evictFile: { url in
+                guard url.lastPathComponent != "open.arw" else { throw POSIXError(.EBUSY) }
+                _ = cloudOnly.withLock { $0.insert(url) }
+            }
+        )
+        func original(_ name: String) throws -> DownloadedOriginal {
+            let id = MediaAssetID(libraryRootPath: root, relativePath: MediaRelativePath(rawValue: name))
+            return try DownloadedOriginal(id: id, state: #require(FileMaterialization.fileState(of: id.fileURL)))
+        }
+        let (done, changed, open) = try (original("done.arw"), original("changed.arw"), original("open.arw"))
+        try writeCatalogStoreFile(changed.id.fileURL, contents: "saved by another app")
+        var landings = await coordinator.landings().makeAsyncIterator()
+
+        #expect(await coordinator.evict(done) == .evicted)
+        #expect(await landings.next() != nil, "a pane that shows where the original is reads it again")
+        #expect(await coordinator.evict(done) == .alreadyCloudOnly)
+        #expect(await coordinator.evict(changed) == .changed)
+        #expect(await coordinator.evict(open) == .busy)
+        #expect(cloudOnly.withLock { $0 } == [done.id.fileURL])
+        let elsewhere = MediaAssetID(libraryRootPath: LibraryRootPath(rawValue: "/card/"), relativePath: done.id.relativePath)
+        #expect(await coordinator.evict(DownloadedOriginal(id: elsewhere, state: done.state)) == .notAllowed)
+        await coordinator.shutdown()
+    }
+
     // Validates: APP-020
     /// DES-086: a transfer someone waits on is published with how far it has come — the
     /// bytes a counting provider reports, else the size alone — and leaves when it ends.

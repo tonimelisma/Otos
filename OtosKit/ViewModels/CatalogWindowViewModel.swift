@@ -999,10 +999,17 @@ final class CatalogWindowViewModel {
             status: trashFileStatus,
             volumeCapacity: volumeCapacity
         )
+        previewHDRRefresher = startsEnrichment && enrichmentCoordinator == nil
+            ? PreviewHDRRefresher(store: catalogStore, thumbnailDirectory: catalogStore.thumbnailDirectory) { [materializationCoordinator] in
+                await materializationCoordinator.locality(of: $0)
+            }
+            : nil
         rawVersionCoordinator = RawVersionCoordinator(
             store: catalogStore,
             materialization: materializationCoordinator,
             volumeCapacity: volumeCapacity,
+            refreshPreview: { [previewHDRRefresher] in await previewHDRRefresher?.refresh($0) },
+            evict: { [materializationCoordinator] in await materializationCoordinator.evict($0) },
             room: backgroundRoom,
             trashKick: { [mediaTrashCoordinator] in mediaTrashCoordinator.kick() }
         )
@@ -1034,11 +1041,6 @@ final class CatalogWindowViewModel {
                 }
                 : nil
         )
-        previewHDRRefresher = startsEnrichment && enrichmentCoordinator == nil
-            ? PreviewHDRRefresher(store: catalogStore, thumbnailDirectory: catalogStore.thumbnailDirectory) { [materializationCoordinator] in
-                await materializationCoordinator.locality(of: $0)
-            }
-            : nil
         renderSignatureRefresher = startsEnrichment && enrichmentCoordinator == nil
             ? RenderSignatureRefresher(store: catalogStore, thumbnailDirectory: catalogStore.thumbnailDirectory)
             : nil

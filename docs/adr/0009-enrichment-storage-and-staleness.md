@@ -697,7 +697,7 @@ Rejected with the walk cursor (`docs/research/2026-11-16-plan-0116-due-diligence
     through `MaterializationCoordinator`, under the free-space floor (`FreeSpaceFloor`,
     ADR 0027) and the background room's holds on memory pressure, heat and Low Power Mode
     (ADR 0057), and its digest is read from the downloaded copy. Otos frees nothing it
-    downloads; macOS evicts uploaded, idle provider files under disk pressure (§7).
+    downloads to enrich; macOS evicts uploaded, idle provider files under disk pressure (§7).
 
     Cost, measured when the hold was built (the reference catalog and the installed app's
     log, 2026-11-17, `docs/research/2026-11-16-idle-disk-read-attribution.md`,

@@ -6050,17 +6050,31 @@ extension CatalogStore {
             ).rows, atMost: limit) { row -> PreviewHDRCandidate? in
                 let rootID: Int64 = row["library_root_id"]
                 guard let rootPath = rootsByID[rootID] else { return nil }
-                let revision: Int64 = row["edit_revision"]
-                return try PreviewHDRCandidate(
-                    id: MediaAssetID(libraryRootPath: rootPath, relativePath: MediaRelativePath(rawValue: row["relative_path"])),
-                    isRAW: row["kind"] == MediaKind.raw.rawValue,
-                    recipe: Self.editRecipe(row) ?? .neutral,
-                    revision: revision,
-                    sourceSize: row["rendered_source_size"],
-                    sourceMTimeSeconds: row["rendered_source_mtime"]
-                )
+                return try Self.previewHDRCandidate(row, rootPath: rootPath)
             }
         }
+    }
+
+    /// The one photo at `id`, nil when its preview owes nothing.
+    func previewHDRCandidate(for id: MediaAssetID, lane: CatalogReadLane) async throws -> PreviewHDRCandidate? {
+        guard let rootID = roots[id.libraryRootPath]?.rowID else { return nil }
+        return try await reader(for: lane).readFreeingConnection { db in
+            try Row.fetchOne(
+                db, sql: PreviewHDRSQL.candidateSQL, arguments: AssetKey(rootID: rootID, path: id.relativePath).arguments
+            ).map { try Self.previewHDRCandidate($0, rootPath: id.libraryRootPath) }
+        }
+    }
+
+    private static func previewHDRCandidate(_ row: Row, rootPath: LibraryRootPath) throws -> PreviewHDRCandidate {
+        let revision: Int64 = row["edit_revision"]
+        return try PreviewHDRCandidate(
+            id: MediaAssetID(libraryRootPath: rootPath, relativePath: MediaRelativePath(rawValue: row["relative_path"])),
+            isRAW: row["kind"] == MediaKind.raw.rawValue,
+            recipe: editRecipe(row) ?? .neutral,
+            revision: revision,
+            sourceSize: row["rendered_source_size"],
+            sourceMTimeSeconds: row["rendered_source_mtime"]
+        )
     }
 
     /// Marks stills whose stored preview is all there is to show. Nothing a reader shows

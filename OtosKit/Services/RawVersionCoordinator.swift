@@ -20,14 +20,17 @@ import Synchronization
 /// 3. while the import that wished it still copies, stop there: the shot's other files may be
 ///    on their way. Once its copies are done (`raw_version_import` ends), go on;
 /// 4. hide what is not kept behind the wish's Move to Trash and end the wish, in one
-///    transaction; `MediaTrashCoordinator` moves the files, and its undo brings them back.
+///    transaction; `MediaTrashCoordinator` moves the files, and its undo brings them back;
+/// 5. when the RAW stays and Otos downloaded it for this, take its bytes off this Mac again
+///    (ADR 0096), so a library larger than the disk is converted a few RAWs at a time.
 ///
 /// Up to `inFlight` photos are worked on at once: the render lane develops one RAW at a time, so
 /// the others bring their bytes here and read their Auto meanwhile. A RAW is wished for as its
 /// copy lands, so it is usually converted while its bytes are still on this Mac.
 ///
 /// A photo that cannot be converted keeps every version it has: its wish ends and it is counted
-/// in the outcome. Nothing is retried behind the person's back.
+/// in the outcome. Nothing is retried behind the person's back. A full disk is no photo's fault:
+/// it pauses the queue, every wish kept, until Resume.
 ///
 /// Pause keeps every wish and works on none until Resume: a photo being developed finds its wish
 /// paused before it is published and is left as it was.
@@ -58,6 +61,8 @@ actor RawVersionCoordinator {
         var finished: Int
         var total: Int
         var paused = 0
+        /// Paused by Otos, since the disk had no room for the next conversion.
+        var pausedForSpace = false
     }
 
     nonisolated enum Event: Equatable, Sendable {
@@ -75,6 +80,10 @@ actor RawVersionCoordinator {
     /// Draws the RAW and writes it as a still: the boundary a test makes fail or replaces, since
     /// no RAW may be checked in.
     typealias Converter = @Sendable (_ raw: URL, _ recipe: EditRecipe, _ format: RAWHandOffFormat, _ to: URL) async throws -> Void
+    /// Gives a RAW's stored preview what only its original can, before the original leaves.
+    typealias PreviewRefresher = @Sendable (_ raw: MediaAssetID) async -> Void
+    /// `MaterializationCoordinator.evict`.
+    typealias Evictor = @Sendable (DownloadedOriginal) async -> EvictionOutcome
     typealias AutoReader = @Sendable (_ raw: URL) async throws -> EditRecipe?
 
     /// Photos worked on at once: one developing on the render lane, which takes one RAW at a
@@ -86,6 +95,8 @@ actor RawVersionCoordinator {
     private let volumeCapacity: VolumeCapacityReader
     private let convert: Converter
     private let readAuto: AutoReader
+    private let refreshPreview: PreviewRefresher
+    private let evict: Evictor
     private let trashKick: @Sendable () -> Void
     /// Told while RAWs are converted, so no description starts beside their develops (ADR 0057).
     private let room: BackgroundRoom
@@ -109,6 +120,14 @@ actor RawVersionCoordinator {
     private var madeWhileCopying: [MediaAssetID: MediaAssetID] = [:]
     /// Wishes paused, as last read.
     private var pausedNow = 0
+    /// Whether the pause is Otos's own, for want of room.
+    private var pausedForSpace = false
+    /// RAWs whose bytes were in the cloud alone until a conversion had them downloaded, by what
+    /// they were once here: each leaves again when its photo is decided. Kept only in memory: what
+    /// a quit leaves behind is macOS's to evict, as any download is (ADR 0008).
+    private var downloaded: [MediaAssetID: OriginalFileState] = [:]
+    /// Those whose photo is decided.
+    private var leaving: Set<MediaAssetID> = []
 
     init(
         store: CatalogStore,
@@ -116,6 +135,8 @@ actor RawVersionCoordinator {
         volumeCapacity: @escaping VolumeCapacityReader,
         convert: @escaping Converter = RawVersionCoordinator.developAndWrite,
         readAuto: @escaping AutoReader = { try await LiveEditRenderer.defaultAuto.defaultAutoReading($0).recipe },
+        refreshPreview: @escaping PreviewRefresher,
+        evict: @escaping Evictor,
         room: BackgroundRoom = BackgroundRoom(),
         trashKick: @escaping @Sendable () -> Void
     ) {
@@ -124,6 +145,8 @@ actor RawVersionCoordinator {
         self.volumeCapacity = volumeCapacity
         self.convert = convert
         self.readAuto = readAuto
+        self.refreshPreview = refreshPreview
+        self.evict = evict
         self.trashKick = trashKick
         self.room = room
         (events, eventContinuation) = AsyncStream<Event>.makeStream(bufferingPolicy: .unbounded)
@@ -163,6 +186,7 @@ actor RawVersionCoordinator {
     func pause() async {
         do {
             try await store.setRawVersionsPaused(true)
+            pausedForSpace = false
         } catch {
             log("pauseFailed", error)
         }
@@ -173,6 +197,7 @@ actor RawVersionCoordinator {
     func resume() async {
         do {
             try await store.setRawVersionsPaused(false)
+            pausedForSpace = false
         } catch {
             log("resumeFailed", error)
         }
@@ -220,9 +245,16 @@ actor RawVersionCoordinator {
             finishedInRun = 0
         }
         report(wishes.contains { $0.choice.converts != nil } || finishedInRun > 0
-            ? Progress(finished: finishedInRun, total: finishedInRun + runnable.count, paused: pausedNow)
+            ? progress(open: runnable.count)
             : nil)
         return runnable
+    }
+
+    private func progress(open: Int) -> Progress {
+        Progress(
+            finished: finishedInRun, total: finishedInRun + open, paused: pausedNow,
+            pausedForSpace: pausedForSpace && pausedNow > 0
+        )
     }
 
     private func report(_ progress: Progress?) {
@@ -248,7 +280,7 @@ actor RawVersionCoordinator {
                 switch decision {
                 case .decided, .parked:
                     finishedInRun += 1
-                    report(Progress(finished: finishedInRun, total: finishedInRun + running + queue.count, paused: pausedNow))
+                    report(progress(open: running + queue.count))
                 case .again:
                     break
                 case .blocked:
@@ -326,6 +358,8 @@ actor RawVersionCoordinator {
                     if let kept {
                         carries = hidden.map { DuplicateCarry(from: $0, to: kept, work: .choice) }
                     }
+                } catch Failure.outOfSpace {
+                    return await pauseForSpace(wish)
                 } catch let caught as Failure {
                     failure = caught
                     _ = try await store.settleRawVersions(wish, lettingGo: [], keeping: nil)
@@ -344,6 +378,13 @@ actor RawVersionCoordinator {
                 eventContinuation.yield(.letGo(batch: wish.trashBatch, ids: hidden))
                 trashKick()
             }
+            if hidden.contains(wish.raw) {
+                // On its way to the Trash, which takes only a file whose bytes are here.
+                downloaded[wish.raw] = nil
+            } else if downloaded[wish.raw] != nil {
+                leaving.insert(wish.raw)
+            }
+            await evictDownloads()
             return .decided
         } catch is ShotChanged {
             return .again
@@ -369,6 +410,52 @@ actor RawVersionCoordinator {
         outcomes[wish.trashBatch] = outcome
     }
 
+    /// The disk has no room for a conversion: every wish is kept and none worked on until the
+    /// person makes room and resumes.
+    private func pauseForSpace(_ wish: RawVersionWish) async -> Decision {
+        do {
+            pausedForSpace = true
+            try await store.setRawVersionsPaused(true)
+            log("pausedForSpace", Failure.outOfSpace, wish.raw)
+            return .again
+        } catch {
+            pausedForSpace = false
+            log("pauseFailed", error, wish.raw)
+            return .blocked
+        }
+    }
+
+    // MARK: - Taking downloads off this Mac again
+
+    /// Evicts each RAW a conversion had downloaded once its photo is decided. One still busy is
+    /// asked for again after the next photo. One that owes enrichment work stays, since
+    /// enrichment would only download it again.
+    private func evictDownloads() async {
+        for raw in leaving {
+            // Taken out before the first await: another photo's decision may be here too.
+            guard leaving.remove(raw) != nil, let state = downloaded[raw] else { continue }
+            do {
+                guard try await store.backgroundReads.hasEveryProduct(raw) else {
+                    downloaded[raw] = nil
+                    OtosLog.mediaIO.noticeOperation("original.evict", phase: "owesEnrichment", fields: [
+                        "id": raw.relativePath.rawValue,
+                    ])
+                    continue
+                }
+            } catch {
+                log("evictReadFailed", error, raw)
+                leaving.insert(raw)
+                continue
+            }
+            await refreshPreview(raw)
+            if await evict(DownloadedOriginal(id: raw, state: state)) == .busy {
+                leaving.insert(raw)
+            } else {
+                downloaded[raw] = nil
+            }
+        }
+    }
+
     // MARK: - Converting
 
     /// The conversion `wish` asks for, made and catalogued; nil when none is due.
@@ -379,11 +466,18 @@ actor RawVersionCoordinator {
         let start = ContinuousClock.now
         let raw = shot.raw
         let root = raw.libraryRootPath.url
-        guard FreeSpaceFloor.admits(Self.largestConversion, available: volumeCapacity(root)) else { throw Failure.outOfSpace }
+        let wasInCloud = await materialization.locality(of: raw) == .fetchable
+        let download = wasInCloud ? FileMaterialization.fileState(of: raw.fileURL)?.size ?? 0 : 0
+        guard FreeSpaceFloor.admits(Self.largestConversion + download, available: volumeCapacity(root)) else {
+            throw Failure.outOfSpace
+        }
         guard await materialization.ensureLocal(.init(id: raw, sourceSize: nil, isVideo: false, priority: .command)).isLocal,
               FileMaterialization.status(of: raw.fileURL) == .materialized
         else {
             throw Failure.unavailable
+        }
+        if wasInCloud {
+            downloaded[raw] = FileMaterialization.fileState(of: raw.fileURL)
         }
         let local = ContinuousClock.now
         let recipe = try await recipe(for: raw)

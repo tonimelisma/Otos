@@ -62,6 +62,27 @@ actor PreviewHDRRefresher: QuiescentOwner {
         return await pass.value
     }
 
+    /// Settles one photo now, while its original is on this Mac: a RAW downloaded to be
+    /// converted, before it leaves again (ADR 0096). Nothing when its preview owes nothing.
+    func refresh(_ id: MediaAssetID) async {
+        guard let directory = thumbnailDirectory else { return }
+        do {
+            guard let candidate = try await store.backgroundReads.previewHDRCandidate(for: id) else { return }
+            switch await Self.answer(candidate, directory: directory, locality: locality) {
+            case let .rendered(products):
+                _ = await store.applyRenderedEditProducts(products)
+            case .keepsItsPreview:
+                _ = try await store.settlePreviewHDR([candidate])
+            case .notNow:
+                break
+            }
+        } catch {
+            OtosLog.rendering.errorOperation("preview.hdr", phase: "photoFailed", fields: [
+                "relativePath": id.relativePath.rawValue, "error": String(describing: error),
+            ])
+        }
+    }
+
     /// One pass a launch: nothing rings it again.
     func ringIdle() {}
 
