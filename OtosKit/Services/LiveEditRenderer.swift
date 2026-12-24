@@ -74,7 +74,7 @@ actor LiveEditRenderer {
     private enum Source {
         case raw(CIRAWFilter)
         /// A decoded still, the long edge it was decoded at, and the gain an HDR file has (ADR 0087).
-        case image(CIImage, decodedLongEdge: Int, gain: GainMap?)
+        case image(CIImage, decodedLongEdge: Int, hdr: RenderedHDR)
         /// A video's frame at `seconds`, upright and as recorded — a log clip's converted, as
         /// the player draws it, by the source override it was decoded with (ADR 0071) — decoded once
         /// at the preview's size: the histogram, the white balance picker and the crop tool
@@ -216,14 +216,14 @@ actor LiveEditRenderer {
 
     /// The gain of `picture`, the photo at `url` just rendered with `recipe`, as `ImageRenderer`
     /// makes it for the stored preview: a RAW's from its second filter; an HDR
-    /// file's its own, moved with the photo; nil for a photo that is SDR, or a video's frame.
-    private func gain(_ url: URL, recipe: EditRecipe, picture: CGImage) -> GainMap? {
-        guard var photo = open, photo.url == url else { return nil }
+    /// file's its own, moved with the photo; none for a photo that is SDR, or a video's frame.
+    private func gain(_ url: URL, recipe: EditRecipe, picture: CGImage) -> RenderedHDR {
+        guard var photo = open, photo.url == url else { return .sdr }
         switch photo.source {
         case .frame:
-            return nil
-        case let .image(decoded, _, gain):
-            return ImageRenderer.editedGain(gain, of: decoded.extent.size, recipe: recipe, edited: picture)
+            return .sdr
+        case let .image(decoded, _, hdr):
+            return ImageRenderer.editedGain(hdr, of: decoded.extent.size, recipe: recipe, edited: picture)
         case let .raw(filter):
             return ImageRenderer.gain("live") {
                 guard let still = photo.still else { throw ImageRenderer.RenderError.unreadable }
@@ -410,7 +410,7 @@ actor LiveEditRenderer {
             let decoded = try ImageRenderer.decodeImage(still, outputLongEdge: previewLongEdge, recipe: recipe)
             let redecoded = CIImage(cgImage: decoded.image)
             photo.source = .image(
-                redecoded, decodedLongEdge: max(decoded.image.width, decoded.image.height), gain: decoded.gain
+                redecoded, decodedLongEdge: max(decoded.image.width, decoded.image.height), hdr: decoded.hdr
             )
             open = photo
             context.clearCaches()
@@ -483,7 +483,7 @@ actor LiveEditRenderer {
                 source: .image(
                     CIImage(cgImage: decoded.image),
                     decodedLongEdge: max(decoded.image.width, decoded.image.height),
-                    gain: decoded.gain
+                    hdr: decoded.hdr
                 ),
                 nativeSize: decoded.nativePixelSize,
                 facts: .still

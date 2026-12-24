@@ -519,7 +519,9 @@ nonisolated struct MediaEnricher {
                 products.append("undecodable")
             }
             if let rendered = still.rendering {
-                rendering = EnrichedRendering(generatedThumbnail: rendered.thumbnail, generatedPreview: rendered.preview)
+                rendering = EnrichedRendering(
+                    generatedThumbnail: rendered.thumbnail, generatedPreview: rendered.preview, owesHDR: still.owesHDR
+                )
                 defaultAutoRecipe = still.defaultAutoRecipe
                 products.append(still.defaultAutoRecipe == nil ? "rendered" : "rendered+defaultAuto")
             } else {
@@ -662,6 +664,8 @@ nonisolated struct MediaEnricher {
         let verdict: DecodeVerdict?
         /// Auto's values the rendering was drawn with, when it applied Auto by default.
         var defaultAutoRecipe: EditRecipe?
+        /// Whether the preview is without the HDR its photo may have (ENR-041).
+        var owesHDR = false
     }
 
     /// Renders a still once (ADR 0009) as its loupe preview and the grid thumbnail drawn from
@@ -731,15 +735,15 @@ nonisolated struct MediaEnricher {
             defaultAuto = nil
         }
         // Staged on the lane while its pixels are held: the encodes are bounded with the decodes.
-        let staged: (thumbnail: StagedDerivedImage, preview: StagedDerivedImage)?
+        let staged: StagedRendering
         do {
             staged = try await ImageRenderer.background.render(
                 url, longEdge: ThumbnailStore.previewMaxPixelSize, recipe: recipe
             ) { rendered in
                 StagedRendering(Self.stage(
-                    rendered.image, gain: rendered.gain, decoder: rendered.decoder.rawValue, id: id, directory: directory
-                ))
-            }.value
+                    rendered.image, gain: rendered.hdr.shown, decoder: rendered.decoder.rawValue, id: id, directory: directory
+                ), owesHDR: rendered.hdr.isOwed)
+            }
         } catch is ImageRenderer.RenderError {
             // The decoder's verdict, not the photo's: it is stored with the decoder that
             // gave it, and a later decoder tries again (ENR-029).
@@ -755,7 +759,9 @@ nonisolated struct MediaEnricher {
             ])
             throw .unreadable
         }
-        return StillRendering(rendering: staged, verdict: .decoded, defaultAutoRecipe: staged == nil ? nil : defaultAuto)
+        return StillRendering(
+            rendering: staged.value, verdict: .decoded, defaultAutoRecipe: staged.value == nil ? nil : defaultAuto, owesHDR: staged.owesHDR
+        )
     }
 
     /// Auto for an unedited RAW or video while Apply Auto is on (ADR 0075, ADR 0076), read as the
@@ -796,9 +802,11 @@ nonisolated struct MediaEnricher {
     /// A staged rendering as the render lane hands it back (a tuple is not `Sendable`).
     private struct StagedRendering: Sendable {
         let value: (thumbnail: StagedDerivedImage, preview: StagedDerivedImage)?
+        let owesHDR: Bool
 
-        init(_ value: (thumbnail: StagedDerivedImage, preview: StagedDerivedImage)?) {
+        init(_ value: (thumbnail: StagedDerivedImage, preview: StagedDerivedImage)?, owesHDR: Bool) {
             self.value = value
+            self.owesHDR = owesHDR
         }
     }
 

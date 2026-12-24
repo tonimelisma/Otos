@@ -1,6 +1,7 @@
 import CoreImage
 import Foundation
 import ImageIO
+import Metal
 @testable import OtosKit
 import Testing
 import UniformTypeIdentifiers
@@ -104,7 +105,7 @@ struct HDRLookTests {
         let live = LiveEditRenderer()
         _ = try await live.open(url)
         for (gain, width) in try await [
-            (rendered.gain, rendered.image.width), { ($0.gain, $0.width) }(live.render(url, recipe: recipe)),
+            (rendered.hdr.shown, rendered.image.width), { ($0.gain, $0.width) }(live.render(url, recipe: recipe)),
         ] {
             let gain = try #require(gain)
             #expect(gain.width == width, "the map is the picture's own size")
@@ -170,7 +171,7 @@ struct HDRLookTests {
         let url = try makeTestDirectory().appending(path: "dark.dng")
         try RAWFixtures.linearDNG(width: 300, height: 200) { x, _ in SIMD3(repeating: 0.004 * pow(Double(x) / 299, 3)) }.write(to: url)
         let rendered = try await ImageRenderer.interactive.render(url, longEdge: nil)
-        #expect(rendered.gain == nil, "\(Self.stops(rendered.gain))")
+        #expect(rendered.hdr.shown == nil, "\(Self.stops(rendered.hdr.shown))")
     }
 
     // Validates: APP-114
@@ -246,7 +247,7 @@ struct HDRLookTests {
         let url = try Self.original(kind, in: makeTestDirectory())
         for longEdge in [160, nil] {
             let rendered = try await ImageRenderer.interactive.render(url, longEdge: longEdge)
-            let gain = try #require(rendered.gain, "\(kind) at \(String(describing: longEdge))" as Comment)
+            let gain = try #require(rendered.hdr.shown, "\(kind) at \(String(describing: longEdge))" as Comment)
             #expect(gain.width == (rendered.image.width + 1) / 2 && gain.height == (rendered.image.height + 1) / 2)
             let shown = try #require(DisplayImage.shown(rendered.image)?.lit(by: gain))
             let hdr = try Self.halves(CIImage(cgImage: #require(shown.hdr), options: [.expandToHDR: true]))
@@ -271,7 +272,7 @@ struct HDRLookTests {
         gain.add(to: destination, as: GainMap.FileForm.allCases)
         #expect(CGImageDestinationFinalize(destination))
 
-        let read = try #require(try await ImageRenderer.interactive.render(url, longEdge: nil).gain)
+        let read = try #require(try await ImageRenderer.interactive.render(url, longEdge: nil).hdr.shown)
         #expect(read.width == 120 && read.height == 160)
         // The stored left half, which has the gain, is the top once turned.
         #expect(read.pixels[10 * 120 + 60] > 240 && read.pixels[150 * 120 + 60] < 15)
@@ -301,14 +302,48 @@ struct HDRLookTests {
         }
     }
 
+    /// The error Core Image gives when the graphics processor times out.
+    static let graphicsTimeout = NSError(domain: "CIRenderTaskWaitUntilCompleted", code: 1, userInfo: [
+        NSUnderlyingErrorKey: NSError(domain: MTLCommandBufferErrorDomain, code: 2),
+    ])
+
+    // Validates: APP-114
+    /// The graphics processor giving up says nothing of the photo: it is asked once more, and then
+    /// the HDR is owed, which no file is written without. A photo whose own HDR cannot be read is SDR.
+    @Test func aGainTheGraphicsProcessorGaveUpIsNotAnSDRPhoto() throws {
+        let gain = try #require(GainMap(pixels: Data([255]), width: 1, height: 1, headroom: 2))
+        var asks = 0
+        let retried = ImageRenderer.gain("test") {
+            asks += 1
+            if asks == 1 {
+                throw Self.graphicsTimeout
+            }
+            return gain
+        }
+        #expect(asks == 2)
+        #expect(retried.shown == gain && !retried.isOwed)
+
+        let owed = ImageRenderer.gain("test") { throw Self.graphicsTimeout }
+        #expect(owed.isOwed && owed.shown == nil)
+        #expect(throws: RenderedHDR.NotRendered.self) { try owed.kept() }
+
+        asks = 0
+        let unreadable = ImageRenderer.gain("test") {
+            asks += 1
+            throw ImageRenderer.RenderError.unreadable
+        }
+        #expect(asks == 1 && !unreadable.isOwed)
+        #expect(try unreadable.kept() == nil)
+    }
+
     // Validates: APP-114
     /// An SDR photo has no map and shows no HDR.
     @Test func anSDRPhotoStaysSDR() async throws {
         let url = try makeTestDirectory().appending(path: "gray.jpg")
         try writeSolidJPEG(to: url, red: 1, green: 1, blue: 1)
         let rendered = try await ImageRenderer.interactive.render(url, longEdge: nil)
-        #expect(rendered.gain == nil)
-        #expect(try #require(DisplayImage.shown(rendered.image)).lit(by: rendered.gain).hdr == nil)
+        #expect(rendered.hdr.shown == nil)
+        #expect(try #require(DisplayImage.shown(rendered.image)).lit(by: rendered.hdr.shown).hdr == nil)
     }
 
     // Validates: APP-114
@@ -318,7 +353,7 @@ struct HDRLookTests {
         let url = try Self.original(.heicMap, in: makeTestDirectory())
         let recipe = EditRecipe(exposure: -1, flipHorizontal: true)
         let rendered = try await ImageRenderer.interactive.render(url, longEdge: nil, recipe: recipe)
-        let stored = try #require(try DisplayImage.shown(rendered.image)?.lit(by: #require(rendered.gain)))
+        let stored = try #require(try DisplayImage.shown(rendered.image)?.lit(by: #require(rendered.hdr.shown)))
         let live = LiveEditRenderer()
         _ = try await live.open(url)
         let edited = try await live.render(url, recipe: recipe)
@@ -371,7 +406,7 @@ struct HDRLookTests {
         let rendered = try await ImageRenderer.background.render(url, longEdge: nil)
         let out = directory.appending(path: "out.\(type.preferredFilenameExtension!)")
         try await MediaFileWriter.writeImage(
-            rendered.image, gain: rendered.gain, as: type, quality: 0.9, metadataOf: url, removingLocation: false, to: out
+            rendered.image, gain: rendered.hdr.shown, as: type, quality: 0.9, metadataOf: url, removingLocation: false, to: out
         )
         let source = try #require(CGImageSourceCreateWithURL(out as CFURL, nil))
         for form in GainMap.FileForm.allCases {

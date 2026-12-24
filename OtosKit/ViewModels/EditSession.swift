@@ -1414,7 +1414,8 @@ nonisolated struct EditPipeline: Sendable {
                 sourceSize: result.sourceSize,
                 sourceMTimeSeconds: result.sourceMTimeSeconds,
                 thumbnail: rendered.thumbnail,
-                preview: rendered.preview
+                preview: rendered.preview,
+                owesHDR: image.owesHDR
             ))
         } catch {
             OtosLog.rendering.errorOperation("render.editProducts", phase: "failed", fields: [

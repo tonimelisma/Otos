@@ -61,9 +61,9 @@ final nonisolated class ImageRenderer: Sendable {
         /// `wholeDrawn` route); a pane draws any other rendering once (`DisplayImage.shown`).
         let shown: DisplayImage?
         /// How much brighter each part of `image` is in HDR (`HDRLook`, ADR 0087): a RAW's by the
-        /// look, an HDR file's by its own; nil for an SDR photo.
+        /// look, an HDR file's by its own; none for an SDR photo.
         /// `image` is the same either way.
-        var gain: GainMap?
+        var hdr = RenderedHDR.sdr
         /// The GPU work a RAW's develop took; nil for a still Image I/O decoded.
         var develop: DevelopWork?
     }
@@ -375,7 +375,7 @@ final nonisolated class ImageRenderer: Sendable {
                 "lane": lane,
                 "decoder": rendered.decoder.rawValue,
                 "route": "\(key.route)",
-                "hdr": rendered.gain.map { "\($0.headroom)" } ?? "none",
+                "hdr": rendered.hdr.isOwed ? "owed" : rendered.hdr.shown.map { "\($0.headroom)" } ?? "none",
                 "width": "\(rendered.image.width)",
                 "height": "\(rendered.image.height)",
                 "bytes": "\(source.data.count)",
@@ -489,8 +489,8 @@ final nonisolated class ImageRenderer: Sendable {
         let adjusted = try bitmap(applyingRecipe(recipe, CIImage(cgImage: decoded.image)))
         return Rendered(
             image: adjusted, decoder: decoded.decoder, nativePixelSize: decoded.nativePixelSize, shown: nil,
-            gain: editedGain(
-                decoded.gain, of: CGSize(width: decoded.image.width, height: decoded.image.height), recipe: recipe, edited: adjusted
+            hdr: editedGain(
+                decoded.hdr, of: CGSize(width: decoded.image.width, height: decoded.image.height), recipe: recipe, edited: adjusted
             )
         )
     }
@@ -500,9 +500,15 @@ final nonisolated class ImageRenderer: Sendable {
     /// What renders gain maps: no intermediates are kept, as each is rendered once.
     private static let gainContext = CIContext(options: [.cacheIntermediates: false])
 
-    /// The gain `make` renders, or nil when it fails: the photo is then SDR, and the failure is
-    /// logged. The picture itself is made already and never waits on its HDR.
-    static func gain(_ kind: String, _ make: () throws -> GainMap?) -> GainMap? {
+    /// The gain `make` renders. The picture itself is made already and never waits on its HDR: a
+    /// failure is logged, and leaves a photo whose own HDR cannot be read SDR. One of the graphics
+    /// processor's says nothing of the photo, so it is asked once more, and then owed.
+    static func gain(_ kind: String, _ make: () throws -> GainMap?) -> RenderedHDR {
+        let first = attemptedGain(kind, attempt: 1, make)
+        return first.isOwed ? attemptedGain(kind, attempt: 2, make) : first
+    }
+
+    private static func attemptedGain(_ kind: String, attempt: Int, _ make: () throws -> GainMap?) -> RenderedHDR {
         let start = ContinuousClock.now
         do {
             let gain = try make()
@@ -513,12 +519,13 @@ final nonisolated class ImageRenderer: Sendable {
                 "headroom": "\(gain?.headroom ?? 1)",
                 "elapsedMs": "\(DiagnosticsTiming.milliseconds(since: start))",
             ])
-            return gain
+            return RenderedHDR(gain)
         } catch {
-            OtosLog.rendering.errorOperation("render.gain", phase: "failed", fields: [
-                "kind": kind, "error": String(describing: error),
+            let notRendered = RenderedHDR.NotRendered(error)
+            OtosLog.rendering.errorOperation("render.gain", phase: notRendered == nil ? "failed" : "notRendered", fields: [
+                "kind": kind, "attempt": "\(attempt)", "error": String(describing: error),
             ])
-            return nil
+            return notRendered.map { RenderedHDR($0) } ?? .sdr
         }
     }
 
@@ -557,8 +564,8 @@ final nonisolated class ImageRenderer: Sendable {
 
     /// An HDR file's `gain` for the photo as `recipe` edited it: moved, turned and cropped with
     /// the photo, and otherwise as the file says, as an edit in iPhone's Photos keeps it.
-    static func editedGain(_ gain: GainMap?, of decoded: CGSize, recipe: EditRecipe, edited: CGImage) -> GainMap? {
-        guard let gain, recipe.hasGeometry else { return gain }
+    static func editedGain(_ hdr: RenderedHDR, of decoded: CGSize, recipe: EditRecipe, edited: CGImage) -> RenderedHDR {
+        guard let gain = hdr.shown, recipe.hasGeometry else { return hdr }
         return self.gain("edited") {
             let placed = applyingGeometry(recipe, gain.image(overWidth: Int(decoded.width), height: Int(decoded.height)))
             return try GainMap.rendered(
@@ -883,14 +890,14 @@ final nonisolated class ImageRenderer: Sendable {
         let opened = try openRAW(source, outputLongEdge: longEdge, recipe: recipe)
         let image = try applyingEffects(recipe, applyingGeometry(recipe, developed(opened.filter, recipe: recipe)))
         let (bitmap, work) = try measuredBitmap(image)
-        let gain = gain("developed") {
+        let hdr = gain("developed") {
             let extended = try applyingEffects(
                 recipe, applyingGeometry(recipe, developed(opened.filter, recipe: recipe, extendedRange: HDRLook.extendedRangeAmount))
             )
             return try rawGain(sdr: bitmap, hdr: extended, context: gainContext)
         }
         return Rendered(
-            image: bitmap, decoder: opened.decoder, nativePixelSize: opened.nativeSize, shown: nil, gain: gain, develop: work
+            image: bitmap, decoder: opened.decoder, nativePixelSize: opened.nativeSize, shown: nil, hdr: hdr, develop: work
         )
     }
 
@@ -916,7 +923,7 @@ final nonisolated class ImageRenderer: Sendable {
         }
         return Rendered(
             image: decoded.image, decoder: .imageIO, nativePixelSize: header.orientedSize, shown: decoded.drawn,
-            gain: header.hdr.flatMap { form in gain("recorded") { try recordedGain(still, form: form, of: decoded.image) } }
+            hdr: header.hdr.map { form in gain("recorded") { try recordedGain(still, form: form, of: decoded.image) } } ?? .sdr
         )
     }
 

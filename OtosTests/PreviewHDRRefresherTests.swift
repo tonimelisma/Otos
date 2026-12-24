@@ -10,7 +10,7 @@ import Testing
 @MainActor
 struct PreviewHDRRefresherTests {
     /// Gives each row the SDR preview an Otos without HDR stored.
-    private static func storeSDRPreviews(_ library: EditableLibrary) async throws {
+    private static func storeSDRPreviews(_ library: EditableLibrary, owingHDR: Bool = false) async throws {
         let state = try await catalogStoreTestState(library.store)
         let image = try #require(gradientImage(width: 48, height: 32))
         for asset in state.testAssets {
@@ -28,13 +28,15 @@ struct PreviewHDRRefresherTests {
                 id: id, metadata: nil,
                 rendering: EnrichedRendering(
                     thumbnailPath: thumbnail.finalRelativePath, generatedThumbnail: thumbnail,
-                    previewPath: preview.finalRelativePath, generatedPreview: preview
+                    previewPath: preview.finalRelativePath, generatedPreview: preview, owesHDR: owingHDR
                 ),
                 sourceSize: asset.byteSize, sourceMTimeSeconds: MediaAsset.mtimeSeconds(asset.contentModifiedAt), contentHash: nil
             )])
             #expect(outcome == .applied(count: 1))
         }
-        #expect(try await owed(library) == [], "a rendering answers for itself")
+        let stillOwed = owingHDR ? state.testAssets.map(\.id.relativePath.rawValue).sorted() : []
+        #expect(try await owed(library) == stillOwed, "a rendering answers for itself, unless its HDR was not rendered")
+        guard !owingHDR else { return }
         try await database(library).write { db in
             try db.execute(sql: "UPDATE media_asset SET preview_hdr_owed = 1")
         }
@@ -111,6 +113,31 @@ struct PreviewHDRRefresherTests {
             #expect(Self.gain(asked, in: library) != nil)
             #expect(Self.gain(other, in: library) == nil)
             #expect(try await Self.owed(library) == [other.relativePath.rawValue])
+        }
+    }
+
+    // Validates: ENR-041
+    /// A preview stored without the HDR that could not be rendered is asked for again, whether
+    /// enrichment made it or a saved edit did.
+    @Test func aPreviewWhoseHDRWasNotRenderedStaysOwed() async throws {
+        try await withEditableLibrary(fileCount: 1, fileExtension: "heic", write: Self.writeHDR) { library in
+            let id = library.ids[0]
+            try await Self.storeSDRPreviews(library, owingHDR: true)
+            let result = try await library.store.setEditRecipe(EditRecipe(exposure: 0.5), for: id)
+            let image = try #require(gradientImage(width: 48, height: 32).flatMap(DisplayImage.shown))
+            let made = try await RenderedEditImages.staging(image, id: id, directory: library.thumbnailDirectory)
+            #expect(try await library.store.applyRenderedEditProducts(RenderedEditProducts(
+                id: id, revision: #require(result.saved).revision, sourceSize: result.sourceSize,
+                sourceMTimeSeconds: result.sourceMTimeSeconds, thumbnail: made.thumbnail, preview: made.preview,
+                owesHDR: image.lit(by: RenderedHDR(#require(RenderedHDR.NotRendered(HDRLookTests.graphicsTimeout)))).owesHDR
+            )))
+            #expect(try await Self.owed(library) == [id.relativePath.rawValue])
+
+            await PreviewHDRRefresher(
+                store: library.store, thumbnailDirectory: library.thumbnailDirectory, locality: { _ in .local }
+            ).refresh()
+            #expect(Self.gain(id, in: library) != nil)
+            #expect(try await Self.owed(library) == [])
         }
     }
 

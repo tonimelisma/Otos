@@ -167,11 +167,13 @@ actor PreviewHDRRefresher: QuiescentOwner {
             return try await ImageRenderer.background.render(
                 url, longEdge: ThumbnailStore.previewMaxPixelSize, recipe: candidate.recipe
             ) { rendered in
-                // A file still SDR (its gain failed, logged where it did) keeps a preview as good. A
-                // RAW with no light above white may have one lit otherwise, so it is replaced.
-                guard rendered.gain != nil || candidate.isRAW else { return .keepsItsPreview }
+                // Its HDR could not be rendered now: it stays owed.
+                guard !rendered.hdr.isOwed else { return .notNow }
+                // A file that turns out SDR keeps a preview as good. A RAW with no light above
+                // white may have one lit otherwise, so it is replaced.
+                guard rendered.hdr.shown != nil || candidate.isRAW else { return .keepsItsPreview }
                 guard let staged = MediaEnricher.stage(
-                    rendered.image, gain: rendered.gain, decoder: rendered.decoder.rawValue, id: id, directory: directory
+                    rendered.image, gain: rendered.hdr.shown, decoder: rendered.decoder.rawValue, id: id, directory: directory
                 ) else { return .notNow }
                 return .rendered(RenderedEditProducts(
                     id: id, revision: candidate.revision, sourceSize: candidate.sourceSize,

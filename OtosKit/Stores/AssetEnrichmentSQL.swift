@@ -28,7 +28,7 @@ nonisolated enum AssetEnrichmentSQL {
     """
 
     static let writeRenderedEditProductsSQL = """
-    UPDATE media_asset SET thumbnail_path = ?, preview_path = ?, rendered_revision = ?, preview_hdr_owed = 0
+    UPDATE media_asset SET thumbnail_path = ?, preview_path = ?, rendered_revision = ?, preview_hdr_owed = ?
     WHERE \(AssetKey.exactText())
     """
 

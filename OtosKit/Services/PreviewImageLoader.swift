@@ -451,7 +451,7 @@ actor PreviewImageLoader: PreviewLoading {
         guard let shown = rendered.shown ?? DisplayImage.shown(rendered.image) else {
             return nil
         }
-        return (shown.lit(by: rendered.gain), "render-\(rendered.decoder.rawValue)", rendered.nativePixelSize)
+        return (shown.lit(by: rendered.hdr), "render-\(rendered.decoder.rawValue)", rendered.nativePixelSize)
     }
 
     private nonisolated static func decodeVideoPoster(

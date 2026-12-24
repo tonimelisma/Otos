@@ -706,6 +706,8 @@ nonisolated struct RenderedEditProducts: Equatable, Sendable {
     let sourceMTimeSeconds: Int?
     let thumbnail: StagedDerivedImage
     let preview: StagedDerivedImage
+    /// Whether the preview is without the HDR its photo may have, which could not be rendered.
+    var owesHDR = false
 }
 
 /// The panel's sections, in Lightroom desktop's order (ADR 0036), with Calibration last as in
