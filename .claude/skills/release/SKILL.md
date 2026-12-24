@@ -50,6 +50,17 @@ reorganization is in flight (`UpdateInstallGate`). Nobody installs by hand after
 
 A cloud session's final report links the release that publishes its merge.
 
+## A release that never ran
+
+A `Release` run that ends with "The job was not acquired by Runner of type hosted" ran no step
+and published nothing. Re-run it once:
+
+    gh api -X POST repos/tonimelisma/Otos/actions/runs/<id>/rerun-failed-jobs
+
+A re-run that stays `queued` with no jobs (`actions/runs/<id>/jobs` counts 0) is stuck at
+GitHub, which refuses to cancel it or start it again. The next push to `main` publishes instead,
+whatever it changes: a release holds everything since the newest one.
+
 ## Undoing a bad release
 
 Sparkle 2 never downgrades, so a bad release is undone by merging a revert, which CI
