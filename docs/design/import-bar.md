@@ -416,7 +416,7 @@ without the reveal, and the card's row — one click away — reveals them.
 
 **F · Incomplete.** The run tried every item, tried the failed ones a second time once
 the rest were done, and some still could not be copied. L1 `697 of 698 items copied` with
-the attention badge · L3 `1 item couldn’t be copied · Show them`. The act is **`Try
+the attention badge · L3 the reason and `Show them`. The act is **`Try
 Again`**: it runs the import again for what is left, in the *same* batch, because it is the
 same import (ADR 0086). It is disabled until the re-plan says what can be copied, and held
 like `Import` once pressed. The message stays until that run starts: the re-plan would
@@ -424,6 +424,19 @@ otherwise draw the photo as an ordinary `1 new item` and the failure would be go
 anyone read it. No choices are drawn. When the re-plan has nothing left to copy (a sidecar
 whose photo is already in the library) the act zone is empty, DES-053's stated exception:
 the surface's height and the zone's width do not change (DES-018).
+
+L3 says why when every item shares a reason the run knows, and never guesses: different
+reasons, or one nobody knows, read `couldn’t be copied`.
+
+| The run knows | L3 |
+| --- | --- |
+| the card stopped answering part of the way | `1 item couldn’t be read from the card` |
+| the library refused the write | `1 item couldn’t be written to Summer Photos` |
+| the file is not the one that was planned | `1 item changed on the card during the import` |
+| the file is gone | `1 item is no longer on the card` |
+| its sidecar did not copy | `1 item is missing its sidecar file` |
+| the library has another file of that name | `1 item’s name is already taken in Summer Photos` |
+| nothing more | `1 item couldn’t be copied` |
 
 **Erase-only run.** Reached by checking `Erase the card` in attached-F, or from a card
 that was already fully imported. Deletion with no copies is the one uncommon,
@@ -643,7 +656,7 @@ Where: `.library(card)`, or the run's batch row — the bar and its Cancel are o
 2. **G** — `Couldn’t finish the import` / `Summer Photos isn’t available · 12 items were copied before it stopped`. Primary `Try Again`. Never auto-dismisses.
 3. If instead the card is pulled, its row is gone and the bar with it; the selection resolves through the ordinary default. The batch row remains, holding the 12 that landed. Nothing already copied is lost.
 4. `Try Again` re-plans against what is now reachable.
-5. A single file that fails is none of this: the run goes on, tries that file again at the end, and usually nobody hears of it. If it fails again, **F, Incomplete** — `697 of 698 items copied` / ⚠ `1 item couldn’t be copied · Show them`, primary `Try Again`, which adds it to the *same* batch.
+5. A single file that fails is none of this: the run goes on, tries that file again at the end, and usually nobody hears of it. If it fails again, **F, Incomplete** — `697 of 698 items copied` / ⚠ `1 item couldn’t be read from the card · Show them` (or the reason it knows), primary `Try Again`, which adds it to the *same* batch.
 
 ### J10 · Looking away mid-import
 

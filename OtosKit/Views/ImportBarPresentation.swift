@@ -199,6 +199,7 @@ nonisolated enum ImportBarPresentation {
                 copiedCount: copiedJustNow,
                 totalAttempted: plannedCount,
                 incompleteItems: presentation.incompleteItems,
+                destinationName: presentation.destinationDisplayName ?? "the library",
                 primaryAction: .copyAgain,
                 primaryEnabled: true
             )
@@ -690,7 +691,7 @@ nonisolated enum ImportBarPresentation {
         summary: MediaOperationPlanTotals,
         skippedForeignCount: Int,
         failedCount: Int,
-        incompleteItems: [MediaAssetID],
+        incompleteItems: [ImportIncompleteItem],
         presentation: MediaOperationSourcePresentation,
         preferences: ImportPreferences
     ) -> ImportBarDrawnState {
@@ -800,7 +801,8 @@ nonisolated enum ImportBarPresentation {
     private static func incomplete(
         copiedCount: Int,
         totalAttempted: Int,
-        incompleteItems: [MediaAssetID],
+        incompleteItems: [ImportIncompleteItem],
+        destinationName: String,
         primaryAction: ImportBarDrawnState.PrimaryAction,
         primaryEnabled: Bool
     ) -> ImportBarDrawnState {
@@ -809,9 +811,9 @@ nonisolated enum ImportBarPresentation {
             primaryLine: "\(copiedCount) of \(totalAttempted) \(totalAttempted == 1 ? "item" : "items") copied",
             primaryBadge: .attention,
             secondaryLine: .attention(
-                clause: incompleteItems.count == 1 ? "1 item couldn’t be copied" : "\(incompleteItems.count) items couldn’t be copied",
+                clause: incompleteClause(incompleteItems.map(\.reason), destinationName: destinationName),
                 revealLabel: "Show them",
-                itemIDs: incompleteItems
+                itemIDs: incompleteItems.map(\.id)
             ),
             middleZone: .hidden,
             primaryAction: primaryAction,
@@ -820,12 +822,33 @@ nonisolated enum ImportBarPresentation {
         )
     }
 
+    /// Why the items did not copy, when they share a reason the run knows.
+    private static func incompleteClause(
+        _ reasons: [ImportIncompleteItem.Reason],
+        destinationName: String
+    ) -> String {
+        let count = reasons.count
+        let isOne = count == 1
+        let items = isOne ? "1 item" : "\(count) items"
+        let shared = reasons.first.flatMap { first in reasons.allSatisfy { $0 == first } ? first : nil }
+        return switch shared ?? .unexplained {
+        case .notRead: "\(items) couldn’t be read from the card"
+        case .notWritten: "\(items) couldn’t be written to \(destinationName)"
+        case .changed: "\(items) changed on the card during the import"
+        case .missing: "\(items) \(isOne ? "is" : "are") no longer on the card"
+        case .companionNotCopied: "\(items) \(isOne ? "is missing its sidecar file" : "are missing their sidecar files")"
+        case .nameTaken:
+            "\(isOne ? "1 item’s name is" : "\(count) items’ names are") already taken in \(destinationName)"
+        case .unexplained: "\(items) couldn’t be copied"
+        }
+    }
+
     private static func done(
         copiedCount: Int,
         totalAttempted: Int,
         itemsInLibrary: Int,
         isFullyClean: Bool,
-        incompleteItems: [MediaAssetID],
+        incompleteItems: [ImportIncompleteItem],
         presentation: MediaOperationSourcePresentation,
         preferences: ImportPreferences
     ) -> ImportBarDrawnState {
@@ -838,6 +861,7 @@ nonisolated enum ImportBarPresentation {
                 copiedCount: copiedCount,
                 totalAttempted: totalAttempted,
                 incompleteItems: incompleteItems,
+                destinationName: destinationName,
                 primaryAction: awaitsReplan ? .copyAgain : .none,
                 primaryEnabled: !awaitsReplan
             )

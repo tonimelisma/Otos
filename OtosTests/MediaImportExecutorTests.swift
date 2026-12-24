@@ -83,6 +83,81 @@ struct CopyfileTransferTests {
         #expect(writtenAtCancel > 0 && writtenAtCancel < total)
         #expect(!FileManager.default.fileExists(atPath: destination.path))
     }
+
+    // Validates: ARC-048
+    /// The copy holds a coordinated write on its destination from before its first byte until
+    /// its last. In a cloud folder the provider uploads a file nobody holds after a few seconds
+    /// and puts a new file in its place, and the copy's descriptor is left on an evicted one
+    /// where every write times out (`docs/research/2026-12-24-writing-into-a-cloud-folder.md`).
+    /// A presenter of the file is asked to relinquish it exactly when such a write is granted.
+    @Test func theDestinationIsHeldForTheWholeCopy() throws {
+        let temp = try makeTestDirectory()
+        let source = temp.appending(path: "source.bin")
+        let destination = temp.appending(path: "dest.bin")
+        try Data(repeating: 0xEF, count: 8 * 1024 * 1024).write(to: source)
+        let presenter = HoldWatcher(destination)
+        NSFileCoordinator.addFilePresenter(presenter)
+        defer { NSFileCoordinator.removeFilePresenter(presenter) }
+
+        let heldAtProgress = Mutex<[Bool]>([])
+        let outcome = CopyfileTransfer.copy(
+            from: source,
+            to: destination,
+            onProgress: { _ in heldAtProgress.withLock { $0.append(presenter.isHeldByWriter) } },
+            shouldContinue: { true }
+        )
+
+        #expect(outcome == .completed)
+        let held = heldAtProgress.withLock { $0 }
+        #expect(!held.isEmpty)
+        #expect(!held.contains(false), "every byte is written under the hold")
+    }
+
+    // Validates: ARC-049
+    /// A camera writes its own file, so the hold surrounds the download it is asked for.
+    @Test func anAsynchronousWriteIsHeldUntilItEnds() async throws {
+        let destination = try makeTestDirectory().appending(path: "camera.mov")
+        let presenter = HoldWatcher(destination)
+        NSFileCoordinator.addFilePresenter(presenter)
+        defer { NSFileCoordinator.removeFilePresenter(presenter) }
+
+        let held = try await CoordinatedWrite.hold(destination) {
+            await Task.yield()
+            return presenter.isHeldByWriter
+        }
+        #expect(held)
+    }
+
+    /// A copy that cannot open its source has no side to blame, so none is named.
+    @Test func aCopyThatNeverStartedNamesNoSide() throws {
+        let temp = try makeTestDirectory()
+        let outcome = CopyfileTransfer.copy(
+            from: temp.appending(path: "absent.bin"),
+            to: temp.appending(path: "dest.bin"),
+            onProgress: { _ in },
+            shouldContinue: { true }
+        )
+        #expect(outcome == .failed(errno: ENOENT, side: nil))
+    }
+
+    private final class HoldWatcher: NSObject, NSFilePresenter, Sendable {
+        let presentedItemURL: URL?
+        let presentedItemOperationQueue = OperationQueue()
+        private let held = Mutex(false)
+
+        init(_ url: URL) {
+            presentedItemURL = url
+        }
+
+        var isHeldByWriter: Bool {
+            held.withLock { $0 }
+        }
+
+        func relinquishPresentedItem(toWriter writer: @escaping @Sendable ((@Sendable () -> Void)?) -> Void) {
+            held.withLock { $0 = true }
+            writer { [self] in held.withLock { $0 = false } }
+        }
+    }
 }
 
 @Suite(.testScope)
@@ -771,8 +846,8 @@ struct ImportExecutionProgressTests {
         let skippedForeignCount = tally.skippedForeignCount
         #expect(skippedForeignCount == 1)
         let destinationID = MediaAssetID(libraryRootPath: destinationPath, relativePath: finalDestination)
-        #expect(incompleteItems == [plan.entries[0].source.id])
-        #expect(!incompleteItems.contains(destinationID))
+        #expect(incompleteItems == [ImportIncompleteItem(id: plan.entries[0].source.id, reason: .nameTaken)])
+        #expect(!incompleteItems.map(\.id).contains(destinationID))
     }
 
     // Validates: APP-032
@@ -1358,7 +1433,7 @@ struct ImportExecutionProgressTests {
                 return CopyfileTransfer.copy(from: source, to: destination, onProgress: onProgress, shouldContinue: shouldContinue)
             }
             onProgress(CopyfileTransfer.Progress(completedBytes: 512))
-            return .failed(errno: ETIMEDOUT)
+            return .failed(errno: ETIMEDOUT, side: .writing)
         }
     }
 
@@ -1426,7 +1501,8 @@ struct ImportExecutionProgressTests {
         }
         #expect(tally.publishedCount == 2)
         #expect(tally.failedCount == 1)
-        #expect(incompleteItems.map(\.relativePath.rawValue) == ["IMG_1.jpg"])
+        #expect(incompleteItems.map(\.id.relativePath.rawValue) == ["IMG_1.jpg"])
+        #expect(incompleteItems.map(\.reason) == [.notWritten], "the bar can say which side failed")
         #expect(transfer.asked.count { $0 == "IMG_1.jpg" } == 2)
         #expect(FileManager.default.fileExists(atPath: fixture.sourceRoot.appending(path: "IMG_1.jpg").path))
         #expect(!FileManager.default.fileExists(atPath: fixture.sourceRoot.appending(path: "IMG_0.jpg").path))
@@ -1579,7 +1655,7 @@ struct ImportExecutionProgressTests {
         #expect(publishedCount == 0, "an item is copied only when all of its files are in the library")
         #expect(failedCount == 1)
         #expect(hasEntryFailures)
-        #expect(incompleteItems == fixture.plan.entries.map(\.source.id))
+        #expect(incompleteItems == fixture.plan.entries.map { ImportIncompleteItem(id: $0.source.id, reason: .companionNotCopied) })
         #expect(FileManager.default.fileExists(atPath: fixture.destinationRoot.appending(path: "IMG_0.jpg").path))
         #expect(
             FileManager.default.fileExists(atPath: fixture.sourceRoot.appending(path: "IMG_0.xmp").path),

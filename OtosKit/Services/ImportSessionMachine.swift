@@ -137,7 +137,7 @@ nonisolated struct ImportSessionMachine {
         /// Items that started this run but did not land, carried alongside the rest of
         /// the completion so state F's incomplete variant can still select and scroll
         /// them after the post-settlement re-plan (`import-bar.md` state F).
-        let incompleteItems: [MediaAssetID]
+        let incompleteItems: [ImportIncompleteItem]
         let eraseOutcome: EraseOutcome?
         /// Why this run stopped before attempting every planned entry, or `nil` for a run
         /// that attempted them all. Published as
@@ -194,7 +194,7 @@ nonisolated struct ImportSessionMachine {
         let summary: MediaOperationPlanTotals
         let skippedForeignCount: Int
         let failedCount: Int
-        let incompleteItems: [MediaAssetID]
+        let incompleteItems: [ImportIncompleteItem]
         let eraseOutcome: EraseOutcome?
     }
 

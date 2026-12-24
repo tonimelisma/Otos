@@ -203,7 +203,7 @@ actor MediaImportExecutor: ImportExecuting {
         /// the same identity state D's attention items use. Blocked entries never reach
         /// execution, so they are not included; they carry their own reveal
         /// via `MediaOperationPlan.attentionItems`.
-        let incompleteItems: [MediaAssetID]
+        let incompleteItems: [ImportIncompleteItem]
         let productOrigins: ProductOriginSummary
         /// Set when the run stopped at the disk floor — the first entry that
         /// would have breached it was never submitted (or a write refused for
@@ -497,7 +497,7 @@ actor MediaImportExecutor: ImportExecuting {
         var publishedBytes: Int64 = 0
         var failedCount = 0
         var skippedForeignCount = 0
-        var incompleteItems: [MediaAssetID] = []
+        var incompleteItems: [ImportIncompleteItem] = []
         // The source paths whose bytes are proven in the library: each published
         // primary and the companions that were copied with it. Erase deletes no other.
         var erasableSourcePaths: Set<MediaRelativePath> = []
@@ -681,7 +681,7 @@ actor MediaImportExecutor: ImportExecuting {
                     } else {
                         failedCount += 1
                         failureReasons.append(.companionNotCopied)
-                        incompleteItems.append(entry.source.id)
+                        incompleteItems.append(ImportIncompleteItem(id: entry.source.id, reason: .companionNotCopied))
                     }
                     publishedBytes += bytes
                     productOrigins.record(products)
@@ -691,7 +691,9 @@ actor MediaImportExecutor: ImportExecuting {
                     byteProgress.finish(index: result.index, resolvedItem: false, publishedBytes: 0)
                 case .skippedForeign:
                     skippedForeignCount += 1
-                    incompleteItems.append(copyEntries[result.index].source.id)
+                    incompleteItems.append(ImportIncompleteItem(
+                        id: copyEntries[result.index].source.id, reason: .nameTaken
+                    ))
                     byteProgress.finish(index: result.index, resolvedItem: true, publishedBytes: 0)
                 case .failed(.outOfSpace):
                     // The floor reached the hard way. Not a failed entry — it
@@ -717,7 +719,9 @@ actor MediaImportExecutor: ImportExecuting {
                 case let .failed(failure):
                     failedCount += 1
                     failureReasons.append(failure)
-                    incompleteItems.append(copyEntries[result.index].source.id)
+                    incompleteItems.append(ImportIncompleteItem(
+                        id: copyEntries[result.index].source.id, reason: failure.incompleteReason
+                    ))
                     byteProgress.finish(index: result.index, resolvedItem: true, publishedBytes: 0)
                 }
                 onProgress(byteProgress.current())
@@ -728,8 +732,8 @@ actor MediaImportExecutor: ImportExecuting {
         // A run that stopped first never made these second attempts: they failed.
         for index in notTriedAgain {
             failedCount += 1
-            failureReasons.append(.notCopied)
-            incompleteItems.append(copyEntries[index].source.id)
+            failureReasons.append(.notCopied(.unexplained))
+            incompleteItems.append(ImportIncompleteItem(id: copyEntries[index].source.id, reason: .unexplained))
             byteProgress.finish(index: index, resolvedItem: true, publishedBytes: 0)
         }
         if !notTriedAgain.isEmpty {
@@ -1077,7 +1081,7 @@ actor MediaImportExecutor: ImportExecuting {
         /// Reading, writing, checking or publishing the copy failed before anything was in
         /// the library. Its staging files are gone and nothing records it, so the same run
         /// tries it once more when the others are done.
-        case notCopied
+        case notCopied(ImportIncompleteItem.Reason)
         case other
 
         init(_ validation: SourceValidation) {
@@ -1086,6 +1090,17 @@ actor MediaImportExecutor: ImportExecuting {
             case .sourceNotReady: self = .sourceNotReady
             case let .changed(fact): self = .sourceChanged(fact)
             case .absent: self = .sourceAbsent
+            }
+        }
+
+        /// What the bar may say of an entry that ended this way.
+        var incompleteReason: ImportIncompleteItem.Reason {
+            switch self {
+            case .sourceChanged: .changed
+            case .sourceAbsent: .missing
+            case .companionNotCopied: .companionNotCopied
+            case let .notCopied(reason): reason
+            case .sourceNotReady, .outOfSpace, .other: .unexplained
             }
         }
     }
@@ -1180,14 +1195,23 @@ actor MediaImportExecutor: ImportExecuting {
             await Self.abandonEntry(operationKey, stagingFiles: [stagingURL], store: store, reason: "cancelled")
             return .cancelled
         }
-        if case let .failed(code) = copyOutcome {
+        if case let .failed(code, side) = copyOutcome {
             await Self.abandonEntry(operationKey, stagingFiles: [stagingURL], store: store, reason: "transferFailed")
             OtosLog.catalog.error(
-                "op=mediaOperation.copy phase=failed errno=\(code, privacy: .public) path=\(sourceURL.path, privacy: .public)"
+                "op=mediaOperation.copy phase=failed errno=\(code.map { "\($0)" } ?? "none", privacy: .public) path=\(sourceURL.path, privacy: .public)"
             )
-            return .failed(code == ENOSPC ? .outOfSpace : .notCopied)
+            return .failed(code == ENOSPC ? .outOfSpace : .notCopied(Self.incompleteReason(side)))
         }
         return nil
+    }
+
+    private static func incompleteReason(_ side: CopyfileTransfer.FailedSide?) -> ImportIncompleteItem.Reason {
+        switch side {
+        case .reading: .notRead
+        case .writing: .notWritten
+        // An attribute's copy reads one side and writes the other, and does not say which failed.
+        case .attributes, nil: .unexplained
+        }
     }
 
     /// The injected `transfer` blocks for the whole copy, so it runs on the copy queue
@@ -1250,7 +1274,7 @@ actor MediaImportExecutor: ImportExecuting {
             OtosLog.catalog.error(
                 "op=mediaOperation.camera phase=failed detail=\(message, privacy: .public)"
             )
-            return .failed(.notCopied)
+            return .failed(.notCopied(.unexplained))
         }
     }
 
@@ -1314,7 +1338,7 @@ actor MediaImportExecutor: ImportExecuting {
                     "relativePath": companion.relativePath.rawValue,
                     "error": String(describing: error),
                 ])
-                return .stop(.failed(.notCopied))
+                return .stop(.failed(.notCopied(.unexplained)))
             }
             let result = await companionBytes(
                 companion: companion,
@@ -1345,7 +1369,7 @@ actor MediaImportExecutor: ImportExecuting {
                     "lastAttempt": "\(isLastAttempt)",
                 ])
                 guard isLastAttempt else {
-                    return .stop(.failed(.notCopied))
+                    return .stop(.failed(.notCopied(.companionNotCopied)))
                 }
                 ImportStaging.remove([stagingURL], key: operation.operationKey, reason: "companionNotCopied")
                 notCopied.append(companion.relativePath)
@@ -1375,8 +1399,10 @@ actor MediaImportExecutor: ImportExecuting {
                 return cancelFlag.isCancelled ? .cancelled : .copied
             case .cancelled:
                 return .cancelled
-            case let .failed(code):
-                return code == ENOSPC ? .outOfSpace : .failed("errno=\(code)")
+            case let .failed(code, side):
+                return code == ENOSPC
+                    ? .outOfSpace
+                    : .failed("errno=\(code.map { "\($0)" } ?? "none") side=\(side?.rawValue ?? "unknown")")
             }
         case .deviceMTP:
             guard let identity = sourceDeviceIdentity, let cameraImport else {
@@ -1500,7 +1526,7 @@ actor MediaImportExecutor: ImportExecuting {
         } catch {
             logSkipped(reason: "destinationFolderUnavailable", extra: ["error": String(describing: error)])
             await Self.abandonEntry(operation.operationKey, stagingFiles: [], store: store, reason: "destinationFolderUnavailable")
-            return .failed(.notCopied)
+            return .failed(.notCopied(.notWritten))
         }
         if let early = await transferBytesToStaging(
             entry: entry,
@@ -1564,7 +1590,7 @@ actor MediaImportExecutor: ImportExecuting {
                     reason: "digestMismatch"
                 )
                 logSkipped(reason: "digestMismatch")
-                return .failed(.notCopied)
+                return .failed(.notCopied(.unexplained))
             }
         case .cancelled:
             await Self.abandonEntry(operation.operationKey, stagingFiles: [stagingURL], store: store, reason: "hashCancelled")
@@ -1596,7 +1622,7 @@ actor MediaImportExecutor: ImportExecuting {
                 ]
             )
             logSkipped(reason: "hashFailed", extra: ["category": category.rawValue])
-            return .failed(.notCopied)
+            return .failed(.notCopied(.unexplained))
         }
 
         guard let hashFinished else {
@@ -1758,7 +1784,7 @@ actor MediaImportExecutor: ImportExecuting {
             await abandonBeforePublication("publishFailed")
             // A volume out of space is the floor reached the hard way (ADR 0027): it stops
             // the run instead of failing this entry and trying the next.
-            return .failed(failure.outOfSpace ? .outOfSpace : .notCopied)
+            return .failed(failure.outOfSpace ? .outOfSpace : .notCopied(.notWritten))
         case .published:
             break
         }
@@ -1984,7 +2010,7 @@ nonisolated struct MediaImportRunTally: Equatable, Sendable {
 nonisolated enum MediaImportExecutionResult: Equatable, Sendable {
     /// Every planned entry was attempted. `erase` is the source erase's outcome when the
     /// run was asked to erase its source, `nil` when it was not.
-    case completed(MediaImportRunTally, incompleteItems: [MediaAssetID], erase: EraseOutcome?)
+    case completed(MediaImportRunTally, incompleteItems: [ImportIncompleteItem], erase: EraseOutcome?)
     /// The run ended before attempting every planned entry — a partial success
     /// carrying why (`ImportStopReason`), never a failure. What landed is a real
     /// batch and the remainder is the re-plan's to offer.
