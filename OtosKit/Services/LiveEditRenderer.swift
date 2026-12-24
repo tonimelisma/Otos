@@ -215,7 +215,7 @@ actor LiveEditRenderer {
     }
 
     /// The gain of `picture`, the photo at `url` just rendered with `recipe`, as `ImageRenderer`
-    /// makes it for the stored preview: a RAW's by the look, from its second filter; an HDR
+    /// makes it for the stored preview: a RAW's from its second filter; an HDR
     /// file's its own, moved with the photo; nil for a photo that is SDR, or a video's frame.
     private func gain(_ url: URL, recipe: EditRecipe, picture: CGImage) -> GainMap? {
         guard var photo = open, photo.url == url else { return nil }
@@ -244,9 +244,9 @@ actor LiveEditRenderer {
                 let image = try ImageRenderer.developed(
                     extended, recipe: Self.resolved(recipe, facts: photo.facts), extendedRange: HDRLook.extendedRangeAmount
                 )
-                return try ImageRenderer.developedGain(
+                return try ImageRenderer.rawGain(
                     sdr: picture,
-                    extended: ImageRenderer.applyingEffects(recipe, ImageRenderer.applyingGeometry(recipe, image)),
+                    hdr: ImageRenderer.applyingEffects(recipe, ImageRenderer.applyingGeometry(recipe, image)),
                     context: context
                 )
             }

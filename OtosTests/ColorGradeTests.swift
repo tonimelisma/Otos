@@ -151,8 +151,7 @@ struct ColorGradeTests {
 
     // Validates: APP-114, APP-116
     /// A RAW with Vivid keeps the light its own curve puts above white and nothing more — the
-    /// camera's picture, at 1.22 times white — where Normal's gets the iPhone's lift to twice
-    /// white; stored and live alike.
+    /// camera's picture, at 1.22 times white — stored and live alike.
     @Test func aVividRAWShowsItsOwnLightAboveWhite() async throws {
         let url = try makeTestDirectory().appending(path: "white.dng")
         try RAWFixtures.linearDNG(width: 300, height: 200) { x, _ in SIMD3(repeating: x < 150 ? 1 : 0.1) }.write(to: url)
@@ -172,9 +171,6 @@ struct ColorGradeTests {
             let light = try light(gain)
             #expect(abs(light.left - 1.2235) < 0.02 && abs(light.right - 1) < 0.01, "\(light)")
         }
-        let normal = try await ImageRenderer.background.render(url, longEdge: nil, recipe: EditRecipe(auto: .normal))
-        let lifted = try light(normal.gain)
-        #expect(lifted.left > 1.8 && lifted.right > 1.1, "\(lifted)")
 
         var flat = vivid
         flat.curve = .neutral

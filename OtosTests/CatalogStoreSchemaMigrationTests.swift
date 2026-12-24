@@ -116,8 +116,8 @@ struct CatalogStoreSchemaMigrationTests {
         let run = try CatalogStore.applyPendingMigrations(queue) { step, total in
             steps.record("\(step)/\(total)")
         }
-        #expect(steps.recorded == (1 ... 37).map { "\($0)/37" })
-        #expect(run.applied == 37)
+        #expect(steps.recorded == (1 ... 38).map { "\($0)/38" })
+        #expect(run.applied == 38)
         let applied = try await queue.read { db in try CatalogStore.migrator.appliedIdentifiers(db) }
         #expect(applied == Set(CatalogStore.knownMigrationIdentifiers))
 
@@ -151,8 +151,8 @@ struct CatalogStoreSchemaMigrationTests {
         let run = try CatalogStore.applyPendingMigrations(queue) { step, total in
             steps.record("\(step)/\(total)")
         }
-        #expect(steps.recorded == (1 ... 37).map { "\($0)/37" })
-        #expect(run.applied == 37)
+        #expect(steps.recorded == (1 ... 38).map { "\($0)/38" })
+        #expect(run.applied == 38)
     }
 
     private final class StepLog: Sendable {
@@ -385,6 +385,7 @@ struct CatalogStoreSchemaMigrationTests {
             CatalogSchema.rawConversionMigrationIdentifier,
             CatalogSchema.defaultAutoByKindMigrationIdentifier,
             CatalogSchema.rawVersionWishMigrationIdentifier,
+            CatalogSchema.rawPreviewHDRMigrationIdentifier,
         ])
         #expect(columns.contains("file_identifier"))
         #expect(rows == 1)
@@ -1123,6 +1124,42 @@ struct CatalogStoreSchemaMigrationTests {
         #expect(rows["still.JPG"] == MigratedEdit(recipe: nil, revision: 0, rendered: true))
     }
 
+    // Validates: ENR-041
+    /// v100 (ADR 0093): a RAW's preview is owed its HDR again; Vivid's, a preview not yet made and
+    /// any other still are not.
+    @Test func theRAWPreviewHDRMigrationOwesRAWsTheirHDRAgain() async throws {
+        let databaseURL = try makeTestDirectory().appending(path: "db/catalog.sqlite")
+        try FileManager.default.createDirectory(at: databaseURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let queue = try makeTestDatabaseQueue(path: databaseURL.path(percentEncoded: false))
+        try CatalogStore.migrator.migrate(queue, upTo: CatalogSchema.rawVersionWishMigrationIdentifier)
+        let vivid = try CatalogStore.editRecipeJSON(EditRecipe.neutral.vivid)
+        let normal = try CatalogStore.editRecipeJSON(EditRecipe(exposure: 0.5, auto: .normal))
+        let rows = [
+            V99Preview(path: "normal.ARW", kind: "raw", recipe: normal, preview: "n"),
+            V99Preview(path: "unedited.ARW", kind: "raw", recipe: nil, preview: "u"),
+            V99Preview(path: "vivid.ARW", kind: "raw", recipe: vivid, preview: "v"),
+            V99Preview(path: "unrendered.ARW", kind: "raw", recipe: nil, preview: nil),
+            V99Preview(path: "photo.HEIC", kind: "image", recipe: nil, preview: "p"),
+        ]
+        try await queue.write { db in
+            try db.execute(sql: "INSERT INTO library_root (id, path, kind) VALUES (1, '/Pictures', 'library')")
+            for row in rows {
+                try db.execute(sql: """
+                INSERT INTO media_asset (library_root_id, relative_path, name_sort_key, name, kind, byte_size,
+                                         rendered_source_size, edit_recipe_json, preview_path, preview_hdr_owed)
+                VALUES (1, ?, ?, ?, ?, 100, ?, ?, ?, 0)
+                """, arguments: [
+                    row.path, row.path.lowercased(), row.path, row.kind, row.preview == nil ? nil : 100, row.recipe, row.preview,
+                ])
+            }
+        }
+        try CatalogStore.migrator.migrate(queue)
+        let owed = try await queue.read { db in
+            try String.fetchAll(db, sql: "SELECT relative_path FROM media_asset WHERE preview_hdr_owed = 1 ORDER BY relative_path")
+        }
+        #expect(owed == ["normal.ARW", "unedited.ARW"])
+    }
+
     // Validates: APP-116
     /// v96 (ADR 0088): RAWs keep Normal, and a RAW recipe Auto wrote that nobody saved over says it
     /// is Normal's, its revision and rendering kept; any other recipe is left as it is.
@@ -1268,6 +1305,13 @@ struct CatalogStoreSchemaMigrationTests {
     }
 
     /// A row v89's test writes before migrating.
+    private struct V99Preview {
+        let path: String
+        let kind: String
+        let recipe: String?
+        let preview: String?
+    }
+
     private struct V89Seed {
         let path: String
         let kind: String
