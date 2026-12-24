@@ -1,6 +1,6 @@
 # 0093. A RAW's HDR is Apple's default rendering of it
 
-- Status: accepted
+- Status: accepted; the look superseded by [0094](0094-a-raws-hdr-is-the-iphones-look.md), its map kept
 - Date: 2026-12-23
 
 ## Context and problem

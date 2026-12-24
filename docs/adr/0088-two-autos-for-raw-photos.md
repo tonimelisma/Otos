@@ -60,7 +60,7 @@ choose for one photo or for all (APP-115, APP-116).
 - **Vivid's white** is 1.22 times white, where the camera's picture decodes to. That picture is SDR:
   its file is in video range, which leaves room above white, and nothing in it is HDR. It says
   nothing about how bright a RAW's highlights are, so Vivid's HDR is any RAW's
-  ([0093](0093-a-raws-hdr-is-apples-default.md)).
+  ([0094](0094-a-raws-hdr-is-the-iphones-look.md)).
 
 ## Consequences
 

@@ -150,10 +150,10 @@ struct ColorGradeTests {
     }
 
     // Validates: APP-114, APP-116
-    /// A RAW with Vivid shows the light it holds above white as any RAW does, stored and live
-    /// alike: a white half brightened a stop is brighter than Curve's White alone would put a
-    /// plain white, 1.22 times white, and the dark half is lifted by nothing.
-    @Test func aVividRAWShowsItsOwnLightAboveWhite() async throws {
+    /// A RAW with Vivid has the iPhone's look over Vivid's picture as any RAW has it over its own,
+    /// stored and live alike: a white half brightened a stop is about twice white or more, and the
+    /// darker half is lifted less.
+    @Test func aVividRAWIsLitByTheLook() async throws {
         let url = try makeTestDirectory().appending(path: "white.dng")
         try RAWFixtures.linearDNG(width: 300, height: 200) { x, _ in SIMD3(repeating: x < 150 ? 1 : 0.1) }.write(to: url)
         var vivid = EditRecipe.neutral.vivid
@@ -167,8 +167,8 @@ struct ColorGradeTests {
                 exp2(Float(gain.pixels[gain.pixels.startIndex + gain.height / 2 * gain.width + x]) / 255 * gain.stops)
             }
             let (left, right) = (light(gain.width / 4), light(gain.width * 3 / 4))
-            #expect(left > 1.6 && left < 3, "\(left)")
-            #expect(abs(right - 1) < 0.02, "\(right)")
+            #expect(left > 1.85 && left < 3, "\(left)")
+            #expect(right > 1.1 && right < left * 0.9, "\(right) against \(left)")
         }
     }
 }

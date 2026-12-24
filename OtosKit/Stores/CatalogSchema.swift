@@ -4103,6 +4103,15 @@ nonisolated enum CatalogSchema {
       AND edit_recipe_json LIKE '%"auto":"vivid"%'
     """
 
+    /// v102 (ADR 0094): a RAW's HDR is the iPhone's look. A RAW's preview stored before shows only
+    /// its light above white, and may light a dark edge, so every one is owed its HDR again.
+    static let rawIPhoneLookMigrationIdentifier = "v102_raw_iphone_look"
+
+    static let rawIPhoneLookStatement = """
+    UPDATE media_asset SET preview_hdr_owed = 1
+    WHERE kind = 'raw' AND preview_path IS NOT NULL AND rendered_source_size IS NOT NULL
+    """
+
     /// v90, and how many recipes it took back (`op=catalog.migration.exposureRange`).
     static func migrateToExposureRange(_ db: Database) throws {
         try db.execute(sql: exposureRangeStatement)
