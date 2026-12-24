@@ -108,8 +108,10 @@ Straighten, Level and Suggested are a still's rows, as Detail's RAW controls are
 
 The panel's controls never appear or disappear between states (DES-053). With no photo
 to edit, every control and `Reset` stays in place, disabled, with the tooltip
-`Select one photo or video to edit` (DES-038). While the photo is being opened (downloaded if it is
-cloud-only), the tooltip is `Preparing to edit`. When its original can't be read (a volume
+`Select one photo or video to edit` (DES-038). While the photo is being opened, the tooltip is
+`Preparing to edit`. When its original is cloud-only, opening downloads it: the tooltip is
+`Downloading the original`, and the histogram's well says the same over the download's bar and
+what is left of it (DES-100, DES-086). When its original can't be read (a volume
 gone, a file a sync client is replacing), the tooltip is `Can’t read the original right
 now`, and the histogram's well says the same in L3 secondary, centered, at its fixed height
 (DES-100), so the pane never sits waiting without a word. The photo opens again by itself
@@ -157,7 +159,8 @@ it:
 - the crop's edge as a white 1 pt line, with a rule-of-thirds grid at 45% white;
 - eight handles, L-shaped at the corners and bars on the edges, white over a dark
   outline so they read on any photo, each with a 28 pt hit area (DES-051);
-- a frame-resize pointer over each handle, and a grab pointer inside the crop.
+- a frame-resize pointer over each handle, and a grab pointer inside the crop; closing the
+  tool, by key or button, gives the arrow back at once, wherever the pointer is.
 
 The Aspect menu sits on its own row after an `Aspect` label, so its options read without
 opening it (Pop-up buttons).

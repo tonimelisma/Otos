@@ -87,6 +87,32 @@ struct EditOpenFailureTests {
         }
     }
 
+    // Validates: APP-046, APP-055
+    /// While the original downloads the panel says so, with the transfer the panes show, and
+    /// only for its own photo; once it is open there is nothing left to say.
+    @Test func anOriginalBeingDownloadedSaysSoWithItsProgress() async throws {
+        try await withEditableLibrary(fileCount: 2) { library in
+            let model = library.makeEditModel()
+            // The open is asked for and never answered, as while a transfer runs.
+            model.editSession.editRenderTask?.cancel()
+            await model.editSession.editRenderTask?.value
+            model.toggleInspector(.edit)
+            model.selectAssets([library.ids[0]])
+            try await waitUntil { model.editSession.editTarget?.id == library.ids[0] }
+            #expect(!model.editSession.canEdit)
+            #expect(model.editOriginal == .opening)
+
+            let progress = TransferProgress(receivedBytes: 10, expectedBytes: 40)
+            model.paneTransfers = [library.ids[1]: progress]
+            #expect(model.editOriginal == .opening)
+            model.paneTransfers = [library.ids[0]: progress]
+            #expect(model.editOriginal == .downloading(progress))
+
+            model.editSession.editTarget?.open = .opened
+            #expect(model.editOriginal == .settled)
+        }
+    }
+
     /// The open failed, its path is watched, and the look taken once the watch was armed found
     /// the original still unreadable: the open's ask and that look's.
     private func waitUntilFailedAndWatched(

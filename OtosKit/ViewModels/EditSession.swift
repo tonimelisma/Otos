@@ -20,7 +20,8 @@ import OSLog
 /// as-shot white balance) are published. The controls act only once they are known.
 ///
 /// How that open went is the target's own state (`EditTarget.open`): opening, opened, or
-/// failed. A failed open is not the end of the photo: the pane says its original can't be
+/// failed; while it opens, the pane shows the download it waits on (`EditOriginalState`).
+/// A failed open is not the end of the photo: the pane says its original can't be
 /// read, and the target is resolved and opened again by whichever comes first:
 /// - the next refresh of the target;
 /// - the next catalog change (`catalogDidChange`): a row written, a root that came back;
@@ -90,6 +91,31 @@ nonisolated enum EditTargetOpen: Equatable, Sendable {
             true
         } else {
             false
+        }
+    }
+}
+
+/// What the edit panel says about the original of the photo it edits: how its open stands
+/// (`EditTargetOpen`) and, while it is opening, the download it waits on.
+nonisolated enum EditOriginalState: Equatable, Sendable {
+    /// There is no photo to edit, or its original is open.
+    case settled
+    /// The original is being read on this Mac.
+    case opening
+    /// The original is coming from its provider, this far so far.
+    case downloading(TransferProgress)
+    case unreadable
+
+    /// `transfer` is asked only while the target is opening, so a panel whose photo is open
+    /// observes no download.
+    init(target: EditTarget?, transfer: (MediaAssetID) -> TransferProgress?) {
+        switch target?.open {
+        case nil, .opened:
+            self = .settled
+        case .failed:
+            self = .unreadable
+        case .opening:
+            self = target.flatMap { transfer($0.id) }.map(Self.downloading) ?? .opening
         }
     }
 }
@@ -707,7 +733,7 @@ final class EditSession {
         }
     }
 
-    /// The target is resolved and its original could not be read: the pane says so.
+    /// The target is resolved and its original could not be read.
     var isOriginalUnreadable: Bool {
         editTarget?.open.hasFailed == true
     }

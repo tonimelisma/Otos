@@ -6,8 +6,8 @@ import SwiftUI
 ///
 /// The controls stay in place and disabled while there is no single photo to edit, while it
 /// is still being opened, or while its original can't be read (DES-053); their tooltip says
-/// which (DES-038), and an unreadable original is also said in the histogram's well
-/// (DES-100), where its picture would be.
+/// which (DES-038), and an original being downloaded, or one that can't be read, is also said
+/// in the histogram's well (DES-100), where its picture would be.
 ///
 /// Each section folds under its heading's disclosure triangle (`hig-validation.md` F-16).
 /// Which sections are folded is the person's own arrangement of the panel, kept across
@@ -20,9 +20,9 @@ import SwiftUI
 struct EditPanelView: View {
     let photoName: String?
     let facts: EditPhotoFacts?
-    /// The photo's original could not be read when it was opened; it opens again when the
-    /// file or its library changes.
-    let isOriginalUnreadable: Bool
+    /// How opening the photo's original stands: what the well and the disabled controls say.
+    /// One that could not be read opens again when the file or its library changes.
+    let original: EditOriginalState
     let recipe: EditRecipe
     let histogram: EditHistogram?
     let header: EditPanelHeaderState
@@ -72,7 +72,7 @@ struct EditPanelView: View {
                         if let fileSwitch {
                             ShownFileSwitch(photo: fileSwitch.photo, shown: fileSwitch.shown, onSelect: showPhotoFile)
                         }
-                        EditHistogramView(histogram: histogram, isOriginalUnreadable: isOriginalUnreadable)
+                        EditHistogramView(histogram: histogram, original: original)
                         headerRow
                         if facts?.isVideo == true {
                             sourceRow
@@ -212,10 +212,7 @@ struct EditPanelView: View {
         if photoName == nil {
             return "Select one photo or video to edit"
         }
-        if isOriginalUnreadable {
-            return EditHistogramView.unreadableTitle
-        }
-        return facts == nil ? "Preparing to edit" : nil
+        return EditHistogramView.title(original) ?? (facts == nil ? "Preparing to edit" : nil)
     }
 
     private func isOpen(_ section: EditSection) -> Bool {

@@ -137,8 +137,12 @@ struct PhotoStackTests {
         #expect(photo.key == id("a/dsc1 (Otos).heic"))
         #expect(photo.conversions == [id("a/dsc1 (Otos).heic")])
         #expect(photo.photos == [photo.key])
-        #expect(photo.label(of: photo.key) == "HEIC (Otos)")
-        #expect(photo.label(of: id("a/DSC1.HIF")) == "HIF")
+        #expect(photo.label(of: photo.key) == "Otos")
+        #expect(photo.label(of: id("a/DSC1.HIF")) == "Camera 1")
+        #expect(photo.label(of: id("a/DSC1.JPG")) == "Camera 2")
+        #expect(photo.label(of: id("a/DSC1.ARW")) == "RAW")
+        let one = try #require(stacks([candidate("a/DSC1.ARW", .raw), camera, conversion("a/dsc1 (Otos).heic")]).first)
+        #expect(one.label(of: id("a/DSC1.HIF")) == "Camera")
     }
 
     // Validates: ARC-073

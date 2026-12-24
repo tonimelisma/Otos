@@ -77,6 +77,10 @@ struct LoupeView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // The pane's own pointer, so SwiftUI has one to give back when the crop tool's
+            // go with it: with none it sets the last one, a resize pointer, at every move over
+            // the window. An armed pick keeps its crosshair (`LoupeZoomDocumentView`).
+            .pointerStyle(isPicking ? nil : .default)
             FilmstripResizeHandle(
                 stripTileEdge: stripTileEdge,
                 setStripTileEdge: setStripTileEdge

@@ -819,7 +819,7 @@ struct InspectorColumn: View {
             EditPanelView(
                 photoName: viewModel.editSession.editTarget?.id.fileURL.lastPathComponent,
                 facts: viewModel.editSession.editPhotoFacts,
-                isOriginalUnreadable: viewModel.editSession.isOriginalUnreadable,
+                original: viewModel.editOriginal,
                 recipe: viewModel.editSession.editDraft,
                 histogram: viewModel.editSession.editHistogram,
                 header: EditPanelHeaderState(
