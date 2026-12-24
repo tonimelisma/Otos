@@ -448,6 +448,7 @@ struct DetailColumn: View {
                         .first { $0.path == presentation.sourcePath }?.displayName ?? "",
                     isCancelling: viewModel.cancellingImportSources.contains(presentation.sourcePath),
                     isImportClickHeld: viewModel.heldImportClicks.contains(presentation.sourcePath),
+                    isEjecting: viewModel.isEjecting(presentation.sourcePath),
                     importPreferences: viewModel.importPreferences,
                     setDestination: { destination in
                         viewModel.setImportDestination(destination, for: presentation.sourcePath)

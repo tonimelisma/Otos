@@ -110,13 +110,15 @@ nonisolated enum ImportBarPresentation {
         preferences: ImportPreferences,
         sourceDisplayName: String,
         isCancelling: Bool = false,
-        isImportClickHeld: Bool = false
+        isImportClickHeld: Bool = false,
+        isEjecting: Bool = false
     ) -> ImportBarDrawnState {
         let drawn = mapState(
             presentation: presentation,
             preferences: preferences,
             sourceDisplayName: sourceDisplayName,
-            isCancelling: isCancelling
+            isCancelling: isCancelling,
+            isEjecting: isEjecting
         )
         // A held click is not a state (`import-bar.md` row 7): the bar says
         // exactly what it would otherwise say, and the Import button — the
@@ -146,7 +148,8 @@ nonisolated enum ImportBarPresentation {
         presentation: MediaOperationSourcePresentation,
         preferences: ImportPreferences,
         sourceDisplayName: String,
-        isCancelling: Bool
+        isCancelling: Bool,
+        isEjecting: Bool
     ) -> ImportBarDrawnState {
         guard presentation.destinationPath != nil else {
             return noDestination(presentation: presentation, sourceDisplayName: sourceDisplayName)
@@ -200,6 +203,9 @@ nonisolated enum ImportBarPresentation {
                 primaryEnabled: true
             )
         }
+        if let erased = erased(presentation: presentation, preferences: preferences, isEjecting: isEjecting) {
+            return erased
+        }
         switch presentation.state {
         case let .completed(summary, skippedForeignCount, failedCount, incompleteItems):
             return doneFromCompleted(
@@ -208,8 +214,7 @@ nonisolated enum ImportBarPresentation {
                 failedCount: failedCount,
                 incompleteItems: incompleteItems,
                 presentation: presentation,
-                preferences: preferences,
-                eraseOutcome: presentation.eraseOutcome
+                preferences: preferences
             )
         default:
             break
@@ -341,10 +346,6 @@ nonisolated enum ImportBarPresentation {
                     eraseConfirmationProvenClean: false
                 )
             }
-            let eraseChecked = preferences.deleteSourceAfterImport
-            let action: ImportBarDrawnState.PrimaryAction = eraseChecked
-                ? .eraseItems(count: summary.skipCount)
-                : .ejectCard
             return ImportBarDrawnState(
                 kind: .ready,
                 primaryLine: "Nothing new on this card",
@@ -353,7 +354,7 @@ nonisolated enum ImportBarPresentation {
                     "All \(summary.skipCount) \(summary.skipCount == 1 ? "item is" : "items are") already in \(skippedPlace)"
                 ),
                 middleZone: .choices(track: nil, eraseEnabled: true, eraseDisabledReason: nil),
-                primaryAction: action,
+                primaryAction: cardAction(itemsOnCard: summary.skipCount, preferences: preferences),
                 primaryEnabled: true,
                 // The Erase alert's "already in <destination>" is a path-proven sentence;
                 // items held by content elsewhere are confirmed at erase time instead.
@@ -597,6 +598,92 @@ nonisolated enum ImportBarPresentation {
         )
     }
 
+    /// The act on a card whose items are all in the library: Erase while its box is ticked and
+    /// the card holds something to erase, else Eject.
+    private static func cardAction(
+        itemsOnCard: Int,
+        preferences: ImportPreferences
+    ) -> ImportBarDrawnState.PrimaryAction {
+        preferences.deleteSourceAfterImport && itemsOnCard > 0 ? .eraseItems(count: itemsOnCard) : .ejectCard
+    }
+
+    // MARK: - F · Erased
+
+    /// F after a run that erased the card, with or without copying first, or nil when the last
+    /// run erased nothing or left items it could not copy. It is drawn from the run's own
+    /// outcome, as Stopped is: the re-plan of an erased card finds no items, and read as F's
+    /// ordinary counts it says nothing is in the library. A card that gains a file since
+    /// returns to C.
+    private static func erased(
+        presentation: MediaOperationSourcePresentation,
+        preferences: ImportPreferences,
+        isEjecting: Bool
+    ) -> ImportBarDrawnState? {
+        guard let outcome = presentation.eraseOutcome, presentation.incompleteItems.isEmpty else {
+            return nil
+        }
+        let copiedCount: Int
+        let itemsOnCard: Int
+        switch presentation.state {
+        case let .completed(summary, skippedForeignCount, failedCount, incompleteItems):
+            let copiesNothing = summary.copyCount == 0 && summary.companionCopyCount == 0
+            let isFullyClean = skippedForeignCount == 0 && failedCount == 0 && summary.blockedCount == 0
+            guard copiesNothing || isFullyClean, incompleteItems.isEmpty else {
+                return nil
+            }
+            copiedCount = presentation.copiedJustNow ?? summary.copyCount
+            // What is left is the re-plan's to count.
+            itemsOnCard = 0
+        default:
+            guard presentation.isFullyClean == true, let copied = presentation.copiedJustNow,
+                  let (summary, attentionItems) = readyTotals(presentation.state),
+                  summary.copyCount == 0, summary.companionCopyCount == 0, attentionItems.isEmpty
+            else {
+                return nil
+            }
+            copiedCount = copied
+            itemsOnCard = summary.skipCount
+        }
+        func items(_ count: Int) -> String {
+            "\(count) \(count == 1 ? "item" : "items")"
+        }
+        let leftCount = outcome.failedCount + outcome.skippedCount
+        let isComplete = leftCount == 0
+        // Items already in the library have joined a card that was erased whole.
+        guard !isComplete || itemsOnCard == 0 else {
+            return nil
+        }
+        let primaryLine = switch (copiedCount > 0, isComplete) {
+        case (true, true): "\(items(copiedCount)) imported and erased from the card"
+        case (true, false): "\(items(copiedCount)) imported · Card erase incomplete"
+        case (false, true): "Card erased · \(items(outcome.deletedCount)) deleted"
+        case (false, false): "Card erase incomplete · \(items(outcome.deletedCount)) deleted"
+        }
+        let secondaryLine: ImportBarDrawnState.SecondaryLine = if !isComplete {
+            .plain("\(items(leftCount)) could not be deleted")
+        } else if isEjecting {
+            .plain("Ejecting the card…")
+        } else if copiedCount > 0 {
+            .plain("\(copiedCount == 1 ? "It’s" : "They’re") in \(presentation.destinationDisplayName ?? "the library")")
+        } else {
+            .none
+        }
+        let action = cardAction(itemsOnCard: itemsOnCard, preferences: preferences)
+        return ImportBarDrawnState(
+            kind: .done,
+            primaryLine: primaryLine,
+            primaryBadge: isComplete ? .checkmark : .attention,
+            secondaryLine: secondaryLine,
+            // The choices' subject is what the card holds (DES-053).
+            middleZone: itemsOnCard == 0
+                ? .hidden
+                : .choices(track: nil, eraseEnabled: true, eraseDisabledReason: nil),
+            primaryAction: action,
+            primaryEnabled: !isEjecting,
+            eraseConfirmationProvenClean: false
+        )
+    }
+
     // MARK: - F · Done
 
     private static func doneFromCompleted(
@@ -605,28 +692,8 @@ nonisolated enum ImportBarPresentation {
         failedCount: Int,
         incompleteItems: [MediaAssetID],
         presentation: MediaOperationSourcePresentation,
-        preferences: ImportPreferences,
-        eraseOutcome: EraseOutcome?
+        preferences: ImportPreferences
     ) -> ImportBarDrawnState {
-        if let eraseOutcome, summary.copyCount == 0, summary.companionCopyCount == 0 {
-            let failed = eraseOutcome.failedCount + eraseOutcome.skippedCount
-            let itemWord = eraseOutcome.deletedCount == 1 ? "item" : "items"
-            let isComplete = failed == 0
-            return ImportBarDrawnState(
-                kind: .done,
-                primaryLine: isComplete
-                    ? "Card erased · \(eraseOutcome.deletedCount) \(itemWord) deleted"
-                    : "Card erase incomplete · \(eraseOutcome.deletedCount) \(itemWord) deleted",
-                primaryBadge: isComplete ? .checkmark : .attention,
-                secondaryLine: failed == 0
-                    ? .none
-                    : .plain("\(failed) \(failed == 1 ? "item" : "items") could not be deleted"),
-                middleZone: .hidden,
-                primaryAction: .ejectCard,
-                primaryEnabled: true,
-                eraseConfirmationProvenClean: false
-            )
-        }
         let isFullyClean = skippedForeignCount == 0 && failedCount == 0 && summary.blockedCount == 0
         let copiedCount = presentation.copiedJustNow ?? summary.copyCount
         let itemsInLibrary = summary.copyCount + summary.skipCount + summary.companionCopyCount
@@ -712,10 +779,8 @@ nonisolated enum ImportBarPresentation {
         )
         let action: ImportBarDrawnState.PrimaryAction = if summary.copyCount > 0 {
             .importNewItems
-        } else if preferences.deleteSourceAfterImport {
-            .eraseItems(count: summary.skipCount + summary.companionCopyCount)
         } else {
-            .ejectCard
+            cardAction(itemsOnCard: summary.skipCount + summary.companionCopyCount, preferences: preferences)
         }
         return ImportBarDrawnState(
             kind: .done,
@@ -781,10 +846,6 @@ nonisolated enum ImportBarPresentation {
             // Not fully clean, but nothing failed to copy — items are still
             // blocked from an earlier plan (state D) rather than incomplete
             // from this run: eject/erase remain meaningful acts.
-            let eraseChecked = preferences.deleteSourceAfterImport
-            let action: ImportBarDrawnState.PrimaryAction = eraseChecked
-                ? .eraseItems(count: itemsInLibrary)
-                : .ejectCard
             return ImportBarDrawnState(
                 kind: .done,
                 primaryLine: "\(copiedCount) \(copiedCount == 1 ? "item" : "items") copied",
@@ -793,15 +854,11 @@ nonisolated enum ImportBarPresentation {
                     "\(copiedCount) copied just now · \(itemsInLibrary) \(itemsInLibrary == 1 ? "item" : "items") in \(destinationName)"
                 ),
                 middleZone: .choices(track: nil, eraseEnabled: true, eraseDisabledReason: nil),
-                primaryAction: action,
+                primaryAction: cardAction(itemsOnCard: itemsInLibrary, preferences: preferences),
                 primaryEnabled: true,
                 eraseConfirmationProvenClean: false
             )
         }
-        let eraseChecked = preferences.deleteSourceAfterImport
-        let action: ImportBarDrawnState.PrimaryAction = eraseChecked
-            ? .eraseItems(count: itemsInLibrary)
-            : .ejectCard
         return ImportBarDrawnState(
             kind: .done,
             primaryLine: "Everything on this card is imported",
@@ -810,7 +867,7 @@ nonisolated enum ImportBarPresentation {
                 "\(copiedCount) copied just now · \(itemsInLibrary) \(itemsInLibrary == 1 ? "item" : "items") in \(destinationName)"
             ),
             middleZone: .choices(track: nil, eraseEnabled: true, eraseDisabledReason: nil),
-            primaryAction: action,
+            primaryAction: cardAction(itemsOnCard: itemsInLibrary, preferences: preferences),
             primaryEnabled: true,
             eraseConfirmationProvenClean: true
         )

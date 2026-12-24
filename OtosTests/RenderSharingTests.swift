@@ -107,6 +107,33 @@ struct RenderSharingTests {
         #expect(order == ["converted.dng", "first.dng", "second.dng"])
     }
 
+    // Validates: ENR-009, ENR-016
+    /// Whoever takes a folder's volume away waits for the renders asked for there to end, and
+    /// for no render of another folder.
+    @Test func aFoldersRendersAreWaitedForAndNoOthers() async throws {
+        let directory = try makeTestDirectory()
+        let card = directory.appending(path: "Card", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: card, withIntermediateDirectories: true)
+        let held = try HeldRender(Self.photo("held.jpg", in: directory))
+        await held.waitUntilRunning()
+        let photo = try Self.photo("asked.jpg", in: card)
+        let ask = Task { try await ImageRenderer.background.render(photo, longEdge: 512) }
+        try await waitUntil { ImageRenderer.rendersInFlight(of: photo) == (1, 1) }
+
+        // A folder whose name only begins the same: returns though the card's render waits.
+        await ImageRenderer.finishRenders(under: directory.appending(path: "Car").path(percentEncoded: false))
+        #expect(ImageRenderer.rendersInFlight(of: photo).renders == 1)
+
+        async let left: Int = {
+            await ImageRenderer.finishRenders(under: directory.appending(path: "Card").path(percentEncoded: false))
+            return ImageRenderer.rendersInFlight(of: photo).renders
+        }()
+        held.release.signal()
+        #expect(await left == 0, "returned before the folder's render ended")
+        _ = try await ask.value
+        try await held.task.value
+    }
+
     // Validates: ENR-016
     /// Enrichment has asked for a photo's preview and waits for its turn; the pane asks for the
     /// same photo at the same size. One render runs, at once, and both are handed its pixels.

@@ -722,7 +722,7 @@ extension CatalogWindowViewModel {
         clearLoupeVideo()
     }
 
-    private func isEjecting(_ root: LibraryRootPath) -> Bool {
+    func isEjecting(_ root: LibraryRootPath) -> Bool {
         parts.removableSources.contains { source in
             source.path == root && source.root.deviceIdentity.map(ejectingSourceIdentities.contains) == true
         }

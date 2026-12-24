@@ -254,6 +254,19 @@ final nonisolated class ImageRenderer: Sendable {
         left.waiter.deliver(.failure(CancellationError()))
     }
 
+    /// Returns once no render asked for so far of a file under `folder` is left on either lane:
+    /// each has ended, or was withdrawn when its last ask left. A cancelled ask hears so at once
+    /// while a render that began runs on, so whoever unmounts the folder's volume waits here.
+    static func finishRenders(under folder: String) async {
+        let prefix = folder.hasSuffix("/") ? folder : folder + "/"
+        let runners = inFlight.withLock { map in
+            map.filter { $0.key.path.hasPrefix(prefix) }.map(\.value.runner)
+        }
+        for runner in runners {
+            await runner.value
+        }
+    }
+
     /// Whether a render of `url` waits on its lane's queue or runs there: what a test reads to
     /// set up an order on the queue.
     static func isQueued(_ url: URL) -> Bool {
