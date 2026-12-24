@@ -10,7 +10,8 @@ import UniformTypeIdentifiers
 ///
 /// Stored as JSON in `media_asset.edit_recipe_json` (ADR 0036), so adding a control is a
 /// new optional field rather than a schema change; a field a recipe does not carry
-/// decodes as neutral.
+/// decodes as neutral. Its framing is stored apart, in `media_asset.framing_json`
+/// (`EditFraming`), since it is the photo's and the rest is the file's (ADR 0095).
 nonisolated struct EditRecipe: Codable, Equatable, Hashable, Sendable {
     /// Light
     /// Exposure in stops, −5…+5 (`EditControl.exposureRange`). A RAW applies it in the RAW
@@ -213,6 +214,23 @@ nonisolated struct EditRecipe: Codable, Equatable, Hashable, Sendable {
     }
 }
 
+/// How a photo is framed: its quarter turns, flips, level and crop, as `EditRecipe` applies
+/// them. It is said of the photo, so every file of it that shows the same frame holds the same
+/// one (ADR 0095, `PhotoFramingSQL`), where light and color are each file's own.
+nonisolated struct EditFraming: Codable, Equatable, Hashable, Sendable {
+    var quarterTurns = 0
+    var flipHorizontal = false
+    var flipVertical = false
+    var straighten: Double = 0
+    var crop: EditCrop?
+
+    static let neutral = EditFraming()
+
+    var isNeutral: Bool {
+        self == .neutral
+    }
+}
+
 /// The kept part of the straightened frame, in fractions of its width and height from
 /// the top-left corner.
 nonisolated struct EditCrop: Codable, Equatable, Hashable, Sendable {
@@ -408,7 +426,31 @@ nonisolated extension EditRecipe {
     }
 
     var hasGeometry: Bool {
-        quarterTurns != 0 || flipHorizontal || flipVertical || straighten != 0 || crop != nil
+        !framing.isNeutral
+    }
+
+    /// The recipe's turns, flips, level and crop: what every file of a photo shares (ADR 0095).
+    var framing: EditFraming {
+        EditFraming(
+            quarterTurns: quarterTurns, flipHorizontal: flipHorizontal, flipVertical: flipVertical,
+            straighten: straighten, crop: crop
+        )
+    }
+
+    /// The recipe with `framing` in place of its own.
+    func framed(_ framing: EditFraming) -> EditRecipe {
+        var recipe = self
+        recipe.quarterTurns = framing.quarterTurns
+        recipe.flipHorizontal = framing.flipHorizontal
+        recipe.flipVertical = framing.flipVertical
+        recipe.straighten = framing.straighten
+        recipe.crop = framing.crop
+        return recipe
+    }
+
+    /// The recipe without its framing: the edit that is one file's own.
+    var unframed: EditRecipe {
+        framed(.neutral)
     }
 
     /// The photo's frame — its oriented original turned by the recipe — before the crop.

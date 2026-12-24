@@ -436,7 +436,7 @@ nonisolated enum PeopleGallerySQL {
 nonisolated enum FaceTileColumn: Int, CaseIterable {
     case rootID, path, faceIndex
     case boxX, boxY, boxWidth, boxHeight, frameIndex
-    case captureLocal, isVideo, previewPath, renderedRevision, editRecipeJSON, previewEditIsKnown, faceFramesPath
+    case captureLocal, isVideo, previewPath, renderedRevision, editRecipeJSON, framingJSON, previewEditIsKnown, faceFramesPath
 
     func sql(face f: String, asset m: String) -> String {
         switch self {
@@ -453,6 +453,7 @@ nonisolated enum FaceTileColumn: Int, CaseIterable {
         case .previewPath: "\(m).preview_path"
         case .renderedRevision: "\(m).rendered_revision"
         case .editRecipeJSON: "\(m).edit_recipe_json"
+        case .framingJSON: "\(m).framing_json"
         case .previewEditIsKnown: "(\(m).rendered_revision = 0 OR \(m).rendered_revision = \(m).edit_revision)"
         case .faceFramesPath: "\(m).face_frames_path"
         }
@@ -514,7 +515,7 @@ nonisolated enum PreviewFaceSQL {
     /// path, and the limit.
     static func candidatesSQL(rootCount: Int) -> String {
         """
-        SELECT library_root_id, relative_path, preview_path, rendered_revision, edit_recipe_json,
+        SELECT library_root_id, relative_path, preview_path, rendered_revision, \(EditSQL.recipeColumns()),
                \(previewSize) AS preview_source_size,
                \(previewMTime) AS preview_source_mtime
         FROM media_asset
@@ -530,7 +531,7 @@ nonisolated enum PreviewFaceSQL {
     /// One still, by its key (binds the root and the path), when it is owed faces by the walk's
     /// rule: a seek of its own row (`CatalogStore.previewFaceCandidates(among:lane:)`).
     static let keyedCandidateSQL = """
-    SELECT library_root_id, relative_path, preview_path, rendered_revision, edit_recipe_json,
+    SELECT library_root_id, relative_path, preview_path, rendered_revision, \(EditSQL.recipeColumns()),
            \(previewSize) AS preview_source_size,
            \(previewMTime) AS preview_source_mtime
     FROM media_asset

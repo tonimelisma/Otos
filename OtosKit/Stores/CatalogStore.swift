@@ -160,8 +160,8 @@ nonisolated struct CatalogChangedFacts: OptionSet, Hashable, Sendable {
     /// its stamps, an original's locality. A write names it beside any other kind it
     /// touched, because a tile's detail refresh follows every change.
     static let detail = CatalogChangedFacts(rawValue: 1 << 9)
-    /// The user's choices (Liked, Disliked) and stack keys: what the choices filter selects
-    /// by, On This Day ranks by and a stack shows (ADR 0052).
+    /// The user's choices (Liked, Disliked): what the choices filter selects by, On This Day
+    /// ranks by and a stack's key takes (ADR 0052).
     static let choices = CatalogChangedFacts(rawValue: 1 << 10)
     /// A row's stored images and what they show: its thumbnail (provisional or rendered), its
     /// preview, a video's face frames, and the edit they are rendered with. What a face's
@@ -195,15 +195,18 @@ nonisolated struct CatalogChangedFacts: OptionSet, Hashable, Sendable {
     /// count and newest face, which People writes after a pass and only the gallery's read
     /// reads, so People's own write never wakes People.
     static let peopleGallery = CatalogChangedFacts(rawValue: 1 << 17)
+    /// Which file the user chose to show a stack (ADR 0052): the answer to their own act, which
+    /// Projection publishes at once (`CatalogProjection.publishesAtOnce`).
+    static let stackKeys = CatalogChangedFacts(rawValue: 1 << 18)
 
     static let all: CatalogChangedFacts = [
         .membership, .captureDate, .kindAndFormat, .grouping, .location, .placeNames, .faces, .copies,
         .searchReadings, .detail, .choices, .images, .mediaRecord, .stacks, .duplicateFacts, .searchContent,
-        .faceTiles, .peopleGallery,
+        .faceTiles, .peopleGallery, .stackKeys,
     ]
 
     /// How many kinds there are: the bits `all` sets.
-    static let bitCount = 18
+    static let bitCount = 19
 
     /// What a write of which existing rows are shown changes: a row deleted, marked for or
     /// moved to the Trash, put back, hidden or shown by its source, awaiting or seen by an
@@ -254,6 +257,7 @@ nonisolated struct CatalogChangedFacts: OptionSet, Hashable, Sendable {
         (.copies, "copies"), (.searchReadings, "searchReadings"), (.detail, "detail"), (.choices, "choices"),
         (.images, "images"), (.mediaRecord, "mediaRecord"), (.stacks, "stacks"), (.duplicateFacts, "duplicateFacts"),
         (.searchContent, "searchContent"), (.faceTiles, "faceTiles"), (.peopleGallery, "peopleGallery"),
+        (.stackKeys, "stackKeys"),
     ]
 
     /// What each kind's writes change, as the database events they make (ADR 0005).
@@ -347,12 +351,15 @@ nonisolated struct CatalogChangedFacts: OptionSet, Hashable, Sendable {
         ])]),
         (.choices, [
             .update(tableName: "media_asset", columnNames: [
-                "media_choice", "media_choice_sequence", "stack_key_chosen_at_unix_ms", "burst_key_chosen_at_unix_ms",
+                "media_choice", "media_choice_sequence",
             ]),
             .update(tableName: "choice_sequence", columnNames: ["value", "joins"]),
         ]),
+        (.stackKeys, [.update(tableName: "media_asset", columnNames: [
+            "stack_key_chosen_at_unix_ms", "burst_key_chosen_at_unix_ms",
+        ])]),
         (.images, [.update(tableName: "media_asset", columnNames: [
-            "thumbnail_path", "preview_path", "face_frames_path", "edit_recipe_json", "edit_revision", "rendered_revision",
+            "thumbnail_path", "preview_path", "face_frames_path", "edit_recipe_json", "framing_json", "framing_sequence", "edit_revision", "rendered_revision",
             "rendered_source_size", "rendered_source_mtime", "source_products_size", "source_products_mtime",
             "source_products_absent",
         ])]),
@@ -861,9 +868,9 @@ actor CatalogStore {
     /// two photos the user rates apart, so no photo's choices are settled.
     private var isRawPairingChosen = false
     /// The rows whose photos may hold different choices since the last settling began
-    /// (`requestPhotoChoices`), and the one task that settles them, while it runs.
-    private var photoChoicesOwed = CatalogChangedRows.none
-    private var photoChoicesTask: Task<Void, Never>?
+    /// (`requestPhotoSettling`), and the one task that settles them, while it runs.
+    private var photosOwed = CatalogChangedRows.none
+    private var photosTask: Task<Void, Never>?
     /// Bytes the WAL file may reach before a bulk write checkpoints it, and the size SQLite
     /// truncates it to when it restarts the log (64 MiB). While readers overlap one another
     /// back to back — the window, enrichment and the derived owners during a listing —
@@ -1122,7 +1129,7 @@ actor CatalogStore {
         filesystemEventSink?.finish()
         filesystemEventConsumer?.cancel()
         integrityScanTask?.cancel()
-        photoChoicesTask?.cancel()
+        photosTask?.cancel()
         for task in scanTasks.values {
             task.cancel()
         }
@@ -2274,7 +2281,7 @@ extension CatalogStore {
         do {
             let recipe = renderedRevision == 0
                 ? .neutral
-                : try editRecipe(json: row[column(.editRecipeJSON)]) ?? .neutral
+                : try editRecipe(own: row[column(.editRecipeJSON)], framing: row[column(.framingJSON)]) ?? .neutral
             return FacePreview(name: name, recipe: recipe)
         } catch {
             OtosLog.catalog.errorOperation("people.faceTile", phase: "recipeUnreadable", fields: [
@@ -2376,7 +2383,7 @@ extension CatalogStore {
         let renderedRevision: Int64 = row["rendered_revision"]
         let recipe: EditRecipe
         do {
-            recipe = renderedRevision == 0 ? .neutral : try Self.editRecipe(json: row["edit_recipe_json"]) ?? .neutral
+            recipe = renderedRevision == 0 ? .neutral : try Self.editRecipe(row) ?? .neutral
         } catch {
             OtosLog.metadata.errorOperation("face.preview", phase: "recipeUnreadable", fields: [
                 "relativePath": id.relativePath.rawValue, "error": String(describing: error),
@@ -3968,6 +3975,7 @@ extension CatalogStore {
             return
         }
         let rootIDs = roots.rowIDSnapshot()
+        let photos = PhotoFilesSQL.Photos(rootPaths: roots.pathsByRowID, pairing: rawPairing)
         let reverted = try await database().write { db in
             var reverted = CarriedWorkWrite()
             for record in reverting {
@@ -3984,13 +3992,13 @@ extension CatalogStore {
                     if db.changesCount > 0 {
                         reverted.record(record)
                     }
-                case let .edit(previousJSON):
-                    if try Self.replaceEditRecipe(
-                        json: previousJSON,
-                        rootID: rootID,
-                        relativePath: record.to.relativePath.rawValue,
-                        db: db
-                    ) {
+                case let .edit(own, framing):
+                    let key = AssetKey(rootID: rootID, path: record.to.relativePath)
+                    let tookEdit = try own
+                        && Self.replaceEditRecipe(json: nil, rootID: rootID, relativePath: key.path.rawValue, db: db)
+                    let unframed = try framing
+                        ? PhotoFramingSQL.frame(.neutral, act: PhotoFramingSQL.nextAct(db: db), on: key, in: photos, db: db) : []
+                    if tookEdit || !unframed.isEmpty {
                         reverted.record(record)
                     }
                 }
@@ -4121,6 +4129,7 @@ extension CatalogStore {
         }
         let recipeJSON = try Self.editRecipeJSON(landed.recipe)
         recordIndependentNamespaceMutation(root: root, scope: .file(landed.file.relativePath), fileAction: .upsert)
+        let photos = PhotoFilesSQL.Photos(rootPaths: roots.pathsByRowID, pairing: rawPairing)
         let upsert = try await database().write { db in
             let upsert = try Self.upsertScannedFile(
                 landed.file,
@@ -4136,6 +4145,11 @@ extension CatalogStore {
                 camera: landed.shot.camera.map { AssetKey(rootID: rootID, path: $0.relativePath) },
                 recipeJSON: recipeJSON,
                 db: db
+            )
+            // Developed whole, so it takes its photo's framing as any file of it does (ADR 0095).
+            let conversion = AssetKey(rootID: rootID, path: landed.file.relativePath)
+            _ = try PhotoFramingSQL.settle(
+                PhotoFilesSQL.photos(of: PhotoFilesSQL.files([conversion], db: db), in: photos, db: db), joining: [conversion], db: db
             )
             return upsert
         }
@@ -4200,6 +4214,7 @@ extension CatalogStore {
         }
         let rootIDs = roots.rowIDSnapshot()
         let dbWriter = try database()
+        let photos = PhotoFilesSQL.Photos(rootPaths: roots.pathsByRowID, pairing: rawPairing)
         let (changed, carried) = try await dbWriter.write { db in
             var changed: [MediaAssetID] = []
             for (id, rootID) in eligible {
@@ -4218,7 +4233,7 @@ extension CatalogStore {
             }
             let hidden = Set(changed)
             let carried = try carries.filter { hidden.contains($0.from) && !hidden.contains($0.to) }.compactMap { carry in
-                try Self.carryWork(carry, rootIDs: rootIDs, db: db)
+                try Self.carryWork(carry, rootIDs: rootIDs, photos: photos, db: db)
             }
             try alongside(db)
             return (changed, carried)
@@ -4256,6 +4271,7 @@ extension CatalogStore {
     private nonisolated static func carryWork(
         _ carry: DuplicateCarry,
         rootIDs: [LibraryRootPath: Int64],
+        photos: PhotoFilesSQL.Photos,
         db: Database
     ) throws -> DuplicateCarryRecord? {
         guard let fromRoot = rootIDs[carry.from.libraryRootPath], let toRoot = rootIDs[carry.to.libraryRootPath],
@@ -4285,14 +4301,26 @@ extension CatalogStore {
             )
             return DuplicateCarryRecord(from: carry.from, to: carry.to, previous: .choice(kept))
         case .edit:
-            guard let movedJSON = from["edit_recipe_json"] as String?, (to["edit_recipe_json"] as String?) == nil else {
+            // Its own edit and its photo's framing, each only where the kept copy has none.
+            let key = AssetKey(rootID: toRoot, path: carry.to.relativePath)
+            var movedEdit = false
+            if let movedJSON = from["edit_recipe_json"] as String?, (to["edit_recipe_json"] as String?) == nil {
+                movedEdit = try replaceEditRecipe(json: movedJSON, rootID: toRoot, relativePath: key.path.rawValue, db: db)
+            }
+            var framed: [AssetKey] = []
+            let movedFraming = try framing(json: from["framing_json"])
+            if !movedFraming.isNeutral, (to["framing_json"] as String?) == nil,
+               try PhotoFramingSQL.showOneFrame(AssetKey(rootID: fromRoot, path: carry.from.relativePath), key, db: db)
+            {
+                framed = try PhotoFramingSQL.frame(movedFraming, act: PhotoFramingSQL.nextAct(db: db), on: key, in: photos, db: db)
+            }
+            guard movedEdit || !framed.isEmpty else {
                 return nil
             }
-            guard try replaceEditRecipe(json: movedJSON, rootID: toRoot, relativePath: carry.to.relativePath.rawValue, db: db)
-            else {
-                return nil
-            }
-            return DuplicateCarryRecord(from: carry.from, to: carry.to, previous: .edit(nil))
+            return DuplicateCarryRecord(
+                from: carry.from, to: carry.to, previous: .edit(own: movedEdit, framing: !framed.isEmpty),
+                alsoFramed: assetIDs(framed, rootPaths: photos.rootPaths).subtracting([carry.to])
+            )
         }
     }
 
@@ -4433,7 +4461,7 @@ extension CatalogStore {
             "kind": kind.rawValue, "requested": "\(stamps.count)", "existing": "\(previous.count)", "changed": "\(changed)",
         ])
         if changed > 0 {
-            notifyCatalogChanged(.changed(.choices))
+            notifyCatalogChanged(.changed(.stackKeys))
         }
         return previous
     }
@@ -4450,7 +4478,7 @@ extension CatalogStore {
             rootIDs[id.libraryRootPath].map { (AssetKey(rootID: $0, path: id.relativePath), id) }
         })
         let choices = ids.compactMapValues { assignments[$0] }
-        let photos = PhotoChoiceSQL.Photos(rootPaths: roots.pathsByRowID, pairing: rawPairing)
+        let photos = PhotoFilesSQL.Photos(rootPaths: roots.pathsByRowID, pairing: rawPairing)
         let written = try await database().write { db in
             try PhotoChoiceSQL.act(choices, in: photos, db: db)
         }
@@ -4491,6 +4519,7 @@ extension CatalogStore {
             }
             return try RenderingEdit(
                 saved: Self.editRecipe(json: row["edit_recipe_json"]),
+                framing: Self.framing(json: row["framing_json"]),
                 revision: row["edit_revision"] ?? 0,
                 defaultAuto: Self.defaultAuto(row)
             )
@@ -4557,49 +4586,65 @@ extension CatalogStore {
     /// Saves `recipe` as the photo's current edit under the next revision and reports the
     /// recipe it replaced, so a caller can register the exact inverse (APP-039's pattern).
     /// Saving the recipe already current changes nothing and is reported as unchanged.
+    ///
+    /// The recipe's framing is its photo's, so when it changes every file of the photo that shows
+    /// the same frame takes it in the same transaction (ADR 0095); the rest is this file's own, and
+    /// a save that only frames leaves it as it is, Auto's included.
     func setEditRecipe(_ recipe: EditRecipe, for id: MediaAssetID) async throws -> EditRecipeMutationResult {
         guard let rootID = roots.rowIDSnapshot()[id.libraryRootPath] else {
             return EditRecipeMutationResult(exists: false, previous: nil, saved: nil)
         }
-        let json = try Self.editRecipeJSON(recipe)
-        let (result, alsoChanged) = try await database().write { db -> (EditRecipeMutationResult, CatalogChangedFacts) in
-            guard let row = try Row.fetchOne(
-                db,
-                sql: AssetRowSQL.editRecipeRowSQL,
-                arguments: AssetKey(rootID: rootID, path: id.relativePath).arguments
-            ) else {
-                return (EditRecipeMutationResult(exists: false, previous: nil, saved: nil), [])
+        let key = AssetKey(rootID: rootID, path: id.relativePath)
+        let rootPaths = roots.pathsByRowID
+        let photos = PhotoFilesSQL.Photos(rootPaths: rootPaths, pairing: rawPairing)
+        let (result, alsoChanged, framed) = try await database().write { db -> (EditRecipeMutationResult, CatalogChangedFacts, [AssetKey]) in
+            guard let row = try Row.fetchOne(db, sql: AssetRowSQL.editRecipeRowSQL, arguments: key.arguments) else {
+                return (EditRecipeMutationResult(exists: false, previous: nil, saved: nil), [], [])
             }
-            let previous = try Self.storedEditRecipe(json: row["edit_recipe_json"], revision: row["edit_revision"])
-            guard (previous?.recipe ?? .neutral) != recipe else {
-                return (EditRecipeMutationResult(exists: true, previous: previous, saved: nil), [])
+            let previous = try Self.storedEditRecipe(row)
+            let previousRecipe = previous?.recipe ?? .neutral
+            guard previousRecipe != recipe else {
+                return (EditRecipeMutationResult(exists: true, previous: previous, saved: nil), [], [])
             }
+            let editsFile = previousRecipe.unframed != recipe.unframed
             var alsoChanged: CatalogChangedFacts = []
             // An edit is a copy's work, which the keeper rule weighs (ADR 0042).
             if try DuplicatesHoldSQL.holds(libraryRootID: rootID, relativePath: id.relativePath.rawValue, db: db) {
                 alsoChanged.insert(.duplicateFacts)
             }
-            // An edit of a converted RAW decides which file shows its photo (ADR 0089).
-            if row["is_converted"] {
+            // A converted RAW's own edit decides which file shows its photo (ADR 0089).
+            if editsFile, row["is_converted"] {
                 alsoChanged.insert(.stacks)
             }
             let modified: Double? = row["content_modified_at_unix"]
             let isVideo = (row["best_kind"] as String?) == MediaKind.video.rawValue
             let productsStayCurrent = Self.videoProductsStayCurrent(
-                isVideo: isVideo, previous: previous?.recipe ?? .neutral, next: recipe
+                isVideo: isVideo, previous: previousRecipe, next: recipe
             )
             // The row's revision, not the saved edit's: a photo with no edit saved (a reset, an
             // undone first edit) still counts on from its last revision, so a revision never
             // names two edits and a rendering of one is never taken for the other.
             let revision = (row["edit_revision"] as Int64) + 1
             try Self.writeEditRecipe(
-                json: json,
+                json: editsFile ? Self.editRecipeJSON(recipe.unframed) : row["edit_recipe_json"] as String?,
                 revision: revision,
                 productsStayCurrent: productsStayCurrent,
                 rootID: rootID,
                 relativePath: id.relativePath.rawValue,
                 db: db
             )
+            var framed: [AssetKey] = []
+            if previousRecipe.framing != recipe.framing {
+                let act = try PhotoFramingSQL.nextAct(db: db)
+                try db.execute(
+                    sql: AssetRowSQL.writeFramingSQL,
+                    arguments: [Self.framingJSON(recipe.framing), act, !editsFile && row["is_auto"]] + key.arguments
+                )
+                framed = try PhotoFramingSQL.frame(recipe.framing, act: act, on: key, in: photos, db: db)
+                if try framed.contains(where: { try DuplicatesHoldSQL.holds($0, db: db) }) {
+                    alsoChanged.insert(.duplicateFacts)
+                }
+            }
             return (EditRecipeMutationResult(
                 exists: true,
                 previous: previous,
@@ -4607,18 +4652,24 @@ extension CatalogStore {
                 sourceSize: row["byte_size"],
                 sourceMTimeSeconds: modified.map { Int($0.rounded(.down)) },
                 isVideo: isVideo
-            ), alsoChanged)
+            ), alsoChanged, framed)
         }
         if result.saved != nil {
-            notifyCatalogChanged(.changed(alsoChanged.union([.images, .faceTiles, .detail]), rows: .rows([id])))
+            let others = Self.assetIDs(framed, rootPaths: rootPaths)
+            notifyCatalogChanged(.changed(alsoChanged.union(.edit), rows: .rows(others.union([id]))))
         }
         OtosLog.catalog.noticeOperation("catalog.editRecipe", phase: "finish", fields: [
             "rootPath": id.libraryRootPath.rawValue,
             "relativePath": id.relativePath.rawValue,
             "exists": "\(result.exists)",
             "revision": result.saved.map { "\($0.revision)" } ?? "unchanged",
+            "alsoFramed": "\(framed.count)",
         ])
         return result
+    }
+
+    private nonisolated static func assetIDs(_ keys: [AssetKey], rootPaths: [Int64: LibraryRootPath]) -> Set<MediaAssetID> {
+        Set(keys.compactMap { key in rootPaths[key.rootID].map { MediaAssetID(libraryRootPath: $0, relativePath: key.path) } })
     }
 
     /// Promotes a thumbnail and preview rendered from recipe `revision` (ADR 0036) — only
@@ -4757,7 +4808,7 @@ extension CatalogStore {
         isVideo && !previous.editsPixels && !next.editsPixels && previous.source == next.source
     }
 
-    /// Saves `json` (nil: no edit) as a photo's edit under the given revision, marking its
+    /// Saves `json` (nil: none) as a file's own edit under the given revision, marking its
     /// products current at once when `productsStayCurrent`.
     nonisolated static func writeEditRecipe(
         json: String?,
@@ -4774,7 +4825,7 @@ extension CatalogStore {
         )
     }
 
-    /// Replaces a photo's edit with `json` (nil: no edit) under its next revision, inside a
+    /// Replaces a file's own edit with `json` (nil: none) under its next revision, inside a
     /// write. Returns false when the row is gone or already holds exactly that edit.
     nonisolated static func replaceEditRecipe(
         json: String?,
@@ -4818,7 +4869,32 @@ extension CatalogStore {
         return json
     }
 
-    /// The recipe `edit_recipe_json` holds, or nil when the photo was never edited.
+    /// A framing as `framing_json` stores it; nil, as a photo nobody framed, when it frames nothing.
+    nonisolated static func framingJSON(_ framing: EditFraming) throws -> String? {
+        guard !framing.isNeutral else { return nil }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return try String(decoding: encoder.encode(framing), as: UTF8.self)
+    }
+
+    nonisolated static func framing(json: String?) throws -> EditFraming {
+        guard let json else { return .neutral }
+        return try JSONDecoder().decode(EditFraming.self, from: Data(json.utf8))
+    }
+
+    /// The recipe a row's `EditSQL.recipeColumns` hold together: the file's own edit under its
+    /// photo's framing (ADR 0095). Nil when it has neither.
+    nonisolated static func editRecipe(_ row: Row) throws -> EditRecipe? {
+        try editRecipe(own: row["edit_recipe_json"], framing: row["framing_json"])
+    }
+
+    nonisolated static func editRecipe(own: String?, framing: String?) throws -> EditRecipe? {
+        guard own != nil || framing != nil else { return nil }
+        return try (editRecipe(json: own) ?? .neutral).framed(self.framing(json: framing))
+    }
+
+    /// The recipe one JSON column holds, or nil when it holds none: a file's own edit
+    /// (`edit_recipe_json`), or what a conversion was drawn with (`converted_recipe_json`).
     nonisolated static func editRecipe(json: String?) throws -> EditRecipe? {
         guard let json else {
             return nil
@@ -4826,8 +4902,9 @@ extension CatalogStore {
         return try JSONDecoder().decode(EditRecipe.self, from: Data(json.utf8))
     }
 
-    nonisolated static func storedEditRecipe(json: String?, revision: Int64) throws -> StoredEditRecipe? {
-        try editRecipe(json: json).map { StoredEditRecipe(recipe: $0, revision: revision) }
+    /// The row's recipe (`editRecipe(_:)`) under its `edit_revision`.
+    nonisolated static func storedEditRecipe(_ row: Row) throws -> StoredEditRecipe? {
+        try editRecipe(row).map { StoredEditRecipe(recipe: $0, revision: row["edit_revision"] ?? 0) }
     }
 
     /// A slow detail read's line. `storeMs` is asked → the Store ran it: the wait for the Store
@@ -5977,7 +6054,7 @@ extension CatalogStore {
                 return try PreviewHDRCandidate(
                     id: MediaAssetID(libraryRootPath: rootPath, relativePath: MediaRelativePath(rawValue: row["relative_path"])),
                     isRAW: row["kind"] == MediaKind.raw.rawValue,
-                    recipe: Self.storedEditRecipe(json: row["edit_recipe_json"], revision: revision)?.recipe ?? .neutral,
+                    recipe: Self.editRecipe(row) ?? .neutral,
                     revision: revision,
                     sourceSize: row["rendered_source_size"],
                     sourceMTimeSeconds: row["rendered_source_mtime"]
@@ -7818,7 +7895,7 @@ extension CatalogStore {
         // The coverage guard waits for the Store's own work this cancels: what it wrote before
         // the shutdown overtook it is announced as that work ends.
         changeAudit?.shutDown(
-            [reconcileLoop, filesystemEventConsumer, integrityScanTask, photoChoicesTask].compactMap(\.self)
+            [reconcileLoop, filesystemEventConsumer, integrityScanTask, photosTask].compactMap(\.self)
                 + Array(scanTasks.values) + Array(filesystemEventPasses.values)
         )
         reconcileDoorbell?.finish()
@@ -7861,8 +7938,8 @@ extension CatalogStore {
         filesystemEventConsumer = nil
         filesystemWatchingStarted = false
         filesystemWatchingArmed.removeAll()
-        photoChoicesOwed = .none
-        photoChoicesTask?.cancel()
+        photosOwed = .none
+        photosTask?.cancel()
         // This change follows no write: the roots' own state moved, every scan and watch
         // ended, and no row changed. The coverage guard heard the shutdown, and does not hear
         // this as a change announcing a write (`CatalogWriteAudit.shutDown`).
@@ -8314,7 +8391,7 @@ private extension CatalogStore {
         timer.lap("rootsMs")
         let roots = reportedOpening.memberRootCount
         let continuation = openingContinuation
-        let migrations = try Self.applyPendingMigrations(dbWriter) { step, total in
+        let migrations = try Self.applyPendingMigrations(dbWriter, previews: derivedFolder?.directory) { step, total in
             continuation.yield(CatalogOpening(phase: .updating(step: step, of: total), memberRootCount: roots))
         }
         migrationRun = migrations
@@ -9294,39 +9371,40 @@ private extension CatalogStore {
     private func notifyCatalogChanged(_ change: CatalogStoreChange) {
         changeAudit?.changeSent(change)
         deliver(change)
-        if !change.facts.isDisjoint(with: [.membership, .kindAndFormat, .grouping, .stacks]) {
-            requestPhotoChoices(change.rows)
+        if !change.facts.isDisjoint(with: [.membership, .kindAndFormat, .grouping, .mediaRecord, .copies, .stacks]) {
+            requestPhotoSettling(change.rows)
         }
     }
 
     /// The files of `rows` may be of other photos than before: a file came, went or came back,
-    /// or what makes it part of a photo changed. Their photos are brought to one choice by one
-    /// task, which takes what is asked while it works once it is done with what it has.
+    /// or what makes it part of a photo, or the size that says which frame it shows, changed. Their photos are brought to one choice and one
+    /// framing by one task, which takes what is asked while it works once it is done with what it has.
     /// Nothing is asked before the catalog is loaded; the load announces every row, which asks
     /// for every photo.
-    private func requestPhotoChoices(_ rows: CatalogChangedRows) {
+    private func requestPhotoSettling(_ rows: CatalogChangedRows) {
         guard started, isRawPairingChosen, rows != .none else { return }
-        photoChoicesOwed = switch (photoChoicesOwed, rows) {
+        photosOwed = switch (photosOwed, rows) {
         case (.none, _): rows
         case let (.named(owed), .named(more)): .rows(owed.ids.union(more.ids))
         default: .unnamed
         }
-        guard photoChoicesTask == nil else { return }
-        photoChoicesTask = Task(priority: .utility) { [weak self] in
-            await self?.settlePhotoChoices()
+        guard photosTask == nil else { return }
+        photosTask = Task(priority: .utility) { [weak self] in
+            await self?.settlePhotos()
         }
     }
 
-    /// Brings the owed photos to one choice each (`PhotoChoiceSQL.settle`). Which photos disagree
+    /// Brings the owed photos to one choice (`PhotoChoiceSQL.settle`) and one framing
+    /// (`PhotoFramingSQL.settle`) each. Which photos disagree
     /// is found by a background read, so a pass that finds none, as nearly all do, never takes
     /// the writer; those it finds are judged again in the write.
-    private func settlePhotoChoices() async {
-        defer { photoChoicesTask = nil }
-        while photoChoicesOwed != .none, !Task.isCancelled {
-            let owed = photoChoicesOwed
-            photoChoicesOwed = .none
+    private func settlePhotos() async {
+        defer { photosTask = nil }
+        while photosOwed != .none, !Task.isCancelled {
+            let owed = photosOwed
+            photosOwed = .none
             let start = ContinuousClock.now
-            let photos = PhotoChoiceSQL.Photos(rootPaths: roots.pathsByRowID, pairing: rawPairing)
+            let photos = PhotoFilesSQL.Photos(rootPaths: roots.pathsByRowID, pairing: rawPairing)
             var keys: [AssetKey]?
             if case let .named(rows) = owed {
                 let rootIDs = roots.rowIDSnapshot()
@@ -9336,27 +9414,46 @@ private extension CatalogStore {
             }
             do {
                 let disagreeing = try await reader(for: backgroundReads.lane).readFreeingConnection { [keys] db in
-                    let files = try keys.map { try PhotoChoiceSQL.files($0, db: db) } ?? PhotoChoiceSQL.chosenFiles(db: db)
-                    return try PhotoChoiceSQL.disagreeing(files, in: photos, db: db).map { $0.map(\.key) }
+                    // A photo whose files disagree has one that was rated or framed.
+                    let files = try keys.map { try PhotoFilesSQL.files($0, db: db) }
+                        ?? PhotoChoiceSQL.chosenFiles(db: db) + PhotoFramingSQL.framedFiles(db: db)
+                    return try PhotoFilesSQL.photos(of: files, in: photos, db: db)
+                        .filter { try PhotoChoiceSQL.disagrees($0) || PhotoFramingSQL.disagrees($0, db: db) }
+                        .map { $0.map(\.key) }
                 }
                 let readMs = DiagnosticsTiming.milliseconds(since: start)
                 var changed = 0
+                var framed: [AssetKey] = []
+                var framedFacts = CatalogChangedFacts.edit
                 var next = 0
                 while next < disagreeing.count, !Task.isCancelled {
-                    let page = disagreeing[next ..< min(next + Self.photoChoicesPerWrite, disagreeing.count)].flatMap(\.self)
-                    next += Self.photoChoicesPerWrite
-                    changed += try await database().write { db in
-                        try PhotoChoiceSQL.settle(PhotoChoiceSQL.files(page, db: db), in: photos, db: db)
+                    let page = disagreeing[next ..< min(next + Self.photosPerWrite, disagreeing.count)].flatMap(\.self)
+                    next += Self.photosPerWrite
+                    let written = try await database().write { db in
+                        let asked = try PhotoFilesSQL.photos(of: PhotoFilesSQL.files(page, db: db), in: photos, db: db)
+                        let chosen = try PhotoChoiceSQL.settle(asked, db: db)
+                        let framed = try PhotoFramingSQL.settle(asked, db: db)
+                        let held = try framed.contains { try DuplicatesHoldSQL.holds($0, db: db) }
+                        return (chosen: chosen, framed: framed, held: held)
+                    }
+                    changed += written.chosen
+                    framed += written.framed
+                    if written.held {
+                        framedFacts.insert(.duplicateFacts)
                     }
                 }
                 if changed > 0 {
                     notifyCatalogChanged(.changed(.choices))
                 }
-                if changed > 0 || keys == nil {
-                    OtosLog.catalog.noticeOperation("photoChoice.settle", phase: "finish", fields: [
+                if !framed.isEmpty {
+                    notifyCatalogChanged(.changed(framedFacts, rows: .rows(Self.assetIDs(framed, rootPaths: photos.rootPaths))))
+                }
+                if changed > 0 || !framed.isEmpty || keys == nil {
+                    OtosLog.catalog.noticeOperation("photo.settle", phase: "finish", fields: [
                         "asked": keys.map { "\($0.count)" } ?? "all",
                         "photos": "\(disagreeing.count)",
                         "files": "\(changed)",
+                        "framed": "\(framed.count)",
                         "readMs": "\(readMs)",
                         "ms": "\(DiagnosticsTiming.milliseconds(since: start))",
                     ])
@@ -9364,14 +9461,14 @@ private extension CatalogStore {
             } catch {
                 guard !Task.isCancelled else { return }
                 // The photos stay as they were; the next launch asks for every one again.
-                OtosLog.catalog.errorOperation("photoChoice.settle", phase: "failed", fields: ["error": String(describing: error)])
+                OtosLog.catalog.errorOperation("photo.settle", phase: "failed", fields: ["error": String(describing: error)])
             }
         }
     }
 
-    /// How many photos one write brings to one choice: the first launch after the photos were
+    /// How many photos one write brings in line: the first launch after the photos were
     /// rated file by file can owe thousands, and the user's own writes wait behind each.
-    private static let photoChoicesPerWrite = 500
+    private static let photosPerWrite = 500
 
     /// Yields `change` to every subscriber and counts it.
     private func deliver(_ change: CatalogStoreChange) {
@@ -10692,7 +10789,7 @@ extension CatalogStore {
         }
 
         let derivedFolder = derivedFolder
-        let photos = isRawPairingChosen ? PhotoChoiceSQL.Photos(rootPaths: roots.pathsByRowID, pairing: rawPairing) : nil
+        let photos = isRawPairingChosen ? PhotoFilesSQL.Photos(rootPaths: roots.pathsByRowID, pairing: rawPairing) : nil
         let (upsert, joined) = try writeJournal(dbWriter) { db in
             var landedRendering: LandedRendering?
             if let rendering {
@@ -10738,11 +10835,14 @@ extension CatalogStore {
                 metadata: metadata,
                 rendering: landedRendering
             ), db: db)
-            // The choice the copy carries is its source's; the photo it joins may have been
-            // rated since, so the photo's own act decides, in this transaction (ADR 0092).
+            // The choice and framing the copy carries are its source's; the photo it joins may have
+            // been rated or framed since, so the photo's own act decides, in this transaction
+            // (ADR 0092, ADR 0095).
             let landedKey = AssetKey(rootID: rootRowID, path: operation.destinationRelativePath)
             let joined = try photos.map { photos in
-                try PhotoChoiceSQL.settle(PhotoChoiceSQL.files([landedKey], db: db), joining: [landedKey], in: photos, db: db)
+                let joined = try PhotoFilesSQL.photos(of: PhotoFilesSQL.files([landedKey], db: db), in: photos, db: db)
+                return try PhotoChoiceSQL.settle(joined, joining: [landedKey], db: db)
+                    + PhotoFramingSQL.settle(joined, joining: [landedKey], db: db).count
             }
             try Self.deleteActiveFileOperation(key: operation.operationKey, db: db)
             return (upsert, joined ?? 0)
@@ -10752,7 +10852,7 @@ extension CatalogStore {
         }
         _ = bumpNamespaceRevision(for: operation.destinationRootPath)
         // A row that moved to the copy's path left one this write does not name, and the other
-        // files of the copy's photo may have taken its choice.
+        // files of the copy's photo may have taken its choice or framing.
         notifyCatalogChanged(.changed(
             CatalogChangedFacts.settledImport.union(upsert.facts),
             rows: upsert == .moved || joined > 0 ? .unnamed : .rows([destinationID])
@@ -11242,9 +11342,9 @@ extension CatalogStore {
 // MARK: - Duplicates (ADR 0042)
 
 extension CatalogStore {
-    /// Waits for the photos asked for so far to hold one choice each.
-    func photoChoicesSettled() async {
-        while let task = photoChoicesTask {
+    /// Waits for the photos asked for so far to hold one choice and one framing each.
+    func photosSettled() async {
+        while let task = photosTask {
             await task.value
         }
     }
@@ -11253,13 +11353,13 @@ extension CatalogStore {
     /// of what decides the stacks, so every reader of stacks reads again.
     ///
     /// The first call is also when the Store learns how the user pairs files, so it is when it
-    /// may bring every photo's files to one choice (`settlePhotoChoices`), whatever the value.
+    /// may bring every photo's files in line (`settlePhotos`), whatever the value.
     func setRawPairing(_ pairing: RawPairing) {
         let wasChosen = isRawPairingChosen
         isRawPairingChosen = true
         guard rawPairing != pairing else {
             if !wasChosen {
-                requestPhotoChoices(.unnamed)
+                requestPhotoSettling(.unnamed)
             }
             return
         }
@@ -12047,7 +12147,7 @@ extension CatalogStore {
             let renderedRevision: Int64 = row["rendered_revision"]
             let recipe: EditRecipe
             do {
-                recipe = renderedRevision == 0 ? .neutral : try editRecipe(json: row["edit_recipe_json"]) ?? .neutral
+                recipe = renderedRevision == 0 ? .neutral : try editRecipe(row) ?? .neutral
             } catch {
                 OtosLog.metadata.errorOperation("description", phase: "recipeUnreadable", fields: [
                     "relativePath": id.relativePath.rawValue, "error": String(describing: error),

@@ -638,6 +638,10 @@ nonisolated enum DuplicatesHoldSQL {
     )
     """
 
+    static func holds(_ key: AssetKey, db: Database) throws -> Bool {
+        try holds(libraryRootID: key.rootID, relativePath: key.path.rawValue, db: db)
+    }
+
     /// One probe of the compared stills' index and one of the digest index.
     static func holds(libraryRootID: Int64, relativePath: String, db: Database) throws -> Bool {
         if try Bool.fetchOne(db.cachedStatement(sql: comparedSQL),

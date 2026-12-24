@@ -1481,8 +1481,9 @@ nonisolated struct MediaTileDetail: Identifiable, Hashable {
     let nativePixelHeight: Int?
     /// The photo's saved edit (ADR 0036); nil when never edited.
     let editRecipe: EditRecipe?
-    /// Whether `editRecipe` is the one Auto wrote by default, unchanged since (ADR 0075): Otos's
-    /// default, not the person's edit, so the tile carries no edited mark for it.
+    /// Whether `editRecipe`, its framing aside, is the one Auto wrote by default, unchanged since
+    /// (ADR 0075), or none: Otos's default, not the person's edit, so the tile carries no edited
+    /// mark for it.
     let editIsDefaultAuto: Bool
     /// The edit revision the stored thumbnail and preview were rendered from. It changes
     /// with every rendered edit, so it keys every cached image of them.

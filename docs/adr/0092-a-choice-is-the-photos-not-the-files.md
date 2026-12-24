@@ -89,9 +89,9 @@ photo's.
 ## Confirmation
 
 ARC-074 by `OtosTests/PhotoStackStoreTests.swift`; the window's half (APP-086) by
-`OtosTests/CatalogWindowViewModelChoiceShownFirstTests.swift`. `op=photoChoice.settle` logs each
+`OtosTests/CatalogWindowViewModelChoiceShownFirstTests.swift`. `op=photo.settle` logs each
 launch pass and each pass that changed a file, with what it read, changed and cost, and
-`phase=overruled` names each file whose Like or Dislike it replaced.
+`op=photoChoice.settle phase=overruled` names each file whose Like or Dislike it replaced.
 
 ## Retirement proof
 

@@ -126,6 +126,7 @@ extension CatalogStore {
     /// catalog records. `step` is called on the database's queue.
     static func applyPendingMigrations(
         _ dbWriter: any DatabaseWriter,
+        previews: URL? = nil,
         step: @escaping @Sendable (_ step: Int, _ of: Int) -> Void
     ) throws -> MigrationRun {
         // The open's migrations, before any lane exists.
@@ -140,7 +141,7 @@ extension CatalogStore {
         let start = ContinuousClock.now
         let steps = MigrationSteps(pending: pending, step: step)
         do {
-            try migrator(observing: steps).migrate(dbWriter)
+            try migrator(observing: steps, previews: previews).migrate(dbWriter)
         } catch {
             steps.failed(error)
             throw error
@@ -230,10 +231,11 @@ extension CatalogStore {
         migrator(observing: nil)
     }
 
-    /// The migrator, telling `steps` as each migration starts. One flat registration per
+    /// The migrator, telling `steps` as each migration starts. `previews` is where the catalog's
+    /// stored previews are, which v103 reads the write times of. One flat registration per
     /// migration; the count is the migrations' loops, not branching here.
     // swiftlint:disable:next cyclomatic_complexity
-    static func migrator(observing steps: MigrationSteps?) -> DatabaseMigrator {
+    static func migrator(observing steps: MigrationSteps?, previews: URL? = nil) -> DatabaseMigrator {
         var migrator = DatabaseMigrator()
         func register(_ identifier: String, migrate: @escaping @Sendable (Database) throws -> Void) {
             migrator.registerMigration(identifier, foreignKeyChecks: .immediate) { db in
@@ -734,6 +736,9 @@ extension CatalogStore {
         }
         register(CatalogSchema.rawIPhoneLookMigrationIdentifier) { db in
             try db.execute(sql: CatalogSchema.rawIPhoneLookStatement)
+        }
+        register(CatalogSchema.photoFramingMigrationIdentifier) { db in
+            try CatalogSchema.migrateToPhotoFraming(db, previews: previews)
         }
         return migrator
     }
@@ -1303,7 +1308,7 @@ extension CatalogStore {
             if let recipe = result.defaultAutoRecipe {
                 try db.execute(
                     sql: AssetRowSQL.writeDefaultAutoRecipeSQL,
-                    arguments: [CatalogStore.editRecipeJSON(recipe)]
+                    arguments: [CatalogStore.editRecipeJSON(recipe.unframed)]
                         + AssetKey(rootID: libraryRootID, path: result.id.relativePath).arguments
                 )
                 renderedRevision += 1

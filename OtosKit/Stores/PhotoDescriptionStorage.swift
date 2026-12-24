@@ -93,7 +93,7 @@ nonisolated enum PhotoDescriptionStorage {
     /// only a returned one its edit. Then the limit.
     static func candidatesSQL(rootCount: Int, position: String, order: String) -> String {
         """
-        SELECT a.best_capture_local, a.library_root_id, a.relative_path, a.preview_path, a.edit_recipe_json,
+        SELECT a.best_capture_local, a.library_root_id, a.relative_path, a.preview_path, \(EditSQL.recipeColumns("a.")),
                a.rendered_revision, \(currentSource("a")) AS source
         FROM media_asset AS a INDEXED BY \(CandidateWalk.captureIndex)
         LEFT JOIN photo_description AS d INDEXED BY \(sourceIndexName)
@@ -125,7 +125,7 @@ nonisolated enum PhotoDescriptionStorage {
     /// the walk's rule: a seek of its own row, for the stills a change named
     /// (`CatalogStore.photoDescriptionCandidatesByKey(of:excluding:lane:)`).
     static let keyedCandidateSQL = """
-    SELECT a.best_capture_local, a.library_root_id, a.relative_path, a.preview_path, a.edit_recipe_json,
+    SELECT a.best_capture_local, a.library_root_id, a.relative_path, a.preview_path, \(EditSQL.recipeColumns("a.")),
            a.rendered_revision, \(currentSource("a")) AS source
     FROM media_asset AS a
     LEFT JOIN photo_description AS d INDEXED BY \(sourceIndexName)

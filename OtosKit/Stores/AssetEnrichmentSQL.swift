@@ -308,7 +308,7 @@ nonisolated enum AssetEnrichmentSQL {
     SELECT m.enriched_kind, m.enriched_format,
            m.metadata_source_size, m.metadata_source_mtime,
            m.rendered_source_size, m.rendered_source_mtime, m.rendered_revision,
-           m.edit_recipe_json, m.edit_revision,
+           \(EditSQL.recipeColumns("m.")), m.edit_revision,
            m.thumbnail_path, m.preview_path, m.preview_hdr_owed,
            a.metadata_extra_json
     FROM media_asset m
