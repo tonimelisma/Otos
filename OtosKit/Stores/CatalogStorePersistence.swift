@@ -726,6 +726,9 @@ extension CatalogStore {
                 try db.execute(sql: statement)
             }
         }
+        register(CatalogSchema.rawPreviewHDRMigrationIdentifier) { db in
+            try db.execute(sql: CatalogSchema.rawPreviewHDRStatement)
+        }
         return migrator
     }
 

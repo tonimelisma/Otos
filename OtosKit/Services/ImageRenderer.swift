@@ -60,8 +60,9 @@ final nonisolated class ImageRenderer: Sendable {
         /// `image` as a layer shows it, when its decode already drew it as one (a JPEG's
         /// `wholeDrawn` route); a pane draws any other rendering once (`DisplayImage.shown`).
         let shown: DisplayImage?
-        /// How much brighter each part of `image` is in HDR (`HDRLook`, ADR 0087): a RAW's by the
-        /// look, an HDR file's by its own; nil for an SDR photo. `image` is the same either way.
+        /// How much brighter each part of `image` is in HDR (`HDRLook`, ADR 0087): a RAW's by
+        /// Apple's own rendering of its light, an HDR file's by its own; nil for an SDR photo.
+        /// `image` is the same either way.
         var gain: GainMap?
         /// The GPU work a RAW's develop took; nil for a still Image I/O decoded.
         var develop: DevelopWork?
@@ -521,24 +522,21 @@ final nonisolated class ImageRenderer: Sendable {
         }
     }
 
-    /// The gain of a RAW developed as `sdr`, by the look, from `extended`: the same develop,
-    /// edited and framed the same, with its highlights kept above white.
-    static func developedGain(sdr: CGImage, extended: CIImage, context: CIContext) throws -> GainMap? {
-        let placed = extended.resampled(toWidth: sdr.width, height: sdr.height)
-        guard let gain = HDRLook.developed(sdr: CIImage(cgImage: sdr), extended: placed) else { return nil }
-        return try GainMap.rendered(gain, forWidth: sdr.width, height: sdr.height, headroom: HDRLook.headroom, context: context)
+    /// The gain of a RAW developed as `sdr`, from `hdr`: the same develop, edited and framed the
+    /// same, with its light above white kept. The map Core Image writes for the two (ADR 0092).
+    static func rawGain(sdr: CGImage, hdr: CIImage, context: CIContext) throws -> GainMap? {
+        let placed = hdr.resampled(toWidth: sdr.width, height: sdr.height)
+        guard let gain = HDRLook.recorded(sdr: CIImage(cgImage: sdr), hdr: placed, headroom: exp2(GainMap.measuredStops)) else { return nil }
+        return try GainMap.measured(gain, context: context)
     }
 
     /// The gain of a RAW with Vivid's values (ADR 0088): the light its own sliders put above white
     /// in `finished`, the picture before it was made `sdr`, and nothing else, as the camera's own
-    /// Vivid picture has it. Nil when they put none there.
+    /// Vivid picture has it. Nil, and nothing drawn, when its curve puts none there: the decoder
+    /// holds nothing above white, so where the curve puts white is the most there is.
     static func vividGain(sdr: CGImage, finished: CIImage, recipe: EditRecipe, context: CIContext) throws -> GainMap? {
-        // The decoder holds nothing above white, so where the curve puts white is the most there is.
-        let headroom = min(Float(ColorGradeFilters.linear(recipe.curve.output(.white))), HDRLook.headroom)
-        guard headroom > 1 else { return nil }
-        let placed = finished.resampled(toWidth: sdr.width, height: sdr.height)
-        guard let gain = HDRLook.recorded(sdr: CIImage(cgImage: sdr), hdr: placed, headroom: headroom) else { return nil }
-        return try GainMap.rendered(gain, forWidth: sdr.width, height: sdr.height, headroom: headroom, context: context)
+        guard ColorGradeFilters.linear(recipe.curve.output(.white)) > 1 else { return nil }
+        return try rawGain(sdr: sdr, hdr: finished, context: context)
     }
 
     /// The gain an HDR file's own HDR has over `image`, the SDR picture decoded from it: its gain
@@ -901,7 +899,7 @@ final nonisolated class ImageRenderer: Sendable {
             let extended = try applyingEffects(
                 recipe, applyingGeometry(recipe, developed(opened.filter, recipe: recipe, extendedRange: HDRLook.extendedRangeAmount))
             )
-            return try developedGain(sdr: bitmap, extended: extended, context: gainContext)
+            return try rawGain(sdr: bitmap, hdr: extended, context: gainContext)
         }
         return Rendered(
             image: bitmap, decoder: opened.decoder, nativePixelSize: opened.nativeSize, shown: nil, gain: gain, develop: work

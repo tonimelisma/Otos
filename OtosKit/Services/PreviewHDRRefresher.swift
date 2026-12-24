@@ -4,9 +4,10 @@ import OSLog
 
 /// Preview HDR refresh guide (ADR 0087, ENR-041)
 ///
-/// Gives the previews an Otos without HDR stored their gain maps. Every rendering it makes now
+/// Gives the previews an Otos without HDR stored their gain maps, and the RAWs' an Otos that lit
+/// them otherwise stored the ones they have now (v100, ADR 0092). Every rendering it makes now
 /// says whether the photo is HDR; a row whose preview was rendered before says nothing
-/// (`media_asset.preview_hdr_owed`, v95), and this owner answers for it: a RAW, and a file whose
+/// (`media_asset.preview_hdr_owed`), and this owner answers for it: a RAW, and a file whose
 /// header says it is HDR (`OriginalHeader.hdrForm`), is rendered again with the edit it has; any
 /// other still is settled by its header alone, about a millisecond.
 ///
@@ -145,10 +146,11 @@ actor PreviewHDRRefresher: QuiescentOwner {
             return try await ImageRenderer.background.render(
                 url, longEdge: ThumbnailStore.previewMaxPixelSize, recipe: candidate.recipe
             ) { rendered in
-                // Still SDR (its gain failed, logged where it did): the preview it has is as good.
-                guard let gain = rendered.gain else { return .keepsItsPreview }
+                // A file still SDR (its gain failed, logged where it did) keeps a preview as good. A
+                // RAW with no light above white may have one lit otherwise, so it is replaced.
+                guard rendered.gain != nil || candidate.isRAW else { return .keepsItsPreview }
                 guard let staged = MediaEnricher.stage(
-                    rendered.image, gain: gain, decoder: rendered.decoder.rawValue, id: id, directory: directory
+                    rendered.image, gain: rendered.gain, decoder: rendered.decoder.rawValue, id: id, directory: directory
                 ) else { return .notNow }
                 return .rendered(RenderedEditProducts(
                     id: id, revision: candidate.revision, sourceSize: candidate.sourceSize,

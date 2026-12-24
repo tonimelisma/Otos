@@ -29,12 +29,6 @@ struct HDRLookTests {
         return (0 ..< width * height).map { SIMD3(out[$0 * 4], out[$0 * 4 + 1], out[$0 * 4 + 2]) }
     }
 
-    /// What a RAW's tone of `sdr` shows in HDR when the decoder holds `extended` there.
-    private static func developed(_ sdr: [Float], extended: [Float]) throws -> [Float] {
-        let gain = try #require(HDRLook.developed(sdr: row(sdr), extended: row(extended)))
-        return zip(sdr, pixels(gain, colorSpace: nil)).map { $0 * exp2($1.x * log2(HDRLook.headroom)) }
-    }
-
     /// A gain map picture: `base` gray everywhere, `gain` 0…1 on the left half and none on the right.
     private static func map(width: Int, height: Int, gain: UInt8, headroom: Float) throws -> GainMap {
         let size = GainMap.size(forWidth: width, height: height)
@@ -67,20 +61,73 @@ struct HDRLookTests {
         try #require(CIImage(contentsOf: url, options: [.expandToHDR: true, .applyOrientationProperty: true]))
     }
 
+    /// The HDR a RAW's gain makes of its SDR picture at the middle of its left and right halves,
+    /// in stops; no gain is none.
+    private static func stops(_ gain: GainMap?) -> (left: Float, right: Float) {
+        guard let gain else { return (0, 0) }
+        func at(_ x: Int) -> Float {
+            Float(gain.pixels[gain.pixels.startIndex + gain.height / 2 * gain.width + x]) / 255 * gain.stops
+        }
+        return (at(gain.width / 4), at(gain.width * 3 / 4))
+    }
+
     // Validates: APP-114
-    /// The look the owner chose: the iPhone's curve lifts each tone, black stays black, a
-    /// highlight the decoder holds above white is shown where it is brighter than the lift, and
-    /// nothing passes 4.6 times white.
-    @Test func aRAWsTonesAreLiftedAsAnIPhonesAre() throws {
-        // Encoded tones 0.45, 0.95 sit on the curve's own points.
-        let middle: Float = 0.1701, white: Float = 0.8880
-        let out = try Self.developed([0, middle, white, 1, 1, 1], extended: [0, middle, white, 1, 2.4, 40])
-        #expect(out[0] == 0)
-        #expect(abs(log2(out[1] / middle) - 0.475) < 0.01, "\(out)")
-        #expect(abs(log2(out[2] / white) - 0.978) < 0.01, "\(out)")
-        #expect(abs(out[3] - 1.970) < 0.02, "white is lifted a stop: \(out)")
-        #expect(abs(out[4] - 2.4) < 0.02, "the decoder's highlight, brighter than the lift: \(out)")
-        #expect(out[5] > 4.5 && out[5] <= 4.6001, "the most it reaches: \(out)")
+    /// The light a RAW holds above white is shown there, and every tone below stays the SDR
+    /// picture's: a white half an edit brightens a stop is up to twice white, and the dark half is
+    /// lifted by nothing. The map is the picture's own size, and its 255 is the photo's brightest,
+    /// in the renderer and the Edit pane alike.
+    @Test func aRAWShowsItsOwnLightAboveWhiteAndLiftsNothingElse() async throws {
+        let url = try makeTestDirectory().appending(path: "white.dng")
+        try RAWFixtures.linearDNG(width: 300, height: 200) { x, _ in SIMD3(repeating: x < 150 ? 1 : 0.1) }.write(to: url)
+        let recipe = EditRecipe(exposure: 1)
+        let rendered = try await ImageRenderer.interactive.render(url, longEdge: nil, recipe: recipe)
+        let live = LiveEditRenderer()
+        _ = try await live.open(url)
+        for (gain, width) in try await [
+            (rendered.gain, rendered.image.width), { ($0.gain, $0.width) }(live.render(url, recipe: recipe)),
+        ] {
+            let gain = try #require(gain)
+            #expect(gain.width == width, "the map is the picture's own size")
+            let stops = Self.stops(gain)
+            #expect(stops.left > 0.5 && stops.left < 1.1, "\(stops)")
+            #expect(stops.right < 0.05, "a tone below the highlights is not lifted: \(stops)")
+            #expect(gain.pixels.max() == 255 && abs(gain.stops - stops.left) < 0.1, "255 is the photo's brightest: \(gain.stops)")
+        }
+    }
+
+    // Validates: APP-114
+    /// The map is the one Core Image writes for the same two pictures: decoded to HDR, both are as
+    /// bright, and each names the headroom the picture reaches.
+    @Test func aRAWsMapIsTheOneCoreImageWrites() throws {
+        let sdr = try Self.gray(1, width: 128, height: 96)
+        let hdr = try CIImage(color: #require(CIColor(red: 2.5, green: 2.5, blue: 2.5, colorSpace: Self.linear)))
+            .cropped(to: CGRect(x: 0, y: 0, width: 64, height: 96))
+            .composited(over: CIImage(color: #require(CIColor(red: 1.5, green: 1.5, blue: 1.5, colorSpace: Self.linear)))
+                .cropped(to: CGRect(x: 0, y: 0, width: 128, height: 96)))
+        let gain = try #require(try ImageRenderer.rawGain(sdr: sdr, hdr: hdr, context: Self.context))
+        let displayP3 = try #require(CGColorSpace(name: CGColorSpace.displayP3))
+        let written = try #require(try Self.context.heifRepresentation(
+            of: CIImage(cgImage: sdr), format: .RGBA8, colorSpace: displayP3,
+            options: [.hdrImage: hdr]
+        ))
+        let source = try #require(CGImageSourceCreateWithData(written as CFData, nil))
+        let apple = try #require(GainMap.stored(in: source))
+        #expect((gain.width, gain.height) == (128, 96) && (apple.width, apple.height) == (128, 96))
+        #expect(abs(gain.headroom - 2.5) < 0.03 && abs(gain.headroom - apple.headroom) < 0.03, "\(gain.headroom), \(apple.headroom)")
+        let shown = try #require(CIImage(data: written, options: [.expandToHDR: true]))
+        let ours = try #require(HDRLook.applied(gain.image(overWidth: 128, height: 96), stops: gain.stops, to: CIImage(cgImage: sdr)))
+        let (a, b) = (Self.halves(ours), Self.halves(shown))
+        #expect(abs(a.left - b.left) < 0.05 && abs(a.right - b.right) < 0.05, "\(a) against Core Image's \(b)")
+    }
+
+    // Validates: APP-114
+    /// A RAW with no light above the SDR picture is SDR: the rounding of its shadows to 8 bits, the
+    /// most there is just above black, is no light.
+    @Test func aDarkRAWStaysSDR() async throws {
+        let url = try makeTestDirectory().appending(path: "dark.dng")
+        try RAWFixtures.linearDNG(width: 300, height: 200) { x, _ in SIMD3(repeating: 0.1 * pow(Double(x) / 299, 3)) }.write(to: url)
+        let rendered = try await ImageRenderer.interactive.render(url, longEdge: nil)
+        #expect(rendered.gain == nil, "\(Self.stops(rendered.gain))")
     }
 
     // Validates: APP-114
@@ -188,32 +235,12 @@ struct HDRLookTests {
     }
 
     // Validates: APP-114
-    /// A RAW is lit by the look, in the renderer and the Edit pane alike: each tone of its SDR
-    /// picture is lifted by the curve, so a brighter one is lifted more, and by no more than the
-    /// curve while the decoder holds nothing above white.
-    @Test func aRAWIsLitByTheLook() async throws {
-        let url = try makeTestDirectory().appending(path: "dark.dng")
-        try RAWFixtures.writeDarkScene(to: url)
-        let rendered = try await ImageRenderer.interactive.render(url, longEdge: nil)
-        let live = LiveEditRenderer()
-        _ = try await live.open(url)
-        for image in try await [DisplayImage.shown(rendered.image)?.lit(by: rendered.gain), live.render(url, recipe: .neutral)] {
-            let image = try #require(image)
-            let sdr = Self.halves(CIImage(cgImage: image.cgImage))
-            let hdr = try Self.halves(CIImage(cgImage: #require(image.hdr), options: [.expandToHDR: true]))
-            let lift = (left: log2(hdr.left / sdr.left), right: log2(hdr.right / sdr.right))
-            #expect(lift.left > 0.05 && lift.right > lift.left && lift.right < 0.98, "\(lift) over \(sdr)")
-        }
-    }
-
-    // Validates: APP-114
-    /// Photos of both kinds are drawn by one context, one after another, and each is lit by its
-    /// own rule whatever was drawn before it.
-    @Test func eachPhotoIsLitByItsOwnRuleWhateverWasDrawnBefore() throws {
+    /// A gain and the picture lit by one are drawn by one context, one after another, and each is
+    /// itself whatever was drawn before it.
+    @Test func eachDrawingIsItselfWhateverWasDrawnBefore() throws {
         let sdr = Self.row([0.25, 0.5]), hdr = Self.row([0.5, 2])
         let gain = Self.row([0.5, 1])
         let drawings = try [
-            #require(HDRLook.developed(sdr: sdr, extended: hdr)),
             #require(HDRLook.recorded(sdr: sdr, hdr: hdr, headroom: 4)),
             #require(HDRLook.applied(gain, stops: 2, to: sdr)),
         ]
@@ -223,7 +250,7 @@ struct HDRLookTests {
             return out
         }
         let alone = drawings.map { drawn($0, by: CIContext(options: [.cacheIntermediates: false])) }
-        for order in [[0, 1, 2], [2, 1, 0], [1, 2, 0]] {
+        for order in [[0, 1], [1, 0]] {
             let shared = CIContext(options: [.cacheIntermediates: false])
             let inTurn = order.map { drawn(drawings[$0], by: shared) }
             #expect(inTurn == order.map { alone[$0] }, "drawn in the order \(order)")

@@ -99,6 +99,35 @@ struct PreviewHDRRefresherTests {
     }
 
     // Validates: ENR-041
+    /// A RAW owed its HDR is rendered again whether it has light above white or not: the preview
+    /// it has may show another, which must not stay.
+    @Test func aRAWWithNoLightAboveWhiteLosesTheHDRItHad() async throws {
+        try await withEditableLibrary(fileCount: 1, fileExtension: "dng", write: { url in
+            try RAWFixtures.linearDNG(width: 300, height: 200) { _, _ in SIMD3(repeating: 0.1) }.write(to: url)
+        }) { library in
+            try await Self.storeSDRPreviews(library)
+            let id = library.ids[0], directory = library.thumbnailDirectory
+            let image = try #require(gradientImage(width: 48, height: 32))
+            let lifted = try #require(GainMap(pixels: Data(repeating: 128, count: 24 * 16), width: 24, height: 16, headroom: 4.6))
+            let staged = try await ThumbnailStore.offThePool {
+                try ThumbnailStore.stagePreview(
+                    image, gain: lifted, finalRelativeName: ThumbnailStore.previewRelativeName(for: id), in: directory
+                )
+            }
+            let preview = directory.appending(path: ThumbnailStore.previewRelativeName(for: id))
+            _ = try FileManager.default.replaceItemAt(preview, withItemAt: directory.appending(path: staged.stagedRelativePath))
+            #expect(Self.gain(id, in: library) != nil)
+
+            let summary = await PreviewHDRRefresher(
+                store: library.store, thumbnailDirectory: directory, locality: { _ in .local }
+            ).refresh()
+            #expect(summary == PreviewHDRRefreshSummary(rendered: 1, settled: 0, skipped: 0))
+            #expect(Self.gain(id, in: library) == nil)
+            #expect(try await Self.owed(library) == [])
+        }
+    }
+
+    // Validates: ENR-041
     /// An SDR photo is settled by its header: its preview is not written again.
     @Test func anSDRPhotoKeepsItsPreview() async throws {
         try await withEditableLibrary(fileCount: 1) { library in

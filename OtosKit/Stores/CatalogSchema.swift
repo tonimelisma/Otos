@@ -4082,6 +4082,17 @@ nonisolated enum CatalogSchema {
         "ALTER TABLE raw_version_import_v99 RENAME TO raw_version_import",
     ]
 
+    /// v100 (ADR 0092): a RAW's HDR is Apple's own rendering of its light. A RAW's preview stored
+    /// before holds another, so it is owed its HDR again (`PreviewHDRRefresher`). Vivid's was
+    /// always its own light alone, and stays.
+    static let rawPreviewHDRMigrationIdentifier = "v100_raw_preview_hdr"
+
+    static let rawPreviewHDRStatement = """
+    UPDATE media_asset SET preview_hdr_owed = 1
+    WHERE kind = 'raw' AND preview_path IS NOT NULL AND rendered_source_size IS NOT NULL
+      AND (edit_recipe_json IS NULL OR edit_recipe_json NOT LIKE '%"auto":"vivid"%')
+    """
+
     /// v90, and how many recipes it took back (`op=catalog.migration.exposureRange`).
     static func migrateToExposureRange(_ db: Database) throws {
         try db.execute(sql: exposureRangeStatement)

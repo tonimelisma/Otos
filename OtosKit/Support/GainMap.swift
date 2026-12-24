@@ -1,3 +1,4 @@
+import Accelerate
 import CoreGraphics
 import CoreImage
 import CoreVideo
@@ -11,8 +12,9 @@ import ImageIO
 /// having a map, so a screen, an app or a setting without HDR shows exactly what it would show
 /// of an SDR photo; HDR is that picture times the map.
 ///
-/// `GainMap` is the map in memory: 8-bit gray, half the picture's width and height as an
-/// iPhone's is, 0 for no gain and 255 for `headroom`, evenly spaced in stops between. It is the
+/// `GainMap` is the map in memory: 8-bit gray, the picture's own size for a RAW, as Core Image
+/// writes one, and half its width and height for a file that is HDR itself, as an iPhone's is; 0
+/// for no gain and 255 for `headroom`, evenly spaced in stops between. It is the
 /// one form every owner passes on: `ImageRenderer` makes it, `ThumbnailStore` keeps it in a
 /// preview, `MediaFileWriter` writes it into an export, and `DisplayImage` multiplies it out
 /// for a layer.
@@ -42,7 +44,8 @@ nonisolated struct GainMap: Equatable, Sendable {
         self.headroom = headroom
     }
 
-    /// The size of the map of a `width` × `height` picture: half of it each way, as an iPhone's.
+    /// The size of the map of a `width` × `height` picture that is HDR itself: half of it each
+    /// way, as an iPhone's.
     static func size(forWidth width: Int, height: Int) -> (width: Int, height: Int) {
         (max(1, (width + 1) / 2), max(1, (height + 1) / 2))
     }
@@ -67,6 +70,58 @@ nonisolated struct GainMap: Equatable, Sendable {
         }
         guard pixels.contains(where: { $0 > 1 }) else { return nil }
         return GainMap(pixels: pixels, width: size.width, height: size.height, headroom: headroom)
+    }
+
+    /// The stops `measured` is handed its gain over: past any light a develop holds, and at 16
+    /// bits a step of it is 1/4096 of a stop.
+    static let measuredStops: Float = 16
+    /// A gain that never reaches this is no light: the SDR picture's rounding to 8 bits alone
+    /// reads as up to 0.07 stops just above black (`HDRLook.recorded`'s floor bounds it).
+    private static let leastStops: Float = 1.0 / 8
+
+    /// Renders `gain` — a gray image of stops over `measuredStops`, 0…1 — as a map of its own
+    /// size whose 255 is the brightest it gets, as Core Image makes one: a screen shows a photo
+    /// by its headroom, so a headroom the photo never reaches would dim it. It is measured from
+    /// the one render, since drawing a RAW's gain twice develops the RAW twice. Nil when there
+    /// is no light in it.
+    static func measured(_ gain: CIImage, context: CIContext) throws -> GainMap? {
+        let bounds = gain.extent.integral
+        let width = Int(bounds.width), height = Int(bounds.height)
+        guard width > 0, height > 0 else { return nil }
+        var stops = [UInt16](repeating: 0, count: width * height)
+        try stops.withUnsafeMutableBytes { buffer in
+            let destination = CIRenderDestination(
+                bitmapData: buffer.baseAddress!, width: width, height: height, bytesPerRow: width * 2, format: .R16
+            )
+            // The map's values are stops, not light: nothing converts them.
+            destination.colorSpace = nil
+            _ = try context.startTask(toRender: gain, from: bounds, to: destination, at: .zero).waitUntilCompleted()
+        }
+        var pixels = Data(count: width * height)
+        var row = [Float](repeating: 0, count: width)
+        let count = vDSP_Length(width)
+        let peak = stops.withUnsafeBufferPointer { stops in
+            (0 ..< height).reduce(Float(0)) { peak, y in
+                var highest: Float = 0
+                vDSP_vfltu16(stops.baseAddress! + y * width, 1, &row, 1, count)
+                vDSP_maxv(row, 1, &highest, count)
+                return max(peak, highest)
+            }
+        }
+        let peakStops = peak / 65535 * measuredStops
+        guard peakStops > leastStops else { return nil }
+        var scale = 255 / peak
+        stops.withUnsafeBufferPointer { stops in
+            pixels.withUnsafeMutableBytes { pixels in
+                let pixels = pixels.assumingMemoryBound(to: UInt8.self).baseAddress!
+                for y in 0 ..< height {
+                    vDSP_vfltu16(stops.baseAddress! + y * width, 1, &row, 1, count)
+                    vDSP_vsmul(row, 1, &scale, &row, 1, count)
+                    vDSP_vfixru8(row, 1, pixels + y * width, 1, count)
+                }
+            }
+        }
+        return GainMap(pixels: pixels, width: width, height: height, headroom: exp2(peakStops))
     }
 
     /// The map as Core Image reads it, 0…1 in red, scaled over a `width` × `height` picture.
