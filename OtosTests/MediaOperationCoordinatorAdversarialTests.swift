@@ -1591,6 +1591,16 @@ struct MediaOperationCoordinatorAdversarialTests {
                 "nothing on the card is erased"
             )
         }
+
+        // The rest fits by itself, so the next run copies it, into the batch the disk cut short.
+        await coordinator.queueImport(for: cardPath)
+        _ = try await waitForPresentation(coordinator, source: cardPath) { pres in
+            if case let .ready(summary, _, _, _) = pres.state {
+                return pres.stopReason == nil && summary.copyCount == 0
+            }
+            return false
+        }
+        #expect(try await store.windowReads.importBatches(counting: .every).map(\.photoCount) == [3], "one import, one batch")
         await coordinator.shutdown()
     }
 

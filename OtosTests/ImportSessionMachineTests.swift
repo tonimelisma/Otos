@@ -681,8 +681,8 @@ struct ImportSessionMachineTests {
 
     // Validates: ARC-044
     /// Photos that could not be copied belong to the import that tried them: the run that
-    /// tries them again joins its batch, and the bar stays on that batch's row. A run the
-    /// user stopped, or one that copied everything, is over, and the next has its own.
+    /// tries them again joins its batch, and the bar stays on that batch's row. A run that
+    /// copied everything is over, and the next has its own.
     @Test(arguments: [true, false])
     func aRunThatTriesFailedCopiesAgainJoinsTheirBatch(leftSomethingBehind: Bool) throws {
         var (machine, run) = try Self.executing()
@@ -699,6 +699,27 @@ struct ImportSessionMachineTests {
 
         #expect((next.batch == run.batch) == leftSomethingBehind)
         #expect(machine.sessions[Self.card]?.latestRunBatch == (leftSomethingBehind ? run.batch : nil))
+    }
+
+    // Validates: ARC-044
+    /// The disk running out of room does not end the import the user asked for: the run that
+    /// copies the rest joins its batch. The user's own Cancel does end it.
+    @Test(arguments: [
+        (ImportStopReason.diskFloor(bytesFree: 5_700_000_000), true),
+        (.diskFloor(bytesFree: nil), true),
+        (.user, false),
+    ])
+    func aRunAfterAStoppedOneJoinsItsBatchOnlyWhenTheDiskStoppedIt(reason: ImportStopReason, joins: Bool) throws {
+        var (machine, run) = try Self.executing()
+        _ = machine.handle(.batchAssetCountRead(run.batch, count: 1))
+        let settled = machine.handle(.executionFinished(run.batch, .stopped(reason, .tally(published: 1))))
+        let rebuild = try #require(Self.builds(in: settled).first)
+        _ = machine.handle(.buildFinished(rebuild.id, Self.builtPlan(for: rebuild)))
+
+        let next = try #require(Self.executions(in: machine.handle(.importQueued(source: Self.card))).first)
+
+        #expect((next.batch == run.batch) == joins)
+        #expect(machine.sessions[Self.card]?.latestRunBatch == (joins ? run.batch : nil))
     }
 
     // Validates: ARC-044

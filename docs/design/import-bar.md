@@ -388,7 +388,9 @@ variant with a prominent act, because its subject exists: items are still on an
 attached card, so DES-053's exception does not apply. What it imports is the
 re-plan's remainder, not the run's arithmetic: the coordinator drops the plan the run
 executed from (its landed entries are skips now), so the act is disabled for the
-moment the re-plan takes and enabled once the honest plan lands (DES-030). When nothing is left, the act
+moment the re-plan takes and enabled once the honest plan lands (DES-030). After a stop at the
+floor it copies into the batch the disk cut short, so one import stays one row in the
+sidebar; after a Cancel it starts a batch of its own (ADR 0086). When nothing is left, the act
 is the card's, as in F-attached. Never auto-dismisses, and never fully clean, so the
 card is neither ejected nor erased on the stop's account.
 
