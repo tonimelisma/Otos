@@ -1,13 +1,15 @@
 # 0086. A failed copy is finished by its own import
 
-- Status: accepted
+- Status: accepted; a run the disk stopped continues its batch too, since 2026-12-24
 - Date: 2026-12-12
 
 ## Context and problem
 
 One of 698 photos failed to copy because a write timed out. The run ended, the bar said so for
 under a second until the re-plan drew the photo as an ordinary new item, and the next run copied
-it into a batch of its own: one import, shown as two (ARC-044, ARC-048, APP-029).
+it into a batch of its own: one import, shown as two (ARC-044, ARC-048, APP-029). A run the disk
+floor stops (ADR 0027) leaves the same trace: 160 of a card's 180 files landed, and the 20 copied
+once there was room again stood as a second import.
 
 ## Decision drivers
 
@@ -44,12 +46,14 @@ An entry whose copy fails before anything of it is in the library waits until ev
 settled and is tried once more, under the same admission, lease and erase rules. Failures after
 publication belong to settlement and recovery and are never retried here. What still fails is
 stated until the user acts; the next run into the same library from the same attachment continues
-the batch, and takes whatever else the card has gained with it. A stopped run is over: the user, or
-the disk, ended it, and its remainder is a new import.
+the batch, and takes whatever else the card has gained with it. So does the run after one the disk
+floor stopped: the user asked for the whole card, and the disk only interrupted it. A run the user
+cancelled is over, and its remainder is a new import (`ImportStopReason.leavesImportUnfinished`).
 
 ## Consequences
 
-A batch can be filled by more than one run, so a run verifies the rows it added, not the batch's
+A batch keeps the time its first run started, however much later the rest is copied, and it can be
+filled by more than one run, so a run verifies the rows it added, not the batch's
 total. What lands is no longer strictly a prefix of the plan when a copy failed (ADR 0027).
 A photo that landed without its sidecar is stated as incomplete, and nothing offers the sidecar
 again: the photo is in the library, so the plan skips it and its companions.

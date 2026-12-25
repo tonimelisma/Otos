@@ -158,14 +158,13 @@ nonisolated struct ImportSessionMachine {
         let destination: LibraryRootPath
 
         /// The batch the next run into `destination` continues: this run's, when it tried
-        /// every item and some could not be copied. They are the same import, finished by
-        /// `Try Again`, and what else the card has gained goes with them. A run that stopped
-        /// early, or one that copied everything, is over.
+        /// every item and some could not be copied, or when the disk had no room for the
+        /// rest. They are the same import, and what else the card has gained goes with them.
+        /// A run the user cancelled, or one that copied everything, is over.
         func batchToContinue(into destination: LibraryRootPath) -> ImportBatchID? {
-            guard destination == self.destination, stopReason == nil, !incompleteItems.isEmpty else {
-                return nil
-            }
-            return batch
+            guard destination == self.destination else { return nil }
+            let isUnfinished = stopReason?.leavesImportUnfinished ?? !incompleteItems.isEmpty
+            return isUnfinished ? batch : nil
         }
     }
 

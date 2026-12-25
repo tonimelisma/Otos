@@ -246,6 +246,15 @@ nonisolated enum ImportStopReason: Equatable, Sendable {
     /// (ADR 0027). `bytesFree` is the capacity read at the stop, for the
     /// bar's clause; `nil` when the volume did not report it.
     case diskFloor(bytesFree: Int64?)
+
+    /// Whether what the run left uncopied is still the import the user asked for. The disk
+    /// running out only interrupts it; the user's own Cancel ends it (ADR 0086).
+    var leavesImportUnfinished: Bool {
+        switch self {
+        case .user: false
+        case .diskFloor: true
+        }
+    }
 }
 
 /// Reads the free space on a URL's volume, `nil` when the volume does not answer. Every
