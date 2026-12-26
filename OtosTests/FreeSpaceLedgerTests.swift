@@ -130,7 +130,7 @@ struct FreeSpaceLedgerTests {
 
 /// The volume figure the floor reads (`VolumeCapacityHold`): one CacheDelete calculation per
 /// volume per refresh, lowered at once by every byte the volume's own free count loses, and
-/// never raised before the next calculation.
+/// never less than that free count.
 struct VolumeCapacityHoldTests {
     private final class Volume: Sendable {
         private let state = Mutex((important: Int64(100_000), free: Int64(60000), calculations: 0, now: ContinuousClock.now))
@@ -160,7 +160,7 @@ struct VolumeCapacityHoldTests {
     }
 
     // Validates: ENR-008
-    @Test func aWriteShowsAtOnceAndFreedSpaceAtTheNextCalculation() {
+    @Test func aWriteShowsAtOnceAndPurgedSpaceIsNotCountedTwice() {
         let volume = Volume()
         let hold = volume.hold()
         let url = URL(fileURLWithPath: "/volume/file")
@@ -168,13 +168,33 @@ struct VolumeCapacityHoldTests {
         // A write lands: the free count drops, and the figure with it, with no calculation.
         volume.set(free: 55000, advancedBy: .seconds(10))
         #expect(hold.available(onVolumeOf: url) == 95000)
-        // Space is freed: the held figure does not rise before the next calculation.
+        // The free count rises but stays below the figure, as after a purge, whose bytes the
+        // figure counted already: it does not rise before the next calculation.
         volume.set(important: 120_000, free: 75000, advancedBy: .seconds(10))
         #expect(hold.available(onVolumeOf: url) == 100_000)
         #expect(volume.calculations == 1)
         volume.set(advancedBy: .seconds(41))
         #expect(hold.available(onVolumeOf: url) == 120_000)
         #expect(volume.calculations == 2)
+    }
+
+    // Validates: ENR-008, ARC-047
+    /// The user empties the Trash after a full disk stopped an import: the free count alone is
+    /// already more than the figure held, so the next Import has the room at once, not when the
+    /// held calculation expires. The figures are those of the disk where it was refused.
+    @Test func spaceFreedOnAFullDiskIsThereForTheNextDecision() {
+        let volume = Volume()
+        volume.set(important: 4_782_055_424, free: 3_541_753_856)
+        let hold = volume.hold()
+        let url = URL(fileURLWithPath: "/volume/file")
+        #expect(!FreeSpaceFloor.admits(37_081_088, available: hold.available(onVolumeOf: url)))
+        volume.set(important: 141_449_228_288, free: 140_183_433_216, advancedBy: .seconds(10))
+        #expect(hold.available(onVolumeOf: url) == 140_183_433_216)
+        #expect(FreeSpaceFloor.admits(37_081_088, available: hold.available(onVolumeOf: url)))
+        // A write after it shows at once, as before.
+        volume.set(free: 135_183_433_216, advancedBy: .seconds(10))
+        #expect(hold.available(onVolumeOf: url) == 135_183_433_216)
+        #expect(volume.calculations == 1, "the free count alone says so")
     }
 
     // Validates: ENR-008
