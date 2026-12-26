@@ -330,9 +330,11 @@ nonisolated enum FreeSpaceFloor {
 /// Between two calculations, the figure held is lowered at once by every byte the volume's
 /// own free count (`statfs`, microseconds) has lost since it was read, so a write that
 /// reaches the disk, Otos's or anyone's, shows in the next decision as it did with a fresh
-/// figure. Space freed since — a file deleted, a purge — shows only at the next calculation:
-/// the held figure can be low for up to `refresh`, never high, which is the direction the
-/// floor tolerates (ADR 0027).
+/// figure. It is never less than the bytes free now, so a user who makes room on a full disk
+/// has it at the next decision. The rise in free bytes is not added to the held figure: a
+/// purge raises them without making room for important use, which counted those bytes already.
+/// So the figure can be low for up to `refresh`, by no more than what is purgeable, which is
+/// the direction the floor tolerates (ADR 0027).
 final nonisolated class VolumeCapacityHold: Sendable {
     /// What `statfs` says of the volume a URL lies on: which volume, and its free bytes.
     struct Free: Equatable, Sendable {
@@ -371,9 +373,9 @@ final nonisolated class VolumeCapacityHold: Sendable {
         self.refresh = refresh
     }
 
-    /// The figure for `url`'s volume, never less than the bytes free when it was calculated:
-    /// the held calculation less what the volume's free count
-    /// has lost since, or a new calculation once the held one is `refresh` old. A volume
+    /// The figure for `url`'s volume, never less than the bytes free now: the held
+    /// calculation less what the volume's free count has lost since, or a new calculation
+    /// once the held one is `refresh` old. A volume
     /// `statfs` cannot read is asked directly every time; nil when it does not answer.
     func available(onVolumeOf url: URL) -> Int64? {
         guard let free = readFree(url) else {
@@ -382,7 +384,7 @@ final nonisolated class VolumeCapacityHold: Sendable {
         let instant = now()
         if let figure = held.withLock({ held -> Int64? in
             guard let last = held[free.volume], instant - last.at < refresh else { return nil }
-            return last.important + min(0, free.bytes - last.free)
+            return max(last.important + min(0, free.bytes - last.free), free.bytes)
         }) {
             return figure
         }
@@ -394,6 +396,13 @@ final nonisolated class VolumeCapacityHold: Sendable {
         // never less than the free bytes.
         let important = max(counted, free.bytes)
         held.withLock { $0[free.volume] = Held(important: important, free: free.bytes, at: instant) }
+        // At most one line per volume per `refresh`: a decision's figure is this one, moved
+        // by the free count since.
+        OtosLog.fileAccess.debugOperation("volumeCapacity", phase: "calculated", fields: [
+            "volume": free.volume.map { "\($0)" }.joined(separator: ","),
+            "important": "\(important)",
+            "free": "\(free.bytes)",
+        ])
         return important
     }
 

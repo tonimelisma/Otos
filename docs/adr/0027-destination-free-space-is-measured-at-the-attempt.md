@@ -110,9 +110,11 @@ volume to keep at least the free-space floor after that entry lands:
   page of People's vectors, so the app holds one calculation per volume for up to 60 s
   (`VolumeCapacityHold`, `time: poll`: nothing reports a change of purgeable space) and
   lowers it at once by every byte the volume's own free count (`statfs`, microseconds) has
-  lost since. Every write that reaches the disk still shows in the next decision; space freed
-  shows at the next calculation, so the held figure can only be low, which the floor
-  tolerates (Consequences). CacheDelete answers for the startup disk only and reports 0 of
+  lost since. Every write that reaches the disk still shows in the next decision. The figure is
+  never less than the free count now, so room the user makes on a full disk counts at the next
+  Import. A rise in the free count is not added to the held figure, because a purge raises it
+  by bytes important usage counted already; the held figure can therefore be low until the next
+  calculation, by no more than what is purgeable, which the floor tolerates (Consequences). CacheDelete answers for the startup disk only and reports 0 of
   every other volume (research 2026-12-17), so a calculation is never taken as less than the
   volume's free count, which on those volumes is the figure;
 - the run's first reading less every byte the run has committed since: entries in
