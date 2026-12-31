@@ -603,10 +603,7 @@ actor RawVersionCoordinator {
     static func developAndWrite(_ raw: URL, _ recipe: EditRecipe, _ format: RAWHandOffFormat, _ target: URL) async throws {
         let rendered = try await ImageRenderer.background.render(raw, longEdge: nil, recipe: recipe, forCommand: true)
         try Task.checkCancellation()
-        try await MediaFileWriter.writeImage(
-            rendered.image, gain: rendered.hdr.kept(), as: format.type, quality: 0.92, metadataOf: raw,
-            removingLocation: false, isRawConversion: true, to: target
-        )
+        try await MediaFileWriter.writeStill(rendered, as: format, metadataOf: raw, isRawConversion: true, to: target)
     }
 
     /// Room asked for before a conversion: above what a full-size still of any camera takes.

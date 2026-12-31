@@ -25,6 +25,24 @@ nonisolated enum MediaFileWriter {
         case outOfSpace
     }
 
+    /// Writes a photo as another app or a library gets it: a copy or share (ADR 0037), or a RAW's
+    /// conversion (ADR 0089). A HEIC's gain map is half the picture's width and height, as an
+    /// iPhone's is: a RAW's whole one alone can take 13 MB (ADR 0098).
+    @concurrent
+    static func writeStill(
+        _ rendered: ImageRenderer.Rendered,
+        as format: RAWHandOffFormat,
+        metadataOf original: URL,
+        isRawConversion: Bool = false,
+        to url: URL
+    ) async throws {
+        let hdr = format == .heif ? ImageRenderer.halvedGain(rendered.hdr, of: rendered.image) : rendered.hdr
+        try await writeImage(
+            rendered.image, gain: hdr.kept(), as: format.type, quality: format.quality, metadataOf: original,
+            removingLocation: false, isRawConversion: isRawConversion, to: url
+        )
+    }
+
     @concurrent
     static func writeImage(
         _ image: CGImage,
@@ -68,6 +86,11 @@ nonisolated enum MediaFileWriter {
         } catch {
             throw FreeSpaceFloor.refusedForSpace(error) ? WriteError.outOfSpace : error
         }
+        OtosLog.mediaIO.debugOperation("still.write", phase: "finish", fields: [
+            "type": type.preferredFilenameExtension ?? type.identifier, "quality": "\(quality)", "bytes": "\(encoded.length)",
+            "width": "\(image.width)", "height": "\(image.height)",
+            "mapWidth": "\(gain?.width ?? 0)", "mapHeight": "\(gain?.height ?? 0)",
+        ])
     }
 
     /// What `writeVideo` did.

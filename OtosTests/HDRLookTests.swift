@@ -415,6 +415,87 @@ struct HDRLookTests {
         let hdr = try Self.halves(Self.hdr(out))
         #expect(abs(hdr.left - 3) < 0.1 && abs(hdr.right - 1) < 0.05, "\(hdr)")
     }
+
+    /// `image` as a RAW renders: beside a map of its own size, `gain` on its left half.
+    private static func rendered(_ image: CGImage, gain: UInt8) throws -> ImageRenderer.Rendered {
+        let row = Data((0 ..< image.width).map { $0 < image.width / 2 ? gain : 0 })
+        let pixels = Data((0 ..< image.height).flatMap { _ in row })
+        let map = try #require(GainMap(pixels: pixels, width: image.width, height: image.height, headroom: 4))
+        return ImageRenderer.Rendered(
+            image: image, decoder: .raw9, nativePixelSize: CGSize(width: image.width, height: image.height), shown: nil,
+            hdr: RenderedHDR(map)
+        )
+    }
+
+    // Validates: APP-114
+    /// A RAW's HEIC holds its map at half its width and height, as an iPhone's does, and shows the
+    /// same HDR; its JPEG holds the map whole. A map that is half the picture already stays as it is.
+    @Test func aRAWsHEICHoldsAMapOfHalfItsSize() async throws {
+        let directory = try makeTestDirectory()
+        let original = directory.appending(path: "original.jpg")
+        try writeSolidJPEG(to: original, red: 1, green: 1, blue: 1)
+        let raw = try Self.rendered(Self.gray(0.5, width: 128, height: 97), gain: 255)
+        for (format, size) in [(RAWHandOffFormat.heif, (width: 64, height: 49)), (.jpeg, (width: 128, height: 97))] {
+            let out = directory.appending(path: "raw.\(format.fileExtension)")
+            try await MediaFileWriter.writeStill(raw, as: format, metadataOf: original, isRawConversion: true, to: out)
+            let source = try #require(CGImageSourceCreateWithURL(out as CFURL, nil))
+            let map = try #require(GainMap.stored(in: source))
+            #expect(map.width == size.width && map.height == size.height, "\(format) \(map.width)x\(map.height)")
+            #expect(abs(map.headroom - 4) < 0.001)
+            let hdr = try Self.halves(Self.hdr(out))
+            #expect(abs(hdr.left / hdr.right - 4) < 0.1, "\(format) \(hdr)")
+        }
+        let half = try Self.map(width: 128, height: 97, gain: 200, headroom: 4)
+        var file = raw
+        file.hdr = RenderedHDR(half)
+        let out = directory.appending(path: "file.heic")
+        try await MediaFileWriter.writeStill(file, as: .heif, metadataOf: original, to: out)
+        let source = try #require(CGImageSourceCreateWithURL(out as CFURL, nil))
+        let map = try #require(GainMap.stored(in: source))
+        #expect(map.width == half.width && map.height == half.height)
+        let expected = try Self.halves(Self.hdr(out))
+        #expect(abs(log2(expected.left / expected.right) - 200.0 / 255 * 2) < 0.05, "\(expected)")
+    }
+
+    // Validates: APP-114
+    /// A HEIC for another app or a library is written at the quality that keeps it under the
+    /// 16 MB messaging apps take, a JPEG at the one it has always had.
+    @Test(arguments: [(RAWHandOffFormat.heif, 0.88), (.jpeg, 0.92)])
+    func aStillIsWrittenAtItsFormatsQuality(format: RAWHandOffFormat, quality: Double) async throws {
+        let directory = try makeTestDirectory()
+        let original = directory.appending(path: "original.jpg")
+        try writeSolidJPEG(to: original, red: 1, green: 1, blue: 1)
+        // Noise, whose size follows the quality.
+        var seed: UInt32 = 1
+        var noise = Data((0 ..< 256 * 256 * 4).map { _ in
+            seed = seed &* 1_664_525 &+ 1_013_904_223
+            return UInt8(seed >> 24)
+        })
+        let space = try #require(CGColorSpace(name: CGColorSpace.displayP3))
+        let drawn = noise.withUnsafeMutableBytes { bytes in
+            CGContext(
+                data: bytes.baseAddress, width: 256, height: 256, bitsPerComponent: 8, bytesPerRow: 1024, space: space,
+                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+            )?.makeImage()
+        }
+        let image = try #require(drawn)
+        let rendered = ImageRenderer.Rendered(
+            image: image, decoder: .raw9, nativePixelSize: CGSize(width: 256, height: 256), shown: nil
+        )
+        func size(_ url: URL) throws -> Int {
+            try Data(contentsOf: url).count
+        }
+        let out = directory.appending(path: "still"), expected = directory.appending(path: "expected")
+        let other = directory.appending(path: "other")
+        try await MediaFileWriter.writeStill(rendered, as: format, metadataOf: original, to: out)
+        for (url, quality) in [(expected, quality), (other, quality == 0.88 ? 0.92 : 0.88)] {
+            try await MediaFileWriter.writeImage(
+                image, gain: nil, as: format.type, quality: quality, metadataOf: original, removingLocation: false, to: url
+            )
+        }
+        #expect(try size(out) == size(expected))
+        #expect(try size(out) != size(other))
+    }
 }
 
 private func == (lhs: (left: Float, right: Float), rhs: (left: Float, right: Float)) -> Bool {

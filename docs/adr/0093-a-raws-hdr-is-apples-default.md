@@ -1,6 +1,7 @@
 # 0093. A RAW's HDR is Apple's default rendering of it
 
-- Status: accepted; the look superseded by [0094](0094-a-raws-hdr-is-the-iphones-look.md), its map kept
+- Status: accepted; the look superseded by [0094](0094-a-raws-hdr-is-the-iphones-look.md), its map kept,
+  but written at half its size in a HEIC for another app or a conversion ([0098](0098-a-raws-heic-is-under-16-mb.md))
 - Date: 2026-12-23
 
 ## Context and problem
