@@ -587,6 +587,19 @@ final nonisolated class ImageRenderer: Sendable {
         }
     }
 
+    /// `hdr` with its map at most half the width and height of `image`, the picture it lights; one
+    /// that small already is left as it is.
+    static func halvedGain(_ hdr: RenderedHDR, of image: CGImage) -> RenderedHDR {
+        let half = GainMap.size(forWidth: image.width, height: image.height)
+        guard let gain = hdr.shown, gain.width > half.width || gain.height > half.height else { return hdr }
+        return self.gain("halved") {
+            try GainMap.rendered(
+                gain.image(overWidth: image.width, height: image.height), forWidth: image.width, height: image.height,
+                headroom: gain.headroom, context: gainContext
+            )
+        }
+    }
+
     /// A RAW opened for development, with its oriented full-resolution size: its sensor
     /// size, turned when its orientation (5–8) rotates it a quarter.
     ///

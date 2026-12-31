@@ -657,6 +657,15 @@ nonisolated enum RAWHandOffFormat: String, CaseIterable, Equatable, Sendable {
         case .heif: "heic"
         }
     }
+
+    /// What Image I/O encodes the picture at. The HEIC's, with its map at half size, brings 99 % of
+    /// a 26 MP camera's under the 16 MB messaging apps take (ADR 0098).
+    var quality: Double {
+        switch self {
+        case .jpeg: 0.92
+        case .heif: 0.88
+        }
+    }
 }
 
 extension EditedMediaItem {

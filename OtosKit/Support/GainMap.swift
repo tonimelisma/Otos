@@ -14,8 +14,9 @@ import Metal
 /// of an SDR photo; HDR is that picture times the map.
 ///
 /// `GainMap` is the map in memory: 8-bit gray, the picture's own size for a RAW, as Core Image
-/// writes one, and half its width and height for a file that is HDR itself, as an iPhone's is; 0
-/// for no gain and 255 for `headroom`, evenly spaced in stops between. It is the
+/// writes one, and half its width and height for a file that is HDR itself, as an iPhone's is, and
+/// in every HEIC copied, shared or converted from a RAW (ADR 0098); 0 for no gain and 255 for
+/// `headroom`, evenly spaced in stops between. It is the
 /// one form every owner passes on: `ImageRenderer` makes it, `ThumbnailStore` keeps it in a
 /// preview, `MediaFileWriter` writes it into an export, and `DisplayImage` multiplies it out
 /// for a layer.
