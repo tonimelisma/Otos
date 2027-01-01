@@ -67,6 +67,50 @@ struct RawVersionCoordinatorTests {
         await library.close()
     }
 
+    // Validates: MED-008
+    /// The conversion is the file its photo shows from the moment it lands, so it lands with the
+    /// thumbnail the photo had, and its own rendering stays owed. A photo with none lands too.
+    @Test(arguments: ["a/DSC1.ARW", "a/DSC1.JPG", nil])
+    func aConversionLandsWithItsPhotosThumbnail(ofFile file: String?) async throws {
+        let library = try await Library.make(["a/DSC1.ARW", "a/DSC1.JPG"])
+        let directory = try #require(library.store.thumbnailDirectory)
+        if let file {
+            try await library.giveThumbnail(library.id(file))
+        }
+        let converted = library.id("a/DSC1 (Otos).heic")
+
+        let outcome = try await library.run([library.id("a/DSC1.ARW")], .init(converts: .heif, keeps: .all))
+
+        #expect(outcome.converted == 1)
+        let asset = try #require(try await library.store.windowReads.mediaAssets(for: [converted])[converted])
+        #expect(asset.thumbnailPath == file.map { _ in ThumbnailStore.relativeName(for: converted) })
+        #expect(asset.needsEnrichment(.products), "its own rendering is still made")
+        if let file {
+            let carried = try Data(contentsOf: ThumbnailStore.url(for: ThumbnailStore.relativeName(for: converted), in: directory))
+            let shown = try Data(contentsOf: ThumbnailStore.url(for: ThumbnailStore.relativeName(for: library.id(file)), in: directory))
+            #expect(carried == shown)
+        }
+        await library.close()
+    }
+
+    // Validates: MED-008
+    /// A thumbnail that cannot be carried holds nothing back: the conversion lands without one.
+    @Test func aConversionLandsWhenItsPhotosThumbnailCannotBeCopied() async throws {
+        let library = try await Library.make(["a/DSC1.ARW"])
+        let raw = library.id("a/DSC1.ARW"), converted = library.id("a/DSC1 (Otos).heic")
+        let directory = try #require(library.store.thumbnailDirectory)
+        try await library.giveThumbnail(raw)
+        try FileManager.default.removeItem(at: ThumbnailStore.url(for: ThumbnailStore.relativeName(for: raw), in: directory))
+
+        let outcome = try await library.run([raw], .init(converts: .heif, keeps: .all))
+
+        #expect(outcome.converted == 1)
+        #expect(outcome.failures.isEmpty)
+        let asset = try #require(try await library.store.windowReads.mediaAssets(for: [converted])[converted])
+        #expect(asset.thumbnailPath == nil)
+        await library.close()
+    }
+
     // Validates: APP-119
     /// The queue says which RAWs wait for a conversion: both asked for while they wait, and
     /// none once both are converted. A request that converts nothing is not waiting.
@@ -107,7 +151,8 @@ struct RawVersionCoordinatorTests {
         let outcome = try await library.run((1 ... 5).map { library.id("a/DSC\($0).ARW") }, .init(converts: .heif, keeps: .all))
         #expect(outcome.converted == 5)
         #expect(duringConversions.withLock { $0 } == Array(repeating: .rawConversion, count: 5))
-        try await waitUntil { room.hold(for: .description) == nil }
+        // The room tells its observers once it has changed, so the last report is waited for too.
+        try await waitUntil { room.hold(for: .description) == nil && changes.withLock { $0 } >= 2 }
         #expect(changes.withLock { $0 } == 2, "held once and let go once, never between two RAWs")
         observation.end()
         await library.close()
@@ -510,6 +555,22 @@ private struct Library {
             #require(context.makeImage()), gain: nil, as: format.type, quality: 0.9, metadataOf: raw,
             removingLocation: false, isRawConversion: true, to: url
         )
+    }
+
+    /// A stored thumbnail for `id`, as enrichment makes one.
+    func giveThumbnail(_ id: MediaAssetID) async throws {
+        let directory = try #require(store.thumbnailDirectory)
+        let image = try #require(gradientImage(width: 48, height: 32))
+        let thumbnail = try await ThumbnailStore.offThePool {
+            try ThumbnailStore.stage(image, finalRelativeName: ThumbnailStore.relativeName(for: id), in: directory)
+        }
+        let asset = try #require(try await store.windowReads.mediaAssets(for: [id])[id])
+        let outcome = await store.applyEnrichmentBatch([EnrichmentResult(
+            id: id, metadata: nil,
+            rendering: EnrichedRendering(thumbnailPath: thumbnail.finalRelativePath, generatedThumbnail: thumbnail),
+            sourceSize: asset.byteSize, sourceMTimeSeconds: MediaAsset.mtimeSeconds(asset.contentModifiedAt), contentHash: nil
+        )])
+        #expect(outcome == .applied(count: 1))
     }
 
     func card(_ files: [String]) async throws -> Card {

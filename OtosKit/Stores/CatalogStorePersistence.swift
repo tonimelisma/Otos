@@ -1659,7 +1659,7 @@ extension CatalogStore {
 
     /// A thumbnail that is not a rendering: it replaces the shown thumbnail and stamps
     /// nothing, so the rendering stays owed.
-    private static func writeProvisionalThumbnail(_ thumbnailPath: String?, row: ProductRow, db: Database) throws {
+    static func writeProvisionalThumbnail(_ thumbnailPath: String?, row: ProductRow, db: Database) throws {
         try db.execute(
             sql: AssetEnrichmentSQL.writeProvisionalThumbnailSQL,
             arguments: [thumbnailPath] + AssetKey(rootID: row.rootID, path: row.relativePath).arguments

@@ -74,6 +74,51 @@ extension AppKitWindowTests {
             #expect(harness.controller.tileContents.content(for: recycled) == nil)
         }
 
+        // Validates: APP-015
+        /// A photo that changes the file it shows, as when its RAW's conversion lands, keeps its
+        /// picture on screen until that file's own decodes. A burst that collapses onto another
+        /// frame is another photo, and hands nothing over.
+        @Test(arguments: [PhotoStackKind.capture, .burst])
+        func aTileThatShowsAnotherFileOfItsPhotoKeepsItsPicture(kind: PhotoStackKind) async throws {
+            let root = LibraryRootPath(rawValue: "/Pictures")
+            let ids = ["a.arw", "b.jpg", "a (Otos).heic"].map {
+                MediaAssetID(libraryRootPath: root, relativePath: MediaRelativePath(rawValue: $0))
+            }
+            let raw = ids[0], other = ids[1], converted = ids[2]
+            let harness = try PaintInvariantHarness(ids: [raw, other])
+            harness.paintThumbnail(for: raw, pixelSize: CGSize(width: 64, height: 48))
+            let before = try harness.requirePaintedSize(for: raw)
+
+            let stack = PhotoStack(
+                id: PhotoStackID(kind: kind, libraryRootPath: root, key: "a"), members: [raw, converted], key: converted,
+                keyChoice: .notRated, rawMembers: [raw], photos: [converted]
+            )
+            harness.controller.receive(CatalogMediaGridState(
+                descriptor: CatalogQueryDescriptor(scope: .allMedia),
+                orderedAssetIDs: [converted, other],
+                stacks: CatalogGridStacks(
+                    tiles: [converted: kind == .burst ? TileStacks(burst: stack) : TileStacks(photo: stack)],
+                    shownForHiddenMember: [raw: converted]
+                )
+            ))
+
+            try await waitUntil { harness.controller.structure.indexPath(of: converted) != nil }
+            harness.controller.view.layoutSubtreeIfNeeded()
+
+            let content = harness.controller.tileContents.content(for: converted)
+            guard kind == .capture else {
+                #expect(content?.image == nil)
+                return
+            }
+            #expect(try harness.requirePaintedSize(for: converted) == before)
+            // Its own thumbnail, once the catalog names it, is asked for and takes over.
+            let own = MediaTileDetail(
+                libraryRootPath: root, relativePath: converted.relativePath, thumbnailPath: "own.jpg", bestKind: .image,
+                durationSeconds: nil, renderedSourceSize: nil, renderedSourceMTimeSeconds: nil
+            )
+            #expect(harness.controller.tileContents.mergeDetail(own) == .awaitingDecode(retainsImage: true))
+        }
+
         // Validates: APP-030
         /// DES-069 regression: an enrichment correcting a capture date moves an asset
         /// between day sections (same membership, same relative order, different

@@ -250,12 +250,14 @@ nonisolated enum EnrichmentClaimGateway {
         rootIDs: [Int64],
         limit: Int,
         claim: EnrichmentClaim,
+        leavingOutRAWs: Bool = false,
         db: Database
     ) throws -> [StoredAsset] {
         guard let query = enrichmentClaimQuery(
             rootIDs: rootIDs,
             limit: limit,
-            claim: claim
+            claim: claim,
+            leavingOutRAWs: leavingOutRAWs
         ) else {
             return []
         }
@@ -278,7 +280,8 @@ nonisolated enum EnrichmentClaimGateway {
     static func enrichmentClaimQuery(
         rootIDs: [Int64],
         limit: Int,
-        claim: EnrichmentClaim
+        claim: EnrichmentClaim,
+        leavingOutRAWs: Bool = false
     ) -> SQLQuery? {
         guard !rootIDs.isEmpty, limit > 0 else {
             return nil
@@ -287,15 +290,24 @@ nonisolated enum EnrichmentClaimGateway {
             return rootEnrichmentClaimQuery(
                 rootID: rootID,
                 limit: limit,
-                claim: claim
+                claim: claim,
+                leavingOutRAWs: leavingOutRAWs
             )
         }
 
         return globalEnrichmentClaimQuery(
             rootIDs: rootIDs,
             limit: limit,
-            claim: claim
+            claim: claim,
+            leavingOutRAWs: leavingOutRAWs
         )
+    }
+
+    /// Leaves out the RAWs of a root whose window for them is full (`EnrichmentClaimRoom`). The
+    /// claim index orders by capture, so the query steps over the owed RAWs newer than the rows
+    /// it finds: 14 ms over 50,000 of them.
+    static func leavingOutRAWsSQL(_ leavesOut: Bool) -> String {
+        leavesOut ? "\n  AND best_kind IS NOT '\(MediaKind.raw.rawValue)'" : ""
     }
 
     static func claimEnrichmentAssetSQL(_ claim: EnrichmentClaim) -> String {
@@ -430,7 +442,8 @@ private nonisolated func enrichmentCandidateKey(from row: Row) -> EnrichmentCand
 private nonisolated func rootEnrichmentClaimQuery(
     rootID: Int64,
     limit: Int,
-    claim: EnrichmentClaim
+    claim: EnrichmentClaim,
+    leavingOutRAWs: Bool
 ) -> SQLQuery {
     let indexName = EnrichmentClaimGateway.rootIndexName(claim)
     return SQLQuery(
@@ -438,7 +451,7 @@ private nonisolated func rootEnrichmentClaimQuery(
         SELECT library_root_id, relative_path
         FROM media_asset INDEXED BY \(indexName)
         WHERE library_root_id = ?
-          AND (\(EnrichmentClaimGateway.stalenessSQLPredicate(claim)))\(EnrichmentClaimGateway.backgroundScope(claim))
+          AND (\(EnrichmentClaimGateway.stalenessSQLPredicate(claim)))\(EnrichmentClaimGateway.backgroundScope(claim))\(EnrichmentClaimGateway.leavingOutRAWsSQL(leavingOutRAWs))
           AND enrichment_claimed IS NULL
           AND trash_path IS NULL
           AND awaiting_presence = 0
@@ -452,7 +465,8 @@ private nonisolated func rootEnrichmentClaimQuery(
 private nonisolated func globalEnrichmentClaimQuery(
     rootIDs: [Int64],
     limit: Int,
-    claim: EnrichmentClaim
+    claim: EnrichmentClaim,
+    leavingOutRAWs: Bool
 ) -> SQLQuery {
     let placeholders = sqlPlaceholders(count: rootIDs.count)
     var arguments = rootIDs.map { $0 as any DatabaseValueConvertible }
@@ -463,7 +477,7 @@ private nonisolated func globalEnrichmentClaimQuery(
         SELECT library_root_id, relative_path
         FROM media_asset INDEXED BY \(indexName)
         WHERE library_root_id IN (\(placeholders))
-          AND (\(EnrichmentClaimGateway.stalenessSQLPredicate(claim)))\(EnrichmentClaimGateway.backgroundScope(claim))
+          AND (\(EnrichmentClaimGateway.stalenessSQLPredicate(claim)))\(EnrichmentClaimGateway.backgroundScope(claim))\(EnrichmentClaimGateway.leavingOutRAWsSQL(leavingOutRAWs))
           AND enrichment_claimed IS NULL
           AND trash_path IS NULL
           AND awaiting_presence = 0
