@@ -244,6 +244,25 @@ final class TileContentStore {
         _ = merge(MediaTileDetail(libraryRootPath: identities.libraryRootPath(of: id), relativePath: identities.relativePath(of: id)), read: false)
     }
 
+    /// Paints the tile of `id`, held for the first time, with the image its photo's other file
+    /// `shown` is painted with, until its own decodes: the photo's tile changes the file it
+    /// shows, never to a placeholder in between. The stub stays unread, so the detail the
+    /// catalog returns asks for the decode as for any tile whose image is older than its key.
+    @discardableResult
+    func carryPaintedImage(from shown: MediaAssetID, to id: MediaAssetID) -> Bool {
+        guard entries[id] == nil, let painted = entries[shown]?.content, let image = painted.image else {
+            return false
+        }
+        holdUnreadDetail(for: id)
+        guard var entry = entries[id] else { return false }
+        entry.content.image = image
+        entry.content.imageDecodedKey = painted.imageDecodedKey
+        entry.imageCost = Self.byteCost(of: image)
+        imageBytes += entry.imageCost
+        entries[id] = entry
+        return true
+    }
+
     /// The ID `detail` names, in this store's table.
     private func id(of detail: MediaTileDetail) -> MediaAssetID {
         identities.id(detail.libraryRootPath, detail.relativePath)

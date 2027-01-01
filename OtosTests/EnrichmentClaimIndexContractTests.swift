@@ -15,16 +15,22 @@ import Testing
 struct EnrichmentClaimIndexContractTests {
     // Validates: ENR-022, ENR-031
     /// A card's second pass is claimed for the products, and a fixed library for its every
-    /// product, a video's faces included (ADR 0047); each walks its own pair of indexes.
-    @Test func eachClaimWalksItsOwnIndexes() async throws {
+    /// product, a video's faces included (ADR 0047); each walks its own pair of indexes, and
+    /// the same pair when it leaves out the RAWs of a root with no room for them.
+    @Test(arguments: [false, true])
+    func eachClaimWalksItsOwnIndexes(leavingOutRAWs: Bool) async throws {
         let dbQueue = try await Self.migratedDatabase()
         for (claim, root, global) in [
             (EnrichmentClaim.products, EnrichmentClaimGateway.broadRootIndexName, EnrichmentClaimGateway.broadGlobalIndexName),
             (.library, EnrichmentClaimGateway.libraryRootIndexName, EnrichmentClaimGateway.libraryGlobalIndexName),
             (.account, EnrichmentClaimGateway.accountRootIndexName, EnrichmentClaimGateway.accountGlobalIndexName),
         ] {
-            let rootQuery = try #require(EnrichmentClaimGateway.enrichmentClaimQuery(rootIDs: [1], limit: 4, claim: claim))
-            let globalQuery = try #require(EnrichmentClaimGateway.enrichmentClaimQuery(rootIDs: [1, 2], limit: 4, claim: claim))
+            let rootQuery = try #require(EnrichmentClaimGateway.enrichmentClaimQuery(
+                rootIDs: [1], limit: 4, claim: claim, leavingOutRAWs: leavingOutRAWs
+            ))
+            let globalQuery = try #require(EnrichmentClaimGateway.enrichmentClaimQuery(
+                rootIDs: [1, 2], limit: 4, claim: claim, leavingOutRAWs: leavingOutRAWs
+            ))
             let plans = try await dbQueue.read { db in
                 try (root: Self.explainPlan(db, query: rootQuery), global: Self.explainPlan(db, query: globalQuery))
             }

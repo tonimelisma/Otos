@@ -424,13 +424,20 @@ extension EnrichmentCoordinator {
     }
 
     /// Each root's claim window: its limit less the root's claimed work, queued or reading,
-    /// and its demands waiting for a slot or a retry (`EnrichmentClaimRoom`).
+    /// and its demands waiting for a slot or a retry, its RAWs to develop apart
+    /// (`EnrichmentClaimRoom`).
     var claimRoom: EnrichmentClaimRoom {
         var claimed = schedule.claimedWaitingByRoot
-        for id in readyClaims.keys {
-            claimed[id.libraryRootPath, default: 0] += 1
+        var claimedRAWs: [LibraryRootPath: Int] = [:]
+        for (id, record) in readyClaims {
+            switch record.state {
+            case let .queuedEnrichment(work) where work.developsRAW, let .enriching(work, _) where work.developsRAW:
+                claimedRAWs[id.libraryRootPath, default: 0] += 1
+            case .queuedEnrichment, .enriching:
+                claimed[id.libraryRootPath, default: 0] += 1
+            }
         }
-        return EnrichmentClaimRoom(perRoot: claimWindowLimit, claimed: claimed)
+        return EnrichmentClaimRoom(perRoot: claimWindowLimit, claimed: claimed, claimedRAWs: claimedRAWs)
     }
 
     func prioritizedEnrichmentIDs() -> [MediaAssetID] {
@@ -470,6 +477,16 @@ extension EnrichmentCoordinator {
         readyClaims.values.count {
             if case let .enriching(work, _) = $0.state {
                 work.isVideo
+            } else {
+                false
+            }
+        }
+    }
+
+    var inFlightRAWDevelopCount: Int {
+        readyClaims.values.count {
+            if case let .enriching(work, _) = $0.state {
+                work.developsRAW
             } else {
                 false
             }
@@ -614,12 +631,14 @@ extension EnrichmentCoordinator {
         for (id, var record, work) in candidates where items.count < limit {
             let candidate = EnrichmentAdmissionPolicy.Candidate(
                 isVideo: work.isVideo,
-                isOnScreen: viewport.contains(id)
+                isOnScreen: viewport.contains(id),
+                developsRAW: work.developsRAW
             )
             let snapshot = EnrichmentAdmissionPolicy.InFlightSnapshot(
                 enrichCount: enrichingCount,
                 enrichBytes: enrichingBytes,
-                videoEnrichCount: inFlightEnrichVideoCount
+                videoEnrichCount: inFlightEnrichVideoCount,
+                rawDevelopCount: inFlightRAWDevelopCount
             )
             switch admissionPolicy.canDispatchEnrichment(candidate: candidate, inFlight: snapshot) {
             case .success:
@@ -701,6 +720,7 @@ extension EnrichmentCoordinator {
             isVideo: asset.bestKind == .video,
             captureLocalTime: asset.captureLocalTime,
             isDeviceStaging: deviceRootPaths.contains(asset.id.libraryRootPath),
+            isRAW: asset.bestKind == .raw,
             scope: candidate.scope,
             purpose: candidate.purpose
         )

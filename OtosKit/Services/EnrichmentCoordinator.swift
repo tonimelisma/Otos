@@ -103,11 +103,18 @@ actor EnrichmentCoordinator: QuiescentOwner {
         let isVideo: Bool
         let captureLocalTime: CaptureLocalTime?
         let isDeviceStaging: Bool
+        /// The catalog's kind, as the claim query leaves RAWs out by (`EnrichmentClaimRoom`).
+        let isRAW: Bool
         /// What this enrichment reads and produces, as the Store's claim decided it.
         let scope: EnrichmentScope
         /// What the row's work gives the user, as the Store filed it at the claim: the
         /// Activity kind its completion counts toward.
         let purpose: EnrichmentPurpose
+
+        /// Whether the work takes a turn on the render lane, which develops one RAW at a time.
+        var developsRAW: Bool {
+            isRAW && scope.contains(.rendering)
+        }
     }
 
     /// What a background claim that found nothing was asked at.

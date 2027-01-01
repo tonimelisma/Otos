@@ -79,6 +79,12 @@ copies from a card (ADR 0008), and a RAW's rendering left Otos only as a hand-of
   develop holds, under the pressure an import's enrichment already makes. Run behind an import's
   enrichment in arrival order, the first conversions of a 280-RAW import waited 51–74 s for
   their turn against 6–25 s of develop.
+- **Its thumbnail**: the conversion is the file its photo shows from the moment it lands, so it
+  lands with a copy of the thumbnail the photo has, the RAW's or else the camera's file's, as an
+  imported copy takes its source's (ADR 0009). It is unstamped, so the conversion's own rendering
+  stays owed and replaces it. Landed without one, each photo of a 36-RAW import turned gray as it
+  was converted. Rejected: drawing one from the new file before it lands, which decodes a
+  full-size still to show the picture the photo already has.
 - **Imports** decide only about files they brought. Copies are finished first. A run that deletes
   from its card waits, and a photo that could not be converted, or was not reached, keeps its files
   on the card too. What was let go is remembered with its card path, size and date, and is not

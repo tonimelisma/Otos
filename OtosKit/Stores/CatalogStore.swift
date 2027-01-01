@@ -4121,46 +4121,107 @@ extension CatalogStore {
     }
 
     /// Writes the row of a conversion just published, whole: its file, its metadata, and what
-    /// it takes from its RAW, so the first publication that shows it shows one photo.
+    /// it takes from its RAW, so the first publication that shows it shows one photo. It is the
+    /// file its photo shows from then on, so it lands with the thumbnail the photo has now: the
+    /// RAW's, drawn with the recipe the conversion was, or else the camera's. Unstamped, as an
+    /// import's (`settleImportedAsset`), so its own rendering stays owed.
     func landRawConversion(_ landed: LandedRawConversion, under lease: RootNamespaceMutationLease) async throws {
         let root = landed.shot.raw.libraryRootPath
         guard ownsNamespaceMutationLease(lease), let rootID = roots[root]?.rowID else {
             throw CatalogStoreError.catalogUnavailable
         }
         let recipeJSON = try Self.editRecipeJSON(landed.recipe)
+        let shown = try await reader(for: backgroundReads.lane).readFreeingConnection { db in
+            try ([landed.shot.raw] + landed.shot.camera).lazy.compactMap { file in
+                try String.fetchOne(
+                    db,
+                    sql: "SELECT thumbnail_path FROM media_asset WHERE \(AssetKey.exactText())",
+                    arguments: AssetKey(rootID: rootID, path: file.relativePath).arguments
+                )
+            }.first
+        }
+        let conversionID = MediaAssetID(libraryRootPath: root, relativePath: landed.file.relativePath)
+        let thumbnail = shown.flatMap { stageThumbnailCopy($0, for: conversionID) }
         recordIndependentNamespaceMutation(root: root, scope: .file(landed.file.relativePath), fileAction: .upsert)
         let photos = PhotoFilesSQL.Photos(rootPaths: roots.pathsByRowID, pairing: rawPairing)
-        let upsert = try await database().write { db in
-            let upsert = try Self.upsertScannedFile(
-                landed.file,
-                libraryRootPath: root,
-                libraryRootID: rootID,
-                capabilities: Self.storedCapabilities(rootRowID: rootID, db: db),
-                db: db
-            )
-            try Self.writeConversionMetadata(landed, libraryRootID: rootID, db: db)
-            try RawVersionSQL.adoptConversion(
-                AssetKey(rootID: rootID, path: landed.file.relativePath),
-                of: AssetKey(rootID: rootID, path: landed.shot.raw.relativePath),
-                camera: landed.shot.camera.map { AssetKey(rootID: rootID, path: $0.relativePath) },
-                recipeJSON: recipeJSON,
-                db: db
-            )
-            // Developed whole, so it takes its photo's framing as any file of it does (ADR 0095).
-            let conversion = AssetKey(rootID: rootID, path: landed.file.relativePath)
-            _ = try PhotoFramingSQL.settle(
-                PhotoFilesSQL.photos(of: PhotoFilesSQL.files([conversion], db: db), in: photos, db: db), joining: [conversion], db: db
-            )
-            return upsert
+        let derivedFolder = derivedFolder
+        let upsert: ScannedFileUpsert
+        let hasThumbnail: Bool
+        do {
+            (upsert, hasThumbnail) = try await database().write { db in
+                let upsert = try Self.upsertScannedFile(
+                    landed.file,
+                    libraryRootPath: root,
+                    libraryRootID: rootID,
+                    capabilities: Self.storedCapabilities(rootRowID: rootID, db: db),
+                    db: db
+                )
+                try Self.writeConversionMetadata(landed, libraryRootID: rootID, db: db)
+                let thumbnailPath = thumbnail.flatMap { Self.promoteCarriedThumbnail($0, in: derivedFolder, db: db) }
+                if let thumbnailPath {
+                    try Self.writeProvisionalThumbnail(thumbnailPath, row: (rootID, landed.file.relativePath), db: db)
+                }
+                try RawVersionSQL.adoptConversion(
+                    AssetKey(rootID: rootID, path: landed.file.relativePath),
+                    of: AssetKey(rootID: rootID, path: landed.shot.raw.relativePath),
+                    camera: landed.shot.camera.map { AssetKey(rootID: rootID, path: $0.relativePath) },
+                    recipeJSON: recipeJSON,
+                    db: db
+                )
+                // Developed whole, so it takes its photo's framing as any file of it does (ADR 0095).
+                let conversion = AssetKey(rootID: rootID, path: landed.file.relativePath)
+                _ = try PhotoFramingSQL.settle(
+                    PhotoFilesSQL.photos(of: PhotoFilesSQL.files([conversion], db: db), in: photos, db: db), joining: [conversion], db: db
+                )
+                return (upsert, thumbnailPath != nil)
+            }
+        } catch {
+            discardStagedImages([thumbnail].compactMap(\.self))
+            throw error
         }
-        let conversion = MediaAssetID(libraryRootPath: root, relativePath: landed.file.relativePath)
-        localBytesAwaitingProducts.append(conversion)
+        OtosLog.catalog.noticeOperation("rawVersions.land", phase: "finish", fields: [
+            "name": landed.file.relativePath.fileName,
+            // `none`: no file of the photo had one. `failed`: one had, and it could not be carried.
+            "thumbnail": hasThumbnail ? "carried" : shown == nil ? "none" : "failed",
+        ])
+        localBytesAwaitingProducts.append(conversionID)
         _ = bumpNamespaceRevision(for: root)
         notifyCatalogChanged(.changed(
             CatalogChangedFacts.settledImport.union(upsert.facts).union(.faces),
-            rows: upsert == .moved ? .unnamed : .rows([conversion, landed.shot.raw])
+            rows: upsert == .moved ? .unnamed : .rows([conversionID, landed.shot.raw])
         ))
         requestReconcile()
+    }
+
+    /// Promotes a conversion's carried thumbnail in the write that names it; nil, and logged, when
+    /// it cannot be: the conversion lands without it, and its rendering makes its thumbnail.
+    private static func promoteCarriedThumbnail(_ staged: StagedDerivedImage, in folder: DerivedFolder?, db: Database) -> String? {
+        guard let folder else { return nil }
+        do {
+            return try folder.promote(staged, db: db)
+        } catch {
+            ThumbnailStore.discard(staged, in: folder.directory)
+            OtosLog.thumbnails.errorOperation("rawVersions.land", phase: "thumbnailPromotionFailed", fields: [
+                "file": staged.finalRelativePath, "error": String(describing: error),
+            ])
+            return nil
+        }
+    }
+
+    /// Stages a copy of the stored thumbnail `name` under `id`'s name; nil, and logged, when it
+    /// cannot be copied.
+    private func stageThumbnailCopy(_ name: String, for id: MediaAssetID) -> StagedDerivedImage? {
+        guard let thumbnailDirectory else { return nil }
+        do {
+            return try ThumbnailStore.stageCopy(
+                sourceRelativeName: name, destinationRelativeName: ThumbnailStore.relativeName(for: id), in: thumbnailDirectory
+            )
+        } catch {
+            OtosLog.thumbnails.errorOperation("rawVersions.land", phase: "thumbnailCopyFailed", fields: [
+                "name": id.relativePath.fileName, "error": String(describing: error),
+            ])
+            return nil
+        }
     }
 
     /// Meets `wish`: hides `letGo` behind its Move to Trash, with the person's choice and tags
@@ -5003,8 +5064,12 @@ extension CatalogStore {
         // account row's metadata read in ranges, which renders nothing, and the tiers claim an
         // account's rows for metadata alone, so the copy would otherwise never be rendered.
         // A claim of the connected cards and cameras alone leaves them for the next one.
-        let landed = room.reach == nil ? Array(localBytesAwaitingProducts.prefix(limit)) : []
-        localBytesAwaitingProducts.removeFirst(landed.count)
+        // So does a RAW whose root has no room for one: it would wait for the render lane.
+        let landed = room.reach == nil ? Array(localBytesAwaitingProducts.lazy.filter {
+            room.roomForRAWs(of: $0.libraryRootPath) > 0 || !ImageRenderer.isRAW($0.fileURL)
+        }.prefix(limit)) : []
+        let offered = Set(landed)
+        localBytesAwaitingProducts.removeAll { offered.contains($0) }
         let landedAnswer = try await priorityEnrichmentCandidates(
             ids: landed, limit: landed.count, videoFaces: videoFaces, bytesAreLocal: true
         )
@@ -5219,24 +5284,42 @@ extension CatalogStore {
         let (libraryRootIDs, accountRootIDs, metadataFirstRootIDs) = roots.enrichableRootIDsByFirstClaim()
         let cardRootIDs = roots.enrichableCardRootIDs()
         let roomByRootID = roots.pathsByRowID.mapValues { room.room(for: $0) }
+        let rawRoomByRootID = roots.pathsByRowID.mapValues { room.roomForRAWs(of: $0) }
         let dbWriter = try database()
         let timedStoredAssets = try await timedWrite(dbWriter) { db in
             var storedAssets: [(asset: StoredAsset, claim: EnrichmentClaim)] = []
             // Each root is claimed only into its own room, so a root whose claims wait on
             // transfers never takes another's (`EnrichmentClaimRoom`).
             var claimedByRootID: [Int64: Int] = [:]
+            var claimedRAWsByRootID: [Int64: Int] = [:]
             func take(rootID: Int64, upTo wanted: Int, under claim: EnrichmentClaim) throws {
-                let rootRoom = roomByRootID[rootID, default: 0] - claimedByRootID[rootID, default: 0]
-                let count = min(wanted, limit - storedAssets.count, rootRoom)
-                guard count > 0 else { return }
-                let claimed = try EnrichmentClaimGateway.fetchStoredAssetsNeedingEnrichment(
-                    rootIDs: [rootID],
-                    limit: count,
-                    claim: claim,
-                    db: db
-                )
-                claimedByRootID[rootID, default: 0] += claimed.count
-                storedAssets.append(contentsOf: claimed.map { (asset: $0, claim: claim) })
+                var left = wanted
+                while true {
+                    let rootRoom = roomByRootID[rootID, default: 0] - claimedByRootID[rootID, default: 0]
+                    // A claim that renders asks for no more rows than the root has room for RAWs,
+                    // as each may be one; once it has none, for the rows that are not RAWs.
+                    let rawRoom = rawRoomByRootID[rootID, default: 0] - claimedRAWsByRootID[rootID, default: 0]
+                    let leavesOutRAWs = claim.renders && rawRoom <= 0
+                    var count = min(left, limit - storedAssets.count, rootRoom)
+                    if claim.renders, !leavesOutRAWs {
+                        count = min(count, rawRoom)
+                    }
+                    guard count > 0 else { return }
+                    let claimed = try EnrichmentClaimGateway.fetchStoredAssetsNeedingEnrichment(
+                        rootIDs: [rootID],
+                        limit: count,
+                        claim: claim,
+                        leavingOutRAWs: leavesOutRAWs,
+                        db: db
+                    )
+                    claimedByRootID[rootID, default: 0] += claimed.count
+                    if claim.renders {
+                        claimedRAWsByRootID[rootID, default: 0] += claimed.count { $0.bestKind == .raw }
+                    }
+                    storedAssets.append(contentsOf: claimed.map { (asset: $0, claim: claim) })
+                    left -= claimed.count
+                    guard claimed.count == count else { return }
+                }
             }
             // The fallback spans roots of mixed kinds (ADR 0018): a fixed library's rows are
             // claimed for every product they owe at once (`EnrichmentClaim.library`), an Immich

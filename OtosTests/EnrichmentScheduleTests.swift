@@ -24,6 +24,9 @@ struct EnrichmentScheduleTests {
         #expect(!EnrichmentClaimRoom(perRoot: 32, claimed: [root: 32]).opensARootFull(in: asked))
         #expect(!EnrichmentClaimRoom(perRoot: 32, claimed: [root: 32, card: 9]).opensARootFull(in: asked))
         #expect(EnrichmentClaimRoom(perRoot: 32, claimed: [root: 31, card: 4]).opensARootFull(in: asked))
+        let askedForNoRAW = EnrichmentClaimRoom(perRoot: 32, claimed: [:], claimedRAWs: [root: 32])
+        #expect(!EnrichmentClaimRoom(perRoot: 32, claimed: [root: 1], claimedRAWs: [root: 32]).opensARootFull(in: askedForNoRAW))
+        #expect(EnrichmentClaimRoom(perRoot: 32, claimed: [:], claimedRAWs: [root: 31]).opensARootFull(in: askedForNoRAW))
     }
 
     private func work(

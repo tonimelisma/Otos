@@ -200,6 +200,27 @@ struct CatalogStoreEnrichmentClaimTests {
 
         #expect(claims.map(\.asset.id.libraryRootPath) == [older, older])
     }
+
+    // Validates: ENR-009
+    /// ENR-009: RAWs to develop fill a window of their own, so a library whose RAWs wait is
+    /// still claimed for its other photos, and for no RAW more than that window holds.
+    @Test(arguments: [(claimedRAWs: 0, offered: ["a0.dng", "a1.dng", "z.jpg"]), (claimedRAWs: 2, offered: ["z.jpg"])])
+    func rawsToDevelopFillOnlyTheirOwnWindow(claimedRAWs: Int, offered: [String]) async throws {
+        let folder = try makeTestDirectory().appending(path: "Pictures", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let raws = (0 ..< 4).map { ("a\($0).dng", Int64(100), "com.adobe.raw-image") }
+        let store = makeTestStore(location: .inMemory, scanner: fixedScanner(raws + [("z.jpg", 100, "public.jpeg")]))
+        try await store.start(scansSavedLibraries: false)
+        try await store.addLibrary(url: folder)
+        _ = try await waitForCatalogStoreState(store) { !$0.isScanning && $0.testAssets.count == 5 }
+        let root = try CatalogPath.normalizedDirectoryPath(for: folder)
+
+        // Three of the limit's eight rows at most: the window's two RAWs, and the photo.
+        let room = EnrichmentClaimRoom(perRoot: 3, claimed: [:], claimedRAWs: [root: claimedRAWs + 1])
+        let claims = try await store.enrichmentCandidates(limit: 8, room: room, videoFaces: .admitted)
+
+        #expect(claims.map(\.asset.id.relativePath.rawValue) == offered)
+    }
 }
 
 private struct EnrichmentClaimScanFixture {

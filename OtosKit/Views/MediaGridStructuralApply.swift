@@ -209,6 +209,7 @@ extension MediaGridViewController {
         // A collection view outside a window has nothing on screen to move, so it reloads.
         let batchUpdates = collectionView.window == nil ? nil : built.batchUpdates
         let motionsInFlightAtCommit = motionsInFlight
+        carryPaintedImages(into: grid.stacks)
         if batchUpdates?.isEmpty == true {
             // The new structure is the one on screen: nothing to reload, move or lay out.
             structure = built.structure
@@ -259,6 +260,23 @@ extension MediaGridViewController {
             )
         )
         completeStructuralApply(context, operation: operation, stallMonitor: stallMonitor)
+    }
+
+    /// Before the apply: a visible tile whose photo is about to show another of its files (a RAW's
+    /// conversion landed, the person switched files) hands that file's tile its image. Only
+    /// within one photo: a burst that collapses shows another frame, whose picture this is not.
+    private func carryPaintedImages(into stacks: CatalogGridStacks) {
+        var carried = 0
+        for id in visibleAssetIDs() {
+            guard let shown = stacks.shownForHiddenMember[id],
+                  stacks.photo(shownBy: shown)?.members.contains(id) == true,
+                  tileContents.carryPaintedImage(from: id, to: shown)
+            else { continue }
+            carried += 1
+        }
+        if carried > 0 {
+            OtosLog.ui.debugOperation("ui.mediaGrid.shownFile", phase: "carried", fields: ["tiles": "\(carried)"])
+        }
     }
 
     /// An animated apply keeps its true-diff path but runs with a zero duration when the

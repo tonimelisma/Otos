@@ -126,6 +126,40 @@ struct EnrichmentCoordinatorTests {
         await coordinator.shutdown()
     }
 
+    // Validates: ENR-009
+    /// RAWs wait for the one render lane behind an import's conversions: they take three of the
+    /// eight workers, on screen or not, and a photo claimed after them is enriched meanwhile.
+    @Test(arguments: [false, true])
+    func rawsWaitingForTheirDevelopLeaveWorkersForOtherPhotos(onScreen: Bool) async throws {
+        let root = try makeTestDirectory().appending(path: "Pics", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let raws = (0 ..< 10).map { ("a\($0).dng", Int64(100), "com.adobe.raw-image") }
+        let store = makeTestStore(location: .inMemory, scanner: fixedScanner(raws + [("z.jpg", 100, "public.jpeg")]))
+        try await store.start(scansSavedLibraries: false)
+        try await store.addLibrary(url: root)
+        let scanned = try await waitForCatalogStoreState(store) { !$0.isScanning && $0.testAssets.count == 11 }
+
+        let blocker = CountingBlockingEnrichment()
+        let coordinator = EnrichmentCoordinator(
+            store: store,
+            enricher: blocker.enricher(),
+            materialize: { _ in .testMaterialized },
+            originalStatus: { _ in .materialized },
+            claimBatchSize: 8
+        )
+        if onScreen {
+            await coordinator.updateViewport(scanned.testAssets.map(\.id).filter { $0.relativePath.fileExtension == "dng" })
+        }
+        await coordinator.start()
+        await blocker.waitForStartedCount(4)
+
+        let started = await blocker.startedRelativePaths()
+        #expect(started.filter { $0.hasSuffix(".dng") }.count == 3)
+        #expect(started.contains("z.jpg"))
+        await blocker.release()
+        await coordinator.shutdown()
+    }
+
     // Validates: ENR-011, ENR-016
     /// A card's RAW waits its turn on the render lane, which conversions go ahead of, when the
     /// card is ejected. The drain takes it off the lane rather than waiting its turn out, and a
@@ -885,6 +919,7 @@ struct EnrichmentCoordinatorTests {
                 isVideo: false,
                 captureLocalTime: nil,
                 isDeviceStaging: true,
+                isRAW: true,
                 scope: .metadata,
                 purpose: .info
             )
@@ -906,7 +941,7 @@ struct EnrichmentCoordinatorTests {
             let id = MediaAssetID(libraryRootPath: rootPath, relativePath: MediaRelativePath(rawValue: "a.arw"))
             let work = EnrichmentCoordinator.EnrichWork(
                 id: id, url: id.fileURL, sourceSize: 1024, sourceMTimeSeconds: nil,
-                isVideo: false, captureLocalTime: nil, isDeviceStaging: true, scope: .metadata,
+                isVideo: false, captureLocalTime: nil, isDeviceStaging: true, isRAW: true, scope: .metadata,
                 purpose: .info
             )
 

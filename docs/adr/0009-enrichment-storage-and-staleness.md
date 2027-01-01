@@ -539,6 +539,20 @@ Rejected with the walk cursor (`docs/research/2026-11-16-plan-0116-due-diligence
    workers for the oldest held row, which idles them while the longest render finishes; and a
    larger budget, which only moves the size that starves.
 
+   **RAWs to develop take at most three workers, and a claim window of their own**
+   (`EnrichmentAdmissionPolicy.rawDevelopCap`, `EnrichmentClaimRoom.claimedRAWs`). The render
+   lane develops one RAW at a time and puts every RAW being converted first (ADR 0089), so a
+   worker given a RAW holds it until the lane comes round. Importing 36 RAWs with conversion
+   (2026-12-31), eight RAWs waited 82–95 s each in the eight workers, nothing else finished for
+   over three minutes, and every conversion that landed stayed without a thumbnail, though one
+   takes 0.3 s. Three keep the lane fed, one developing while two read their bytes and Auto. The
+   cap holds on screen too: a fourth RAW would only wait elsewhere. Claimed into the root's own
+   window, 32 waiting RAWs would keep every other row of the library from being claimed, so they
+   fill a second window, and once it is full the claim steps over RAWs in the same index (14 ms
+   over 50,000 generated ones). Rejected: a lane that runs more develops at once, which would
+   multiply the memory a develop holds (ADR 0089); and more workers, which the next import's
+   RAWs fill.
+
    **Each root has a claim window of its own** (`EnrichmentClaimRoom`). A claimed row
    whose download cannot start keeps its claim and its place in its root's window (the
    held state below), so a window shared by every root fills with the root that waits longest.
