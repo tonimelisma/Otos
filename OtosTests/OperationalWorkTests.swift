@@ -70,6 +70,42 @@ struct OperationalWorkTests {
     }
 
     // Validates: APP-097
+    /// A click held on a card that cannot be planned waits for the user, not for work: it
+    /// must not keep an update from installing for as long as the card is attached.
+    @Test func aClickWhosePlanFailedHoldsNothing() async throws {
+        let cardURL = try makeTestDirectory().appending(path: "Card", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: cardURL, withIntermediateDirectories: true)
+        try Data(repeating: 7, count: 1024).write(to: cardURL.appending(path: "f.jpg"))
+        let store = makeTestStore(location: .inMemory, scanCadence: .milliseconds(10))
+        try await store.start(scansSavedLibraries: false)
+        try await store.attachRemovableVolume(
+            mountURL: cardURL,
+            identity: .volume(uuid: "no-library"),
+            displayName: "Card",
+            isEjectable: true,
+            capabilities: .unknown
+        )
+        let cardPath = try CatalogPath.normalizedDirectoryPath(for: cardURL)
+        let coordinator = MediaOperationCoordinator(
+            store: store,
+            preferencesDomain: PreferencesDomain.suite(UUID().uuidString),
+            volumeCapacity: ampleVolumeCapacity,
+            makeExecutor: { _ in ControlledImportExecutor(control: ControlledExecutionControl()) }
+        )
+        await coordinator.start()
+        await coordinator.queueImport(for: cardPath)
+        try await waitForCoordinatorQuiescence(coordinator)
+        let state = try #require(await coordinator.currentPresentations().first { $0.sourcePath == cardPath }?.state)
+        guard case .planningFailed = state else {
+            Issue.record("expected a failed plan with no library to import into, got \(state)")
+            return
+        }
+        #expect(!workIsInFlight(store))
+        await coordinator.shutdown()
+        await store.shutdown()
+    }
+
+    // Validates: APP-097
     @Test func anEjectIsInFlightFromTheRequestToItsOutcome() async throws {
         let store = makeTestStore(location: .inMemory)
         try await store.start(scansSavedLibraries: false)

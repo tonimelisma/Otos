@@ -471,13 +471,15 @@ nonisolated struct ImportSessionMachine {
     }
 
     /// Whether any import the user asked for has not ended: a click held until its plan is
-    /// ready, a run, or a run whose card went away and that is still settling.
+    /// ready, a run, or a run whose card went away and that is still settling. A click whose
+    /// plan failed, or that this Mac cannot run, waits for the user and is not in flight.
     var hasImportInFlight: Bool {
         !draining.isEmpty || sessions.values.contains { session in
-            if case .executing = session.phase {
-                return true
+            switch session.phase {
+            case .executing: true
+            case .planningFailed, .executionUnavailable: false
+            case .inventory, .waitingForMetadata, .building, .ready: session.importRequested
             }
-            return session.importRequested
         }
     }
 

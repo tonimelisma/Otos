@@ -1546,7 +1546,7 @@ Validates tag sits on a test that can fail.
 
 - **APP-097** The installed app shall update itself (ADR 0059): only the product identity `net.melisma.Otos`, carrying Otos's EdDSA update key, outside a test host, starts Sparkle. [verified]
   - Sparkle shall check the feed every hour, download a newer build in the background without asking, and install it only once no import, reorganization, eject or export is in flight (`OperationalWork`), asked again as the install runs.
-  - An import shall count as in flight from when it is queued until its run has ended and its card is handed to the eject, an eject and a reorganization from the request to their outcome, and an export until its last file is written; a file's or component's journal row counts as well.
+  - An import shall count as in flight from when it is queued until its run has ended and its card is handed to the eject, but not while its plan has failed and it waits for the user, an eject and a reorganization from the request to their outcome, and an export until its last file is written; a file's or component's journal row counts as well.
   - When Otos quits before then, it shall install the update as Otos quits.
   - App ▸ Check for Updates… shall be offered only by a build that updates itself, and always answer when chosen.
   - When chosen, Check for Updates… shall run Sparkle's check, which shows what it finds.
