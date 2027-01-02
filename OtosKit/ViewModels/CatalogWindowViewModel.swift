@@ -84,7 +84,12 @@ final class CatalogWindowViewModel {
     private(set) var searchLanguageChoices: [SearchLanguageChoice] = []
     /// Bumped by Edit ▸ Find; the window focuses its search field on each change.
     private(set) var searchFocusRequest: UInt64 = 0
-    private(set) var ejectingSourceIdentities: Set<DeviceIdentity> = []
+    private(set) var ejectingSourceIdentities: Set<DeviceIdentity> = [] {
+        didSet {
+            catalogStore.operationalWork.report(.eject, inFlight: !ejectingSourceIdentities.isEmpty, cause: "ejectingSources")
+        }
+    }
+
     var ejectAlertMessage: String?
     /// A removal that waits for the library to be free, shown once as an alert in Settings.
     var libraryRemovalNotice: LibraryRemovalNotice?

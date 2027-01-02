@@ -895,6 +895,9 @@ actor CatalogStore {
     /// folder another build owns (ADR 0046). `nonisolated` because it is immutable: the
     /// camera monitor, the sweeps and the import's release read it synchronously.
     nonisolated let stagingContainers: StagingContainers
+    /// The jobs an update must not interrupt (`OperationalWork`). The Store reports its
+    /// journals there; the import coordinator and the window report their own.
+    nonisolated let operationalWork = OperationalWork()
     private let scanner: CatalogScanner
     private let filesystemWatcher: CatalogFilesystemWatcher
     /// How often a running scan flushes what it has found: at most once a second. A rate
@@ -968,11 +971,6 @@ actor CatalogStore {
     /// it lives as long as the undo stack that names the batch.
     private var carriedWorkByBatch: [MediaTrashBatchID: [DuplicateCarryRecord]] = [:]
     private var changeContinuations: [UUID: AsyncStream<CatalogStoreChange>.Continuation] = [:]
-    /// Whether an import or a reorganization is in flight, as the journals say
-    /// (`CatalogStoreOperationalWork.swift`): nil until the open has read it. Set only in the
-    /// steps that commit a journal write, from that write's own transaction.
-    var operationalWork: Bool?
-    var operationalWorkContinuations: [UUID: AsyncStream<Bool>.Continuation] = [:]
     private var planningChangeContinuations: [UUID: AsyncStream<RootPlanningChange>.Continuation] = [:]
     private var changeDeliveries: [UUID: DeliveryCount] = [:]
     private var planningChangeDeliveries: [UUID: DeliveryCount] = [:]

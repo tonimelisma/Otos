@@ -21,7 +21,7 @@ catalog would also give one database two `CatalogStore` owners.
 - The installed app's catalog is never locked out by a dev build's newer schema (ENR-004), and
   one catalog has one `CatalogStore` owner.
 - The window's hot paths run optimized.
-- Installing never interrupts an import or a reorganization.
+- Installing never interrupts an import, a reorganization, an eject or an export.
 
 ## Considered options
 
@@ -109,9 +109,9 @@ catalog would also give one database two `CatalogStore` owners.
 - **Logs persist.** `Config/Otos-Info.plist` carries an `OSLogPreferences` profile
   (`man 5 os_log`) enabling and persisting `.debug` and above for the subsystem.
 - **Installing never interrupts work.** While an import or a reorganization is in flight
-  (ADR 0020's busy predicate), nothing replaces the running app: `script/install.sh` stops
-  and reports `phase=pending`, and a Sparkle update is held in the app until the catalog's
-  journals say none is (ADR 0059). Otherwise the app is quit normally, never killed, its
+  (ADR 0020's busy predicate), `script/install.sh` stops and reports `phase=pending`; a
+  Sparkle update is held in the app until no import, reorganization, eject or export is
+  (`OperationalWork`, ADR 0059). Otherwise the app is quit normally, never killed, its
   bundle replaced, and it is opened again.
 - **One bundle carries the product identity.** The install moves the built
   bundle into `/Applications` rather than copying it, and unregisters every other

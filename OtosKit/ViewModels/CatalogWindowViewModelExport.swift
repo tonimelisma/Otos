@@ -117,6 +117,7 @@ extension CatalogWindowViewModel {
         exportSheet = nil
         exportRequested &+= 1
         submittedExportCount += 1
+        reportExportWork()
         exportContinuation.yield(ExportRequest(
             ids: sheet.ids, settings: exportSettings, folder: folder, generation: exportRequested
         ))
@@ -144,6 +145,11 @@ extension CatalogWindowViewModel {
     /// True once every submitted export has finished, stopped or been cancelled.
     var hasSettledExports: Bool {
         handledExportCount == submittedExportCount
+    }
+
+    /// An export cut short leaves files unwritten and says nothing, so an update waits for it.
+    private func reportExportWork() {
+        catalogStore.operationalWork.report(.export, inFlight: !hasSettledExports, cause: "exports")
     }
 
     func dismissExportReport() {
@@ -279,6 +285,7 @@ extension CatalogWindowViewModel {
     /// Applies a request's result, synchronously, on the identity it started for.
     private func finishExport(_ request: ExportRequest, work: ExportWork, result: ExportResult) {
         handledExportCount += 1
+        reportExportWork()
         if exportWork?.generation == work.generation {
             exportWork = nil
         }

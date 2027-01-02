@@ -161,15 +161,21 @@ Where the feed is served:
    (`SPUUpdater.checkForUpdates` returns at `sessionInProgress`, Sparkle 2.10.1), and its
    session stays open for as long as Otos holds a downloaded update (decision 5). So while Otos
    holds one, the item says which version waits and why (`Otos 1.0.9 Is Ready to Install`:
-   it installs when the import or library reorganization in progress finishes, or at once if
+   it installs when the import, export, eject or library reorganization in progress finishes, or at once if
    the user quits); while Sparkle's own check or download runs, the item is disabled, following
    Sparkle's `canCheckForUpdates`, so choosing it never appears to do nothing.
 5. **Installing never interrupts work.** Sparkle hands the downloaded update's install to
-   `UpdateInstallGate`, which holds it while an import or a reorganization is in flight and
-   runs it once none is: Sparkle quits Otos, replaces it and opens it again. The Store owns
-   that fact (`CatalogStore.operationalWorkChanges`): every journal write commits through
-   `writeJournal`, which reads the answer inside the same transaction, so the gate waits on
-   the Store's report, never on time (ADR 0033). The install runs from the main run loop's
+   `UpdateInstallGate`, which holds it while an import, a reorganization, an eject or an
+   export is in flight and runs it once none is: Sparkle quits Otos, replaces it and opens it
+   again. These are the jobs a relaunch does not finish as the user asked; Move to Trash and
+   RAW versions resume by themselves and hold nothing. `OperationalWork` keeps which are in
+   flight, each reported by its one owner from the user's request to its outcome, so the gate
+   waits on facts, never on time (ADR 0033), and asks again as the install runs. The catalog's
+   journals are one of the reports, not the answer: they hold one row per file or component,
+   for crash recovery, and are empty between two files and after the last one, while the run
+   still verifies, erases and ejects the card. On 2027-01-01 a gate that read only the
+   journals restarted Otos in that moment: the import looked crashed and its card was never
+   ejected. The install runs from the main run loop's
    own callback, never inside a main-queue job, because quitting can wait on a reply that
    arrives as one. A quit before then installs the update as Otos quits, Sparkle's default.
 6. **CI builds and publishes every `main` commit CI passed that changes the app.**
