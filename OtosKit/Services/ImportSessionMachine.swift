@@ -470,6 +470,19 @@ nonisolated struct ImportSessionMachine {
         return destinationBySource[source]
     }
 
+    /// Whether any import the user asked for has not ended: a click held until its plan is
+    /// ready, a run, or a run whose card went away and that is still settling. A click whose
+    /// plan failed, or that this Mac cannot run, waits for the user and is not in flight.
+    var hasImportInFlight: Bool {
+        !draining.isEmpty || sessions.values.contains { session in
+            switch session.phase {
+            case .executing: true
+            case .planningFailed, .executionUnavailable: false
+            case .inventory, .waitingForMetadata, .building, .ready: session.importRequested
+            }
+        }
+    }
+
     /// The batch a session is executing, if it is.
     func executingBatch(for source: LibraryRootPath) -> ImportBatchID? {
         guard case let .executing(context) = sessions[source]?.phase else {

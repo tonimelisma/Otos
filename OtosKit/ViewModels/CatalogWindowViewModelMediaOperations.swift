@@ -372,11 +372,14 @@ extension CatalogWindowViewModel {
         }
         reorganizationConfirmation = nil
         let runner = reorganizationRunner()
+        let work = catalogStore.operationalWork
+        work.report(.reorganizationRun, inFlight: true, cause: "confirmed")
         reorganizationTask = Task { [weak self] in
             let outcome = await runner.run(
                 libraryRoot: confirmation.libraryRoot,
                 confirmedRevision: confirmation.rootRevision
             )
+            work.report(.reorganizationRun, inFlight: false, cause: "outcome")
             guard let self else { return }
             reorganizationTask = nil
             presentReorganizationOutcome(outcome)

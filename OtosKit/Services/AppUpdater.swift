@@ -10,9 +10,10 @@ import OSLog
 /// with Otos's own EdDSA update key, and publishes it with Sparkle's feed on GitHub Releases
 /// (`script/release.sh`). Sparkle checks the feed every hour (`SUScheduledCheckInterval`, its
 /// shortest), downloads a newer build in the background without showing anything, and hands
-/// the install to `UpdateInstallGate`, which holds it while an import or a reorganization is
-/// in flight. App ▸ Check for Updates… always answers: Sparkle's check, the version Otos holds
-/// and why, or disabled while Sparkle's own session runs (`CheckAnswer`).
+/// the install to `UpdateInstallGate`, which holds it while an import, a reorganization, an
+/// eject or an export is in flight. App ▸ Check for Updates… always answers: Sparkle's check,
+/// the version Otos holds and why, or disabled while Sparkle's own session runs
+/// (`CheckAnswer`).
 ///
 /// Only the installed app updates: the product identity `net.melisma.Otos`, a build that
 /// carries the update key, and never a test run. A dev build (`net.melisma.Otos.dev`) would
@@ -42,7 +43,7 @@ final class AppUpdater {
     private var sparkleCanCheck = false
 
     init(store: CatalogStore, bundle: Bundle = .main, environment: [String: String] = ProcessInfo.processInfo.environment) {
-        delegate = AppUpdaterDelegate(gate: UpdateInstallGate { await store.operationalWorkChanges() })
+        delegate = AppUpdaterDelegate(gate: UpdateInstallGate(work: store.operationalWork))
         let updates = Self.updatesItself(
             bundleIdentifier: bundle.bundleIdentifier,
             publicKey: bundle.object(forInfoDictionaryKey: "SUPublicEDKey") as? String,
@@ -115,8 +116,8 @@ final class AppUpdater {
 
     /// The alert's message: what holds the install, and what the user can do.
     nonisolated static let heldMessage = """
-    Otos will restart to install it when the import or library reorganization in progress \
-    finishes. To install it now, quit Otos.
+    Otos will restart to install it when the import, export, eject or library reorganization \
+    in progress finishes. To install it now, quit Otos.
     """
 }
 

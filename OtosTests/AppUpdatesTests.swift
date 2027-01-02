@@ -4,7 +4,7 @@ import Synchronization
 import Testing
 
 /// APP-097: the installed app updates itself, and an update never replaces the running app
-/// while an import or a reorganization is in flight (ADR 0059, ADR 0030).
+/// while an import, a reorganization, an eject or an export is in flight (ADR 0059, ADR 0030).
 @Suite(.testScope)
 @MainActor
 struct AppUpdatesTests {
@@ -26,22 +26,49 @@ struct AppUpdatesTests {
     // Validates: APP-097
     /// A downloaded update waits while work is in flight and installs once, when none is.
     @Test func anInstallWaitsForTheWorkInFlightAndRunsOnce() async throws {
-        let (answers, report) = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        let gate = UpdateInstallGate { answers }
+        let work = OperationalWork()
+        let gate = UpdateInstallGate(work: work)
         let installs = Counter()
 
-        report.yield(true)
+        work.report(.journal, inFlight: false)
+        work.report(.importRun, inFlight: true)
         gate.hold({ installs.add() }, version: "100")
         gate.hold({ installs.add() }, version: "101")
         #expect(gate.isHolding)
-        #expect(installs.value == 0, "held while an import or a reorganization is in flight")
+        #expect(installs.value == 0, "held while work is in flight")
 
         #expect(gate.heldVersion == "101", "the version held is the newest handed over")
 
-        report.yield(false)
+        work.report(.importRun, inFlight: false)
         try await waitUntil { !gate.isHolding }
         #expect(installs.value == 1, "the newest held install, once")
         #expect(gate.heldVersion == nil, "an install that ran holds nothing")
+    }
+
+    // Validates: APP-097
+    /// The install asks again as it runs: work that began after the answer was "none" holds it.
+    /// An update that arrives before the journals are read waits for them.
+    @Test func workThatBeginsBeforeTheInstallRunsHoldsItAgain() async throws {
+        let work = OperationalWork()
+        let gate = UpdateInstallGate(work: work)
+        let installs = Counter()
+        gate.hold({ installs.add() }, version: "100")
+        #expect(work.isInFlight, "journals nobody has read are not known to be empty")
+
+        // The gate hears this from the lock; its install runs in a later turn of the main run
+        // loop, which this test, on the main actor, has not given up yet.
+        work.report(.journal, inFlight: false)
+        work.report(.eject, inFlight: true)
+        RunLoop.main.perform { work.report(.export, inFlight: true) }
+        try await waitUntil { work.summary == "eject,export" }
+        #expect(gate.isHolding)
+        #expect(installs.value == 0)
+
+        work.report(.eject, inFlight: false)
+        #expect(gate.isHolding, "one job's end is not the other's")
+        work.report(.export, inFlight: false)
+        try await waitUntil { !gate.isHolding }
+        #expect(installs.value == 1)
     }
 
     // Validates: APP-097
@@ -71,7 +98,7 @@ struct AppUpdatesTests {
         try await store.addLibrary(url: sourceRoot)
         try await store.addLibrary(url: destinationRoot)
 
-        var answers = await store.operationalWorkChanges().makeAsyncIterator()
+        var answers = store.operationalWork.changes().makeAsyncIterator()
         #expect(await answers.next() == false, "the open's answer: nothing in flight")
 
         let operation = try ActiveFileOperation(

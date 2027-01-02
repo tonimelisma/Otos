@@ -55,6 +55,9 @@ actor MediaOperationCoordinator {
     /// Short-lived tasks the machine's effects asked for (a batch count read, an
     /// auto-eject). Tracked so quiescence and shutdown can see them.
     private var effectTasks: [UUID: Task<Void, Never>] = [:]
+    /// Cards whose run has ended and whose eject has not been taken up yet. The run stays in
+    /// flight until it is, so the window reports the eject before the run ends.
+    private var ejectsToHandOver = 0
     /// Last state logged per source, so `publish()` records transitions rather than a
     /// sample of whatever a timer happened to catch (B3). Keyed with the attachment so a
     /// replaced card logs its first state even when it equals the old card's last.
@@ -312,7 +315,19 @@ actor MediaOperationCoordinator {
                 started.append(task)
             }
         }
+        reportImportRun()
         return started
+    }
+
+    /// Reports whether an import is in flight, after every change that could alter it: the
+    /// journal is empty between two files and after the last, while the run still verifies,
+    /// erases and hands its card to the eject (`OperationalWork`).
+    private func reportImportRun() {
+        store.operationalWork.report(
+            .importRun,
+            inFlight: machine.hasImportInFlight || ejectsToHandOver > 0,
+            cause: "importSession"
+        )
     }
 
     /// Entry for results that come back from owned tasks.
@@ -361,7 +376,8 @@ actor MediaOperationCoordinator {
             persistDestinationMappings()
             publishDestinations()
         case let .autoEject(root):
-            return spawnEffectTask { coordinator in await coordinator.autoEjectIfRequested(root) }
+            ejectsToHandOver += 1
+            return spawnEffectTask { coordinator in await coordinator.handOverEject(of: root) }
         case .publish:
             publish()
         }
@@ -383,6 +399,12 @@ actor MediaOperationCoordinator {
 
     private func effectTaskFinished(_ id: UUID) {
         effectTasks.removeValue(forKey: id)
+    }
+
+    private func handOverEject(of root: LibraryRoot) async {
+        await autoEjectIfRequested(root)
+        ejectsToHandOver -= 1
+        reportImportRun()
     }
 
     private func autoEjectIfRequested(_ root: LibraryRoot) async {

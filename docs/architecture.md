@@ -344,8 +344,8 @@ everything expensive happens on an actor off the main thread.
   sidebar scopes via `import_batch_unix_ms`. The grid is the plan view.
 - **Self-update** (ADR 0059): `AppUpdater` starts Sparkle only in the installed identity with
   the update key; `UpdateInstallGate` holds a downloaded install while
-  `CatalogStore.operationalWorkChanges` (read inside every journal write, `writeJournal`) says
-  an import or reorganization is in flight. CI's `Release` workflow publishes each green
+  `OperationalWork` says an import, reorganization, eject or export is in flight, each
+  reported by its one owner from request to outcome. CI's `Release` workflow publishes each green
   `main` commit with its disk image (`script/release.sh`, `script/appcast.sh`), refused while
   the pinned Sparkle has known advisories (`script/sparkle-advisories.sh`), built by the recipe
   `script/install.sh` shares (`script/lib/installed-build.sh`). Before publishing, the
